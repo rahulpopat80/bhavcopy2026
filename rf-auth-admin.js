@@ -25,6 +25,7 @@
 
     const STORAGE_KEYS = {
         session: 'rf_auth_session_v2',
+        googleSession: 'rf_google_session_v2',
         isLoggedIn: 'isLoggedIn',
         accessControl: 'rf_access_control_cache_v1',
         software: 'rf_software_config_cache_v1',
@@ -149,6 +150,21 @@
             if (savedPass) authCredentials.password = String(savedPass);
         } catch (_) {}
 
+        // 1. Check permanent Google session in localStorage FIRST (never auto-expires on close)
+        try {
+            const rawGoogle = localStorage.getItem(STORAGE_KEYS.googleSession);
+            if (rawGoogle) {
+                const parsedGoogle = JSON.parse(rawGoogle);
+                if (parsedGoogle && parsedGoogle.loggedIn && parsedGoogle.authMode === 'google' && parsedGoogle.email) {
+                    currentSession = parsedGoogle;
+                    sessionStorage.setItem(STORAGE_KEYS.isLoggedIn, 'true');
+                    sessionStorage.setItem(STORAGE_KEYS.session, JSON.stringify(parsedGoogle));
+                    return;
+                }
+            }
+        } catch (_) {}
+
+        // 2. Otherwise check session-scoped Username & Password login (expires on browser/app close)
         try {
             const rawSess = sessionStorage.getItem(STORAGE_KEYS.session);
             if (rawSess) {
@@ -160,6 +176,7 @@
                 currentSession = {
                     loggedIn: true,
                     authMode: 'password',
+                    uid: '',
                     email: '',
                     displayName: authCredentials.username || 'RAHUL',
                     role: 'user',
@@ -169,17 +186,38 @@
         } catch (_) {}
     }
 
+    function getSessionScopeKey(sess) {
+        if (!sess || !sess.loggedIn) return 'guest';
+        return sess.authMode === 'google'
+            ? `google:${sess.uid || ''}:${normalizeEmail(sess.email)}`
+            : 'password:device';
+    }
+
     function persistSession(session) {
+        const prevScope = getSessionScopeKey(currentSession);
         currentSession = session;
+        const nextScope = getSessionScopeKey(currentSession);
         try {
             if (session && session.loggedIn) {
                 sessionStorage.setItem(STORAGE_KEYS.isLoggedIn, 'true');
                 sessionStorage.setItem(STORAGE_KEYS.session, JSON.stringify(session));
+                if (session.authMode === 'google') {
+                    localStorage.setItem(STORAGE_KEYS.googleSession, JSON.stringify(session));
+                } else {
+                    localStorage.removeItem(STORAGE_KEYS.googleSession);
+                }
             } else {
                 sessionStorage.removeItem(STORAGE_KEYS.isLoggedIn);
                 sessionStorage.removeItem(STORAGE_KEYS.session);
+                localStorage.removeItem(STORAGE_KEYS.googleSession);
             }
         } catch (_) {}
+
+        if (prevScope !== nextScope && typeof window.onRfAuthSessionChanged === 'function') {
+            try {
+                window.onRfAuthSessionChanged(currentSession ? { ...currentSession } : null);
+            } catch (_) {}
+        }
     }
 
     async function syncFromFirestore(timeoutMs = 5000) {
@@ -430,6 +468,10 @@
                 throw new Error('Firebase Auth SDK is not available. Please refresh the page.');
             }
 
+            if (typeof auth.setPersistence === 'function' && window.firebase.auth.Auth?.Persistence?.LOCAL) {
+                await auth.setPersistence(window.firebase.auth.Auth.Persistence.LOCAL).catch(() => {});
+            }
+
             const provider = new window.firebase.auth.GoogleAuthProvider();
             provider.setCustomParameters({ prompt: 'select_account' });
             const result = await auth.signInWithPopup(provider);
@@ -572,6 +614,13 @@
         if (deniedPanel) deniedPanel.classList.add('hidden');
         if (consolePanel) consolePanel.classList.remove('hidden');
 
+        const activeBadge = document.getElementById('admin-active-email-badge');
+        if (activeBadge) {
+            const adminEmail = normalizeEmail(currentSession && currentSession.email);
+            activeBadge.innerHTML = `<i class="fa-solid fa-circle-check"></i> ${escapeHtml(adminEmail || 'Admin Verified')}`;
+            activeBadge.title = adminEmail || 'Admin Verified';
+        }
+
         // KPI counts
         const users = Object.values(accessControlMap);
         const totalCount = users.length;
@@ -650,24 +699,24 @@
 
             return `
                 <tr data-email="${escapeHtml(entry.email)}">
-                    <td>
+                    <td data-label="Gmail Account">
                         <div class="admin-user-cell">
                             <strong>${escapeHtml(entry.email)}</strong>
                             <span class="admin-user-sub">${escapeHtml(entry.label || entry.email.split('@')[0])}${isSelf ? ' · You' : ''}${entry.isSeed ? ' · Core' : ''}</span>
                         </div>
                     </td>
-                    <td>
+                    <td data-label="Account Type">
                         <select class="admin-role-select" data-action="role" data-email="${escapeHtml(entry.email)}" aria-label="Role for ${escapeHtml(entry.email)}">
                             ${roleOptions}
                         </select>
                     </td>
-                    <td>
+                    <td data-label="Status">
                         <button type="button" class="admin-status-btn ${statusClass}" data-action="toggle-active" data-email="${escapeHtml(entry.email)}">
                             ${statusText}
                         </button>
                     </td>
-                    <td class="admin-meta-cell">${escapeHtml(entry.addedBy || 'system')}</td>
-                    <td style="text-align:right;">
+                    <td data-label="Added By" class="admin-meta-cell">${escapeHtml(entry.addedBy || 'system')}</td>
+                    <td data-label="Action" style="text-align:right;">
                         <button type="button" class="admin-remove-btn" data-action="remove" data-email="${escapeHtml(entry.email)}" ${isSelf ? 'disabled title="You cannot remove your own active session"' : 'title="Remove Gmail access"'}>
                             <i class="fa-solid fa-trash-can"></i>
                         </button>
@@ -1031,6 +1080,46 @@
             });
         }
 
+        const adminSyncBtn = document.getElementById('admin-sync-btn');
+        if (adminSyncBtn && !adminSyncBtn.dataset.wired) {
+            adminSyncBtn.dataset.wired = '1';
+            adminSyncBtn.addEventListener('click', async () => {
+                adminSyncBtn.disabled = true;
+                try {
+                    await syncFromFirestore(5000);
+                    renderAdminConsole();
+                    notify('Synced latest /admin configuration from Firebase.', 'success');
+                } finally {
+                    adminSyncBtn.disabled = false;
+                }
+            });
+        }
+
+        const adminBackTerminalBtn = document.getElementById('admin-back-terminal-btn');
+        if (adminBackTerminalBtn && !adminBackTerminalBtn.dataset.wired) {
+            adminBackTerminalBtn.dataset.wired = '1';
+            adminBackTerminalBtn.addEventListener('click', () => {
+                leaveAdminUrlIfActive();
+                const overviewBtn = document.getElementById('tab-overview');
+                if (overviewBtn) overviewBtn.click();
+            });
+        }
+
+        const credTogglePwdBtn = document.getElementById('admin-cred-toggle-pwd');
+        const credPwdInput = document.getElementById('admin-cred-password');
+        const credConfirmInput = document.getElementById('admin-cred-confirm');
+        if (credTogglePwdBtn && credPwdInput && !credTogglePwdBtn.dataset.wired) {
+            credTogglePwdBtn.dataset.wired = '1';
+            credTogglePwdBtn.addEventListener('click', () => {
+                const isPwd = credPwdInput.type === 'password';
+                credPwdInput.type = isPwd ? 'text' : 'password';
+                if (credConfirmInput) credConfirmInput.type = isPwd ? 'text' : 'password';
+                credTogglePwdBtn.innerHTML = isPwd
+                    ? '<i class="fa-regular fa-eye-slash"></i>'
+                    : '<i class="fa-regular fa-eye"></i>';
+            });
+        }
+
         const searchEl = document.getElementById('admin-users-search');
         const roleFilterEl = document.getElementById('admin-users-role-filter');
         if (searchEl && !searchEl.dataset.wired) {
@@ -1093,18 +1182,44 @@
         });
 
         const { auth } = getFirebaseServices();
+        if (auth && typeof auth.setPersistence === 'function' && window.firebase?.auth?.Auth?.Persistence?.LOCAL) {
+            auth.setPersistence(window.firebase.auth.Auth.Persistence.LOCAL).catch(() => {});
+        }
         if (auth && typeof auth.onAuthStateChanged === 'function') {
-            auth.onAuthStateChanged((fbUser) => {
-                if (fbUser && fbUser.email && currentSession && currentSession.authMode === 'google') {
-                    const email = normalizeEmail(fbUser.email);
-                    const entry = accessControlMap[email];
-                    if (entry && entry.active !== false) {
-                        currentSession.email = email;
-                        currentSession.role = entry.role;
-                        currentSession.displayName = fbUser.displayName || currentSession.displayName;
-                        currentSession.photoURL = fbUser.photoURL || currentSession.photoURL;
-                        persistSession(currentSession);
-                        updateAccountUI();
+            auth.onAuthStateChanged(async (fbUser) => {
+                if (!fbUser || !fbUser.email) return;
+                // Do not override an active Username & Password session
+                if (currentSession && currentSession.loggedIn && currentSession.authMode === 'password') {
+                    return;
+                }
+                const email = normalizeEmail(fbUser.email);
+                let entry = accessControlMap[email];
+                if (!entry) {
+                    await syncFromFirestore(4000);
+                    entry = accessControlMap[email];
+                }
+                if (!entry || entry.active === false) {
+                    if (currentSession && currentSession.authMode === 'google') {
+                        await signOutUser();
+                    }
+                    return;
+                }
+                const wasUnlocked = Boolean(currentSession && currentSession.loggedIn);
+                persistSession({
+                    loggedIn: true,
+                    authMode: 'google',
+                    uid: fbUser.uid,
+                    email,
+                    displayName: fbUser.displayName || entry.label || email.split('@')[0],
+                    photoURL: fbUser.photoURL || '',
+                    role: entry.role
+                });
+                if (!wasUnlocked && !isFullscreenChart) {
+                    unlockTerminal({ openAdminIfRequested: true });
+                } else {
+                    updateAccountUI();
+                    if (window.location.pathname === '/admin') {
+                        renderAdminConsole();
                     }
                 }
             });
@@ -1115,6 +1230,7 @@
         init: initAuthAndAdmin,
         isAdmin: isCurrentUserAdmin,
         getRole: getCurrentRole,
+        getSession: () => currentSession ? { ...currentSession } : null,
         canMutateCloud: () => getCurrentRole() !== 'viewer',
         openAdminRoute,
         leaveAdminUrlIfActive,

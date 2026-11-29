@@ -8,6 +8,7 @@
         { sym: '^NSEI', label: 'NIFTY 50', group: 'Index' },
         { sym: '^BSESN', label: 'SENSEX', group: 'Index' },
         { sym: '^NSEBANK', label: 'BANK NIFTY', group: 'Index' },
+        { sym: 'GIFTNIFTY', label: 'GIFT NIFTY (NSEIX)', group: 'Index' },
         { sym: 'GOLD_INR', label: 'GOLD /10g (INR ₹)', group: 'Commodity' },
         { sym: 'SILVER_INR', label: 'SILVER /kg (INR ₹)', group: 'Commodity' },
         { sym: 'GC=F', label: 'GOLD ($ USD)', group: 'Commodity' },
@@ -210,81 +211,9 @@
         return wsConnected && wsConn && wsConn.readyState === WebSocket.OPEN;
     }
 
-    // ---------------------------------------------------------------------
-    // 4. Market Overview Workspace Renderer
-    // ---------------------------------------------------------------------
-    function formatStateTag(state) {
-        if (!state) return '';
-        const up = String(state).toUpperCase();
-        if (up === 'OPEN') return 'OPEN';
-        if (up === 'PARITY') return 'SPOT PARITY';
-        if (up === 'CLOSED') return 'CLOSED';
-        return up;
-    }
-
-    function updateOverviewBenchmark(idPrefix, item, opts = {}) {
-        if (!item || !Number.isFinite(Number(item.price))) return;
-        const valEl = document.getElementById(`ov-${idPrefix}-val`);
-        const chgEl = document.getElementById(`ov-${idPrefix}-chg`);
-        const stateEl = document.getElementById(`ov-${idPrefix}-state`);
-
-        const decimals = opts.decimals !== undefined ? opts.decimals : 2;
-        const prefix = opts.prefix || '';
-        const price = Number(item.price);
-        const change = Number(item.change || 0);
-        const pct = Number(item.changePercent || 0);
-
-        if (valEl) {
-            valEl.textContent = `${prefix}${price.toLocaleString('en-IN', {
-                minimumFractionDigits: decimals,
-                maximumFractionDigits: decimals
-            })}`;
-        }
-        if (chgEl) {
-            const sign = change >= 0 ? '+' : '';
-            chgEl.textContent = `${sign}${change.toLocaleString('en-IN', {
-                minimumFractionDigits: decimals,
-                maximumFractionDigits: decimals
-            })} (${sign}${pct.toFixed(2)}%)`;
-            chgEl.className = `ov-bench-chg ${change >= 0 ? 'is-up' : 'is-down'}`;
-        }
-        if (stateEl) {
-            const st = item.marketState || '';
-            const label = item.source && st === 'PARITY'
-                ? 'SPOT PARITY'
-                : (formatStateTag(st) || (item.source ? item.source : ''));
-            stateEl.textContent = label;
-            stateEl.className = `ov-bench-state ${st === 'OPEN' ? 'st-open' : (st === 'PARITY' ? 'st-parity' : 'st-closed')}`;
-        }
-    }
-
     function renderMarketOverview(d) {
         if (!d) return;
         lastLiveSnapshot = d;
-        const gUsd = d.goldUsd || d.gold?.usd;
-        const sUsd = d.silverUsd || d.silver?.usd;
-        const bankNifty = d.globalIndices ? d.globalIndices['^NSEBANK'] : null;
-
-        updateOverviewBenchmark('nifty', d.nifty, { decimals: 2 });
-        updateOverviewBenchmark('sensex', d.sensex, { decimals: 2 });
-        updateOverviewBenchmark('gold', d.gold, { decimals: 2, prefix: '₹' });
-        updateOverviewBenchmark('silver', d.silver, { decimals: 2, prefix: '₹' });
-        updateOverviewBenchmark('usdinr', d.usdInr, { decimals: 3, prefix: '₹' });
-        updateOverviewBenchmark('nasdaq', d.nasdaq, { decimals: 2 });
-        updateOverviewBenchmark('hangseng', d.hangseng, { decimals: 2 });
-        if (bankNifty) {
-            updateOverviewBenchmark('banknifty', bankNifty, { decimals: 2 });
-        }
-
-        // Update USD secondary lines on Gold & Silver Overview cards
-        const goldSub = document.getElementById('ov-gold-sub');
-        if (goldSub && gUsd && Number.isFinite(Number(gUsd.price))) {
-            goldSub.textContent = `COMEX $${Number(gUsd.price).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}/oz`;
-        }
-        const silverSub = document.getElementById('ov-silver-sub');
-        if (silverSub && sUsd && Number.isFinite(Number(sUsd.price))) {
-            silverSub.textContent = `COMEX $${Number(sUsd.price).toLocaleString('en-US', { minimumFractionDigits: 3, maximumFractionDigits: 3 })}/oz`;
-        }
 
         // Market Breadth on Overview
         const nMarket = d.breadth?.nseMarket;
@@ -407,11 +336,15 @@
         if (lastLiveSnapshot) {
             if (clean === '^NSEI') return Number(lastLiveSnapshot.nifty?.price);
             if (clean === '^BSESN') return Number(lastLiveSnapshot.sensex?.price);
+            if (clean === '^NSEBANK') return Number(lastLiveSnapshot.banknifty?.price || lastLiveSnapshot.globalIndices?.['^NSEBANK']?.price);
+            if (clean === 'GIFTNIFTY') return Number(lastLiveSnapshot.giftnifty?.price || lastLiveSnapshot.globalIndices?.['GIFTNIFTY']?.price);
             if (clean === 'GOLD_INR') return Number(lastLiveSnapshot.gold?.price);
             if (clean === 'SILVER_INR') return Number(lastLiveSnapshot.silver?.price);
             if (clean === 'GC=F') return Number(lastLiveSnapshot.goldUsd?.price || lastLiveSnapshot.gold?.usd?.price);
             if (clean === 'SI=F') return Number(lastLiveSnapshot.silverUsd?.price || lastLiveSnapshot.silver?.usd?.price);
             if (clean === 'INR=X') return Number(lastLiveSnapshot.usdInr?.price);
+            if (clean === '^IXIC') return Number(lastLiveSnapshot.nasdaq?.price);
+            if (clean === '^HSI') return Number(lastLiveSnapshot.hangseng?.price);
         }
         return null;
     }

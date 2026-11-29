@@ -267,6 +267,22 @@
                         <span class="index-val" id="sensex-val">—</span>
                         <span class="index-chg" id="sensex-chg">-</span>
                     </div>
+                    <div class="index-card live-chart-trigger" data-chart-symbol="^NSEBANK" title="Double-click to open BANK NIFTY Chart">
+                        <div class="index-head-row">
+                            <span class="index-label">BANK NIFTY</span>
+                            <span class="index-state" id="banknifty-state">—</span>
+                        </div>
+                        <span class="index-val" id="banknifty-val">—</span>
+                        <span class="index-chg" id="banknifty-chg">-</span>
+                    </div>
+                    <div class="index-card live-chart-trigger" data-chart-symbol="GIFTNIFTY" title="Double-click to open GIFT NIFTY Chart">
+                        <div class="index-head-row">
+                            <span class="index-label index-cyan">GIFT NIFTY</span>
+                            <span class="index-state" id="giftnifty-state">—</span>
+                        </div>
+                        <span class="index-val" id="giftnifty-val">—</span>
+                        <span class="index-chg" id="giftnifty-chg">-</span>
+                    </div>
                     <div class="index-card live-chart-trigger" data-chart-symbol="GOLD_INR" title="Double-click to open GOLD (₹/10g) Chart">
                         <div class="index-head-row">
                             <span class="index-label index-gold">GOLD /10g (₹)</span>
@@ -307,6 +323,22 @@
                         <span class="index-val" id="usdinr-val">—</span>
                         <span class="index-chg" id="usdinr-chg">-</span>
                     </div>
+                    <div class="index-card live-chart-trigger" data-chart-symbol="^IXIC" title="Double-click to open NASDAQ Chart">
+                        <div class="index-head-row">
+                            <span class="index-label">NASDAQ</span>
+                            <span class="index-state" id="nasdaq-state">—</span>
+                        </div>
+                        <span class="index-val" id="nasdaq-val">—</span>
+                        <span class="index-chg" id="nasdaq-chg">-</span>
+                    </div>
+                    <div class="index-card live-chart-trigger" data-chart-symbol="^HSI" title="Double-click to open HANG SENG Chart">
+                        <div class="index-head-row">
+                            <span class="index-label">HANG SENG</span>
+                            <span class="index-state" id="hangseng-state">—</span>
+                        </div>
+                        <span class="index-val" id="hangseng-val">—</span>
+                        <span class="index-chg" id="hangseng-chg">-</span>
+                    </div>
                 </div>
             </section>
 
@@ -324,98 +356,6 @@
                             <button type="button" id="ov-go-tips-btn" class="btn btn-secondary"><i data-lucide="zap" class="rf-icon"></i> 1s Option Tips</button>
                             <button type="button" id="ov-go-portfolio-btn" class="btn btn-secondary"><i data-lucide="briefcase" class="rf-icon"></i> Portfolio</button>
                             <button type="button" id="ov-go-samco-btn" class="btn btn-secondary"><i data-lucide="arrow-up-right" class="rf-icon"></i> SAMCO Web</button>
-                        </div>
-                    </div>
-
-                    <!-- 8 Large Tabular Benchmark Cards -->
-                    <div class="ov-bench-grid">
-                        <div class="card ov-bench-card live-chart-trigger" data-chart-symbol="^NSEI">
-                            <div class="ov-bench-top">
-                                <span class="ov-bench-name">NIFTY 50</span>
-                                <span class="ov-bench-state" id="ov-nifty-state">—</span>
-                            </div>
-                            <div class="ov-bench-val" id="ov-nifty-val">—</div>
-                            <div class="ov-bench-foot">
-                                <span class="ov-bench-chg" id="ov-nifty-chg">—</span>
-                                <span class="ov-bench-sub">NSE Spot</span>
-                            </div>
-                        </div>
-                        <div class="card ov-bench-card live-chart-trigger" data-chart-symbol="^BSESN">
-                            <div class="ov-bench-top">
-                                <span class="ov-bench-name">SENSEX</span>
-                                <span class="ov-bench-state" id="ov-sensex-state">—</span>
-                            </div>
-                            <div class="ov-bench-val" id="ov-sensex-val">—</div>
-                            <div class="ov-bench-foot">
-                                <span class="ov-bench-chg" id="ov-sensex-chg">—</span>
-                                <span class="ov-bench-sub">BSE 30</span>
-                            </div>
-                        </div>
-                        <div class="card ov-bench-card live-chart-trigger" data-chart-symbol="^NSEBANK">
-                            <div class="ov-bench-top">
-                                <span class="ov-bench-name">BANK NIFTY</span>
-                                <span class="ov-bench-state" id="ov-banknifty-state">—</span>
-                            </div>
-                            <div class="ov-bench-val" id="ov-banknifty-val">—</div>
-                            <div class="ov-bench-foot">
-                                <span class="ov-bench-chg" id="ov-banknifty-chg">—</span>
-                                <span class="ov-bench-sub">NSE Banking</span>
-                            </div>
-                        </div>
-                        <div class="card ov-bench-card live-chart-trigger" data-chart-symbol="GOLD_INR">
-                            <div class="ov-bench-top">
-                                <span class="ov-bench-name">GOLD / 10g (₹)</span>
-                                <span class="ov-bench-state" id="ov-gold-state">—</span>
-                            </div>
-                            <div class="ov-bench-val" id="ov-gold-val">—</div>
-                            <div class="ov-bench-foot">
-                                <span class="ov-bench-chg" id="ov-gold-chg">—</span>
-                                <span class="ov-bench-sub" id="ov-gold-sub">MCX / Parity</span>
-                            </div>
-                        </div>
-                        <div class="card ov-bench-card live-chart-trigger" data-chart-symbol="SILVER_INR">
-                            <div class="ov-bench-top">
-                                <span class="ov-bench-name">SILVER / 1kg (₹)</span>
-                                <span class="ov-bench-state" id="ov-silver-state">—</span>
-                            </div>
-                            <div class="ov-bench-val" id="ov-silver-val">—</div>
-                            <div class="ov-bench-foot">
-                                <span class="ov-bench-chg" id="ov-silver-chg">—</span>
-                                <span class="ov-bench-sub" id="ov-silver-sub">MCX / Parity</span>
-                            </div>
-                        </div>
-                        <div class="card ov-bench-card live-chart-trigger" data-chart-symbol="INR=X">
-                            <div class="ov-bench-top">
-                                <span class="ov-bench-name">USD / INR</span>
-                                <span class="ov-bench-state" id="ov-usdinr-state">—</span>
-                            </div>
-                            <div class="ov-bench-val" id="ov-usdinr-val">—</div>
-                            <div class="ov-bench-foot">
-                                <span class="ov-bench-chg" id="ov-usdinr-chg">—</span>
-                                <span class="ov-bench-sub">Interbank FX</span>
-                            </div>
-                        </div>
-                        <div class="card ov-bench-card live-chart-trigger" data-chart-symbol="^IXIC">
-                            <div class="ov-bench-top">
-                                <span class="ov-bench-name">NASDAQ</span>
-                                <span class="ov-bench-state" id="ov-nasdaq-state">—</span>
-                            </div>
-                            <div class="ov-bench-val" id="ov-nasdaq-val">—</div>
-                            <div class="ov-bench-foot">
-                                <span class="ov-bench-chg" id="ov-nasdaq-chg">—</span>
-                                <span class="ov-bench-sub">US Tech</span>
-                            </div>
-                        </div>
-                        <div class="card ov-bench-card live-chart-trigger" data-chart-symbol="^HSI">
-                            <div class="ov-bench-top">
-                                <span class="ov-bench-name">HANG SENG</span>
-                                <span class="ov-bench-state" id="ov-hangseng-state">—</span>
-                            </div>
-                            <div class="ov-bench-val" id="ov-hangseng-val">—</div>
-                            <div class="ov-bench-foot">
-                                <span class="ov-bench-chg" id="ov-hangseng-chg">—</span>
-                                <span class="ov-bench-sub">Hong Kong</span>
-                            </div>
                         </div>
                     </div>
 
@@ -1688,10 +1628,14 @@
                     <button type="button" class="cc-quick-btn active" data-sym="^NSEI">NIFTY 50</button>
                     <button type="button" class="cc-quick-btn" data-sym="^BSESN">SENSEX</button>
                     <button type="button" class="cc-quick-btn" data-sym="^NSEBANK">BANK NIFTY</button>
+                    <button type="button" class="cc-quick-btn" data-sym="GIFTNIFTY">GIFT NIFTY</button>
                     <button type="button" class="cc-quick-btn" data-sym="GOLD_INR">GOLD (₹)</button>
                     <button type="button" class="cc-quick-btn" data-sym="SILVER_INR">SILVER (₹)</button>
                     <button type="button" class="cc-quick-btn" data-sym="GC=F">GOLD ($)</button>
                     <button type="button" class="cc-quick-btn" data-sym="SI=F">SILVER ($)</button>
+                    <button type="button" class="cc-quick-btn" data-sym="INR=X">USD / INR</button>
+                    <button type="button" class="cc-quick-btn" data-sym="^IXIC">NASDAQ</button>
+                    <button type="button" class="cc-quick-btn" data-sym="^HSI">HANG SENG</button>
                     <button type="button" class="cc-quick-btn" data-sym="RELIANCE">RELIANCE</button>
                     <button type="button" class="cc-quick-btn" data-sym="TCS">TCS</button>
                     <button type="button" class="cc-quick-btn" data-sym="HDFCBANK">HDFCBANK</button>
@@ -1708,13 +1652,21 @@
                                 <div class="cc-company-title-group">
                                     <span class="cc-company-symbol-pill" id="cc-banner-symbol">^NSEI</span>
                                     <strong class="cc-company-full-name" id="cc-banner-name">NIFTY 50</strong>
+                                    <span class="cc-banner-live-price" id="cc-banner-live-price">--</span>
+                                    <span class="cc-banner-live-chg" id="cc-banner-live-chg"></span>
                                 </div>
                                 <div class="cc-banner-actions">
-                                    <span class="cc-company-tf-note" id="cc-banner-tf">10M • Live 3x/s</span>
+                                    <span class="cc-company-tf-note" id="cc-banner-tf">10M • Live 2x/s</span>
                                     <span class="cc-dblclick-hint"><i class="fa-solid fa-up-right-from-square"></i> Double-Click: Full Screen</span>
-                                    <a id="cc-open-fullscreen-link" href="?fullscreenChart=1&symbol=%5ENSEI&interval=10m" target="_blank" rel="noopener noreferrer" class="cc-fullscreen-btn">
-                                        <i class="fa-solid fa-expand"></i> Full Screen Tab
+                                    <button type="button" id="cc-fullscreen-toggle-btn" class="cc-fullscreen-btn" title="Open Full Screen Chart">
+                                        <i class="fa-solid fa-expand"></i> <span>Full Screen</span>
+                                    </button>
+                                    <a id="cc-open-fullscreen-link" href="?fullscreenChart=1&symbol=%5ENSEI&interval=10m" target="_blank" rel="noopener noreferrer" class="cc-newtab-btn" title="Open Chart in New Browser Tab">
+                                        <i class="fa-solid fa-up-right-from-square"></i> <span>New Tab</span>
                                     </a>
+                                    <button type="button" id="cc-exit-fullscreen-btn" class="cc-exit-fs-btn hidden" title="Return to Terminal">
+                                        <i class="fa-solid fa-arrow-left"></i> <span>Back to Terminal</span>
+                                    </button>
                                 </div>
                             </div>
                             <div class="cc-legend-bar">
@@ -2003,22 +1955,51 @@
 
             <!-- Full Admin Console Panel (Admins Only) -->
             <div id="admin-console-panel" class="admin-console-wrap hidden">
+                <div class="card admin-hero-bar">
+                    <div class="admin-hero-left">
+                        <span class="admin-kicker"><i class="fa-solid fa-shield-halved"></i> ADMIN CONTROL CENTER (/admin)</span>
+                        <h2 class="admin-hero-title">Access Control, Roles &amp; Software Governance</h2>
+                        <p class="admin-hero-sub">Manage authorized Gmail accounts, user roles, software credentials, and terminal preferences in real time.</p>
+                    </div>
+                    <div class="admin-hero-actions">
+                        <span class="admin-active-pill" id="admin-active-email-badge"><i class="fa-solid fa-circle-check"></i> Admin Verified</span>
+                        <button type="button" id="admin-sync-btn" class="btn btn-secondary"><i class="fa-solid fa-rotate"></i> Sync Cloud</button>
+                        <button type="button" id="admin-back-terminal-btn" class="btn btn-primary"><i class="fa-solid fa-chart-line"></i> Open Terminal</button>
+                    </div>
+                </div>
+
                 <div class="admin-kpi-grid">
                     <div class="card admin-kpi-card">
-                        <span class="admin-kpi-label">Authorized Gmail IDs</span>
+                        <div class="admin-kpi-head">
+                            <span class="admin-kpi-label">Authorized Gmail IDs</span>
+                            <span class="admin-kpi-ico is-blue"><i class="fa-solid fa-users"></i></span>
+                        </div>
                         <strong class="admin-kpi-val" id="admin-stat-total">0</strong>
+                        <span class="admin-kpi-foot">Listed in access control</span>
                     </div>
                     <div class="card admin-kpi-card">
-                        <span class="admin-kpi-label">Active Admins</span>
+                        <div class="admin-kpi-head">
+                            <span class="admin-kpi-label">Active Admins</span>
+                            <span class="admin-kpi-ico is-amber"><i class="fa-solid fa-user-shield"></i></span>
+                        </div>
                         <strong class="admin-kpi-val" id="admin-stat-admins">0</strong>
+                        <span class="admin-kpi-foot">Full /admin privileges</span>
                     </div>
                     <div class="card admin-kpi-card">
-                        <span class="admin-kpi-label">Traders · Users · Viewers</span>
+                        <div class="admin-kpi-head">
+                            <span class="admin-kpi-label">Traders · Users · Viewers</span>
+                            <span class="admin-kpi-ico is-green"><i class="fa-solid fa-id-badge"></i></span>
+                        </div>
                         <strong class="admin-kpi-val" id="admin-stat-users">0</strong>
+                        <span class="admin-kpi-foot">Active non-admin accounts</span>
                     </div>
                     <div class="card admin-kpi-card">
-                        <span class="admin-kpi-label">Sign-In Policy</span>
+                        <div class="admin-kpi-head">
+                            <span class="admin-kpi-label">Sign-In Policy</span>
+                            <span class="admin-kpi-ico is-purple"><i class="fa-solid fa-lock"></i></span>
+                        </div>
                         <strong class="admin-kpi-val admin-kpi-text" id="admin-stat-policy">Google + Credentials</strong>
+                        <span class="admin-kpi-foot">Persistent Google &amp; device login</span>
                     </div>
                 </div>
 
@@ -2027,21 +2008,21 @@
                     <div class="card admin-panel-card">
                         <div class="admin-panel-head">
                             <div>
-                                <h2>Authorized Gmail Accounts &amp; Roles</h2>
-                                <p>Add Gmail IDs and assign role permissions (`Admin`, `Trader`, `User`, or `Viewer`). Only listed active accounts can sign in with Google.</p>
+                                <h2><i class="fa-brands fa-google"></i> Authorized Gmail Accounts &amp; Roles</h2>
+                                <p>Add user Gmail IDs and assign role permissions (Admin, Trader, User, or Viewer). Only listed active accounts can sign in with Google.</p>
                             </div>
                         </div>
 
                         <form id="admin-add-user-form" class="admin-add-form">
-                            <div class="admin-field">
+                            <div class="admin-field admin-field-email">
                                 <label for="admin-new-email">Gmail Address</label>
-                                <input type="email" id="admin-new-email" required placeholder="name@gmail.com">
+                                <input type="email" id="admin-new-email" required placeholder="user@gmail.com">
                             </div>
-                            <div class="admin-field">
+                            <div class="admin-field admin-field-label">
                                 <label for="admin-new-label">Display Name / Note</label>
                                 <input type="text" id="admin-new-label" maxlength="80" placeholder="e.g. Desk Trader">
                             </div>
-                            <div class="admin-field">
+                            <div class="admin-field admin-field-role">
                                 <label for="admin-new-role">Account Type</label>
                                 <select id="admin-new-role">
                                     <option value="user">User (Standard)</option>
@@ -2050,13 +2031,18 @@
                                     <option value="admin">Admin (/admin Access)</option>
                                 </select>
                             </div>
-                            <button type="submit" class="btn btn-primary admin-add-btn">
-                                <i class="fa-solid fa-user-plus"></i> Add Gmail
-                            </button>
+                            <div class="admin-field admin-field-submit">
+                                <button type="submit" class="btn btn-primary admin-add-btn">
+                                    <i class="fa-solid fa-user-plus"></i> Add Gmail
+                                </button>
+                            </div>
                         </form>
 
                         <div class="admin-table-toolbar">
-                            <input type="text" id="admin-users-search" class="admin-search-input" placeholder="Search Gmail or name...">
+                            <div class="admin-search-wrap">
+                                <i class="fa-solid fa-magnifying-glass"></i>
+                                <input type="text" id="admin-users-search" class="admin-search-input" placeholder="Search Gmail or display name...">
+                            </div>
                             <select id="admin-users-role-filter" class="admin-filter-select">
                                 <option value="all">All Account Types</option>
                                 <option value="admin">Admin Only</option>
@@ -2087,7 +2073,7 @@
                         <div class="card admin-panel-card">
                             <div class="admin-panel-head">
                                 <div>
-                                    <h2>Software Username &amp; Password</h2>
+                                    <h2><i class="fa-solid fa-key"></i> Software Username &amp; Password</h2>
                                     <p>Change the credential login ID and password synced to Firebase.</p>
                                 </div>
                             </div>
@@ -2098,13 +2084,18 @@
                                 </div>
                                 <div class="form-group">
                                     <label for="admin-cred-password">New Password (leave blank to keep current)</label>
-                                    <input type="password" id="admin-cred-password" minlength="4" maxlength="128" placeholder="Enter new password...">
+                                    <div class="admin-input-wrap">
+                                        <input type="password" id="admin-cred-password" minlength="4" maxlength="128" placeholder="Enter new password...">
+                                        <button type="button" id="admin-cred-toggle-pwd" class="admin-eye-btn" title="Show / Hide Password" aria-label="Show password">
+                                            <i class="fa-regular fa-eye"></i>
+                                        </button>
+                                    </div>
                                 </div>
                                 <div class="form-group">
                                     <label for="admin-cred-confirm">Confirm New Password</label>
                                     <input type="password" id="admin-cred-confirm" minlength="4" maxlength="128" placeholder="Confirm new password...">
                                 </div>
-                                <button type="submit" class="btn btn-primary" style="width:100%; justify-content:center;">
+                                <button type="submit" class="btn btn-primary admin-save-btn">
                                     <i class="fa-solid fa-key"></i> Save Credentials
                                 </button>
                             </form>
@@ -2113,7 +2104,7 @@
                         <div class="card admin-panel-card">
                             <div class="admin-panel-head">
                                 <div>
-                                    <h2>Software &amp; Terminal Settings</h2>
+                                    <h2><i class="fa-solid fa-sliders"></i> Software &amp; Terminal Settings</h2>
                                     <p>Control software branding, sign-in policy, defaults, and broadcast notice.</p>
                                 </div>
                             </div>
@@ -2151,12 +2142,15 @@
                                     <label for="admin-sw-banner">Workspace Announcement Banner (Optional)</label>
                                     <input type="text" id="admin-sw-banner" maxlength="240" placeholder="Leave blank to hide banner...">
                                 </div>
-                                <label class="admin-checkbox-row">
+                                <label class="admin-switch-row" for="admin-sw-allow-password">
+                                    <span class="admin-switch-text">
+                                        <strong>Allow Username &amp; Password Sign-In</strong>
+                                        <small>Optional login method alongside persistent Google Sign-In</small>
+                                    </span>
                                     <input type="checkbox" id="admin-sw-allow-password" checked>
-                                    <span>Allow Username &amp; Password Sign-In (Optional alongside Google Sign-In)</span>
                                 </label>
-                                <button type="submit" class="btn btn-primary" style="width:100%; justify-content:center;">
-                                    <i class="fa-solid fa-sliders"></i> Save Software Settings
+                                <button type="submit" class="btn btn-primary admin-save-btn">
+                                    <i class="fa-solid fa-floppy-disk"></i> Save Software Settings
                                 </button>
                             </form>
                         </div>

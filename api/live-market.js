@@ -101,6 +101,19 @@ export function getExchangeScheduleState(exchangeCode) {
         if (ist.mins >= 9 * 60 + 15 && ist.mins <= 15 * 60 + 30) return 'OPEN';
         return 'CLOSED';
     }
+    if (code === 'GIFT_NIFTY' || code === 'NSEIX') {
+        const ist = getTzClock('Asia/Kolkata');
+        // NSEIX GIFT Nifty operates Mon-Fri Session 1 (06:30-15:40 IST) & Session 2 (16:35-02:45 IST next morning)
+        if (ist.wd === 'Sun') return 'CLOSED';
+        if (ist.wd === 'Sat') {
+            return ist.mins <= (2 * 60 + 45) ? 'OPEN' : 'CLOSED';
+        }
+        if (ist.wd === 'Mon' && ist.mins < 6 * 60 + 30) return 'CLOSED';
+        if ((ist.mins >= 6 * 60 + 30 && ist.mins <= 15 * 60 + 40) || ist.mins >= 16 * 60 + 35 || ist.mins <= 2 * 60 + 45) {
+            return 'OPEN';
+        }
+        return 'CLOSED';
+    }
     if (code === 'MCX') {
         const ist = getTzClock('Asia/Kolkata');
         if (ist.isWeekend) return 'CLOSED';
@@ -363,6 +376,49 @@ async function fetchMcSensex() {
     };
 }
 
+let cachedGiftNifty = { data: null, ts: 0 };
+async function fetchGiftNifty() {
+    const now = Date.now();
+    if (cachedGiftNifty.data && (now - cachedGiftNifty.ts) < 900) {
+        return cachedGiftNifty.data;
+    }
+    try {
+        const r = await fetchWithTimeout(
+            'https://appfeeds.moneycontrol.com/jsonapi/market/indices&format=json&ind_id=in;gsx',
+            { headers: { 'User-Agent': UA, Accept: 'application/json', 'Cache-Control': 'no-cache' } },
+            1800
+        );
+        if (!r.ok) return cachedGiftNifty.data;
+        const j = await r.json();
+        const idx = j?.indices;
+        const price = toNum(idx?.lastprice);
+        if (!Number.isFinite(price) || price <= 0) return cachedGiftNifty.data;
+        const prevClose = Number.isFinite(toNum(idx?.prevclose)) && toNum(idx?.prevclose) > 0 ? toNum(idx.prevclose) : price;
+        const change = Number.isFinite(toNum(idx?.change)) ? toNum(idx.change) : (price - prevClose);
+        const changePercent = Number.isFinite(toNum(idx?.percentchange))
+            ? toNum(idx.percentchange)
+            : (prevClose > 0 ? (change / prevClose) * 100 : 0);
+        const rawState = String(idx?.market_state || '').toUpperCase();
+        const marketState = rawState === 'OPEN' || rawState === 'CLOSED'
+            ? rawState
+            : getExchangeScheduleState('GIFT_NIFTY');
+        const result = {
+            price,
+            prevClose,
+            change,
+            changePercent,
+            updatedTime: idx?.lastupdated || '',
+            exchange: 'NSEIX',
+            marketState,
+            source: 'NSEIX GIFT Nifty'
+        };
+        cachedGiftNifty = { data: result, ts: now };
+        return result;
+    } catch {
+        return cachedGiftNifty.data;
+    }
+}
+
 // Non-blocking background fetcher for NSE Advance/Decline (never stalls 500ms live stream)
 function triggerBackgroundNseBreadth() {
     const now = Date.now();
@@ -607,8 +663,10 @@ export async function getLiveMarketSnapshot() {
 
     const [
         growwNiftyRes,
+        growwBankNiftyRes,
         growwSensexRes,
         mcSensexRes,
+        mcGiftNiftyRes,
         mcxGoldRes,
         mcxSilverRes,
         tvForexRes,
@@ -618,8 +676,10 @@ export async function getLiveMarketSnapshot() {
         sqSilverRes
     ] = await Promise.allSettled([
         fetchGrowwIndex('NSE', 'CASH', 'NIFTY'),
+        fetchGrowwIndex('NSE', 'CASH', 'BANKNIFTY'),
         fetchGrowwIndex('BSE', 'CASH', '1'),
         fetchMcSensex(),
+        fetchGiftNifty(),
         fetchMcxCommodity('GOLD'),
         fetchMcxCommodity('SILVER'),
         fetchTradingViewScanner('forex', ['PEPPERSTONE:USDINR']),
@@ -637,6 +697,9 @@ export async function getLiveMarketSnapshot() {
     const tvCfd = tvCfdRes.status === 'fulfilled' ? tvCfdRes.value : new Map();
     const tvGlobal = tvGlobalRes.status === 'fulfilled' ? tvGlobalRes.value : new Map();
     const mcSensexData = mcSensexRes.status === 'fulfilled' ? mcSensexRes.value : {};
+    const giftnifty = mcGiftNiftyRes.status === 'fulfilled'
+        ? (mcGiftNiftyRes.value || cachedPayload?.giftnifty || null)
+        : (cachedPayload?.giftnifty || null);
     const fxMarketState = getExchangeScheduleState('FX_SPOT');
 
     // 1. USD / INR (DOLLAR)
@@ -714,11 +777,13 @@ export async function getLiveMarketSnapshot() {
         : (cachedExtraGlobal.hangseng
             ? decorateWithExchange(cachedExtraGlobal.hangseng, 'HKEX', 'Yahoo HKEX')
             : (cachedPayload?.hangseng || null));
-    let banknifty = tvGlobal.get('NSE:BANKNIFTY')
-        ? decorateWithExchange(tvGlobal.get('NSE:BANKNIFTY'), 'NSE', 'NSE Feed')
-        : (cachedExtraGlobal.banknifty
-            ? decorateWithExchange(cachedExtraGlobal.banknifty, 'NSE', 'Yahoo NSE')
-            : (cachedPayload?.globalIndices?.['^NSEBANK'] || null));
+    let banknifty = growwBankNiftyRes.status === 'fulfilled'
+        ? growwBankNiftyRes.value
+        : (tvGlobal.get('NSE:BANKNIFTY')
+            ? decorateWithExchange(tvGlobal.get('NSE:BANKNIFTY'), 'NSE', 'NSE Feed')
+            : (cachedExtraGlobal.banknifty
+                ? decorateWithExchange(cachedExtraGlobal.banknifty, 'NSE', 'Yahoo NSE')
+                : (cachedPayload?.banknifty || cachedPayload?.globalIndices?.['^NSEBANK'] || null)));
 
     // Last-resort Yahoo fallbacks ONLY on cold start if primary sources failed
     const fallbacks = [];
@@ -772,6 +837,7 @@ export async function getLiveMarketSnapshot() {
     // 6. All Global Indices Live Map
     const globalIndices = {
         '^NSEBANK': banknifty,
+        'GIFTNIFTY': giftnifty,
         '^DJI': decorateWithExchange(tvGlobal.get('DJ:DJI') || cachedExtraGlobal.dji, 'US', 'NYSE/US Feed'),
         '^GSPC': decorateWithExchange(tvGlobal.get('SP:SPX') || cachedExtraGlobal.gspc, 'US', 'US Feed'),
         '^IXIC': nasdaq,
@@ -787,6 +853,8 @@ export async function getLiveMarketSnapshot() {
     const payload = {
         nifty,
         sensex,
+        banknifty,
+        giftnifty,
         gold,
         silver,
         goldUsd,
@@ -798,6 +866,7 @@ export async function getLiveMarketSnapshot() {
         exchangeStates: {
             NSE: getExchangeScheduleState('NSE'),
             BSE: getExchangeScheduleState('BSE'),
+            GIFT_NIFTY: getExchangeScheduleState('GIFT_NIFTY'),
             MCX: getExchangeScheduleState('MCX'),
             FX: fxMarketState,
             NASDAQ: getExchangeScheduleState('NASDAQ'),

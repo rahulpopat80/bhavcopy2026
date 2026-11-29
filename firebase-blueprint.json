@@ -142,11 +142,19 @@
     },
     "/portfolio/{positionId}": {
       "schema": { "$ref": "#/entities/PortfolioPosition" },
-      "description": "Portfolio positions"
+      "description": "Legacy shared portfolio positions"
     },
     "/watchlist/{watchId}": {
       "schema": { "$ref": "#/entities/WatchlistItem" },
-      "description": "Watchlist symbols"
+      "description": "Legacy shared watchlist symbols"
+    },
+    "/users/{userId}/portfolio/{positionId}": {
+      "schema": { "$ref": "#/entities/PortfolioPosition" },
+      "description": "Per-Google-account isolated portfolio positions"
+    },
+    "/users/{userId}/watchlist/{watchId}": {
+      "schema": { "$ref": "#/entities/WatchlistItem" },
+      "description": "Per-Google-account isolated watchlist symbols"
     }
   }
 }

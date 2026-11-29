@@ -418,12 +418,14 @@
             readoutEl.textContent = `${tStr} · O ${formatReadoutPrice(bar.open, options.symbol)} · H ${formatReadoutPrice(bar.high, options.symbol)} · L ${formatReadoutPrice(bar.low, options.symbol)} · C ${formatReadoutPrice(bar.close, options.symbol)}${rsiStr}`;
         });
 
-        // Double click opens fullscreen tab
+        // Double click toggles responsive in-app fullscreen (works on mobile/tablet/desktop/PWA without popups)
         if (!container.dataset.tvDblWired) {
             container.dataset.tvDblWired = '1';
             container.addEventListener('dblclick', (e) => {
                 e.preventDefault();
-                if (typeof window.openCandleChartFullscreenTab === 'function' && window.candleTabState) {
+                if (typeof window.toggleInAppCandleFullscreen === 'function') {
+                    window.toggleInAppCandleFullscreen();
+                } else if (typeof window.openCandleChartFullscreenTab === 'function' && window.candleTabState) {
                     window.openCandleChartFullscreenTab(
                         window.candleTabState.symbol,
                         window.candleTabState.interval,
@@ -480,28 +482,35 @@
             destroyTvChart(containerId);
             createTvChartInstance(container, candles, options, computed);
         } else {
-            // Fast incremental update without wiping zoom/pan
+            // Fast incremental update without wiping zoom/pan (with safe setData fallback)
             const last = candles[candles.length - 1];
             const prevLen = existing.candles.length;
+            let incrementalOk = false;
             if (candles.length === prevLen && last) {
-                existing.seriesMap.candles.update({ time: last.time, open: last.open, high: last.high, low: last.low, close: last.close });
-                const li = candles.length - 1;
-                if (existing.seriesMap.ema9 && Number.isFinite(computed.ema9[li])) existing.seriesMap.ema9.update({ time: last.time, value: computed.ema9[li] });
-                if (existing.seriesMap.ema21 && Number.isFinite(computed.ema21[li])) existing.seriesMap.ema21.update({ time: last.time, value: computed.ema21[li] });
-                if (existing.seriesMap.sma50 && Number.isFinite(computed.sma50[li])) existing.seriesMap.sma50.update({ time: last.time, value: computed.sma50[li] });
-                if (existing.seriesMap.vwap && Number.isFinite(computed.vwap[li])) existing.seriesMap.vwap.update({ time: last.time, value: computed.vwap[li] });
-                if (existing.seriesMap.bbUpper && Number.isFinite(computed.bb.upper[li])) existing.seriesMap.bbUpper.update({ time: last.time, value: computed.bb.upper[li] });
-                if (existing.seriesMap.bbMid && Number.isFinite(computed.bb.middle[li])) existing.seriesMap.bbMid.update({ time: last.time, value: computed.bb.middle[li] });
-                if (existing.seriesMap.bbLower && Number.isFinite(computed.bb.lower[li])) existing.seriesMap.bbLower.update({ time: last.time, value: computed.bb.lower[li] });
-                if (existing.seriesMap.volume) existing.seriesMap.volume.update({ time: last.time, value: last.volume, color: last.close >= last.open ? 'rgba(34,197,94,0.55)' : 'rgba(239,68,68,0.55)' });
-                if (existing.seriesMap.rsi && Number.isFinite(computed.rsi[li])) existing.seriesMap.rsi.update({ time: last.time, value: computed.rsi[li] });
-                if (existing.seriesMap.macdHist && Number.isFinite(computed.macd.hist?.[li])) {
-                    const h = computed.macd.hist[li];
-                    existing.seriesMap.macdHist.update({ time: last.time, value: h, color: h >= 0 ? 'rgba(34,197,94,0.55)' : 'rgba(239,68,68,0.55)' });
+                try {
+                    existing.seriesMap.candles.update({ time: last.time, open: last.open, high: last.high, low: last.low, close: last.close });
+                    const li = candles.length - 1;
+                    if (existing.seriesMap.ema9 && Number.isFinite(computed.ema9[li])) existing.seriesMap.ema9.update({ time: last.time, value: computed.ema9[li] });
+                    if (existing.seriesMap.ema21 && Number.isFinite(computed.ema21[li])) existing.seriesMap.ema21.update({ time: last.time, value: computed.ema21[li] });
+                    if (existing.seriesMap.sma50 && Number.isFinite(computed.sma50[li])) existing.seriesMap.sma50.update({ time: last.time, value: computed.sma50[li] });
+                    if (existing.seriesMap.vwap && Number.isFinite(computed.vwap[li])) existing.seriesMap.vwap.update({ time: last.time, value: computed.vwap[li] });
+                    if (existing.seriesMap.bbUpper && Number.isFinite(computed.bb.upper[li])) existing.seriesMap.bbUpper.update({ time: last.time, value: computed.bb.upper[li] });
+                    if (existing.seriesMap.bbMid && Number.isFinite(computed.bb.middle[li])) existing.seriesMap.bbMid.update({ time: last.time, value: computed.bb.middle[li] });
+                    if (existing.seriesMap.bbLower && Number.isFinite(computed.bb.lower[li])) existing.seriesMap.bbLower.update({ time: last.time, value: computed.bb.lower[li] });
+                    if (existing.seriesMap.volume) existing.seriesMap.volume.update({ time: last.time, value: last.volume, color: last.close >= last.open ? 'rgba(34,197,94,0.55)' : 'rgba(239,68,68,0.55)' });
+                    if (existing.seriesMap.rsi && Number.isFinite(computed.rsi[li])) existing.seriesMap.rsi.update({ time: last.time, value: computed.rsi[li] });
+                    if (existing.seriesMap.macdHist && Number.isFinite(computed.macd.hist?.[li])) {
+                        const h = computed.macd.hist[li];
+                        existing.seriesMap.macdHist.update({ time: last.time, value: h, color: h >= 0 ? 'rgba(34,197,94,0.55)' : 'rgba(239,68,68,0.55)' });
+                    }
+                    if (existing.seriesMap.macdLine && Number.isFinite(computed.macd.macd?.[li])) existing.seriesMap.macdLine.update({ time: last.time, value: computed.macd.macd[li] });
+                    if (existing.seriesMap.macdSig && Number.isFinite(computed.macd.signal?.[li])) existing.seriesMap.macdSig.update({ time: last.time, value: computed.macd.signal[li] });
+                    incrementalOk = true;
+                } catch (_) {
+                    incrementalOk = false;
                 }
-                if (existing.seriesMap.macdLine && Number.isFinite(computed.macd.macd?.[li])) existing.seriesMap.macdLine.update({ time: last.time, value: computed.macd.macd[li] });
-                if (existing.seriesMap.macdSig && Number.isFinite(computed.macd.signal?.[li])) existing.seriesMap.macdSig.update({ time: last.time, value: computed.macd.signal[li] });
-            } else {
+            }
+            if (!incrementalOk) {
                 existing.seriesMap.candles.setData(candles.map(c => ({ time: c.time, open: c.open, high: c.high, low: c.low, close: c.close })));
                 if (existing.seriesMap.ema9) existing.seriesMap.ema9.setData(toLinePoints(candles, computed.ema9));
                 if (existing.seriesMap.ema21) existing.seriesMap.ema21.setData(toLinePoints(candles, computed.ema21));

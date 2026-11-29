@@ -197,15 +197,82 @@ function isTabActive(tabId) {
     return activeTab ? activeTab.id === tabId : false;
 }
 
+function getCurrentDataScope() {
+    let session = null;
+    try {
+        if (window.RfAuthAdmin && typeof window.RfAuthAdmin.getSession === 'function') {
+            session = window.RfAuthAdmin.getSession();
+        }
+    } catch (_) {}
+    if (!session) {
+        try {
+            const rawG = localStorage.getItem('rf_google_session_v2');
+            if (rawG) {
+                const parsed = JSON.parse(rawG);
+                if (parsed && parsed.loggedIn && parsed.authMode === 'google') session = parsed;
+            }
+        } catch (_) {}
+    }
+    if (!session) {
+        try {
+            const rawS = sessionStorage.getItem('rf_auth_session_v2');
+            if (rawS) session = JSON.parse(rawS);
+        } catch (_) {}
+    }
+
+    if (session && session.authMode === 'google' && (session.uid || session.email)) {
+        const rawId = String(session.uid || session.email).trim();
+        const safeId = rawId.replace(/[^a-zA-Z0-9_-]/g, '_');
+        return {
+            mode: 'google',
+            uidKey: safeId,
+            firestoreUid: rawId,
+            portfolioStorageKey: `rf_u_${safeId}_portfolio_v1`,
+            watchlistStorageKey: `rf_u_${safeId}_watchlist_v1`
+        };
+    }
+
+    return {
+        mode: 'device',
+        uidKey: 'device',
+        firestoreUid: null,
+        portfolioStorageKey: 'rf_device_portfolio_v1',
+        watchlistStorageKey: 'rf_device_watchlist_v1'
+    };
+}
+window.getCurrentDataScope = getCurrentDataScope;
+
+window.onRfAuthSessionChanged = function() {
+    portfolioItems = [];
+    watchlistItems = [];
+    if (state && state.portfolioLivePrices && typeof state.portfolioLivePrices.clear === 'function') {
+        state.portfolioLivePrices.clear();
+    }
+    if (typeof loadWatchlistFromStorage === 'function') {
+        loadWatchlistFromStorage();
+    }
+    if (typeof loadPortfolioFromCloud === 'function') {
+        loadPortfolioFromCloud();
+    }
+    if (typeof renderGainersAnalysis === 'function') renderGainersAnalysis();
+    if (typeof renderWatchlist === 'function') renderWatchlist();
+    if (window.RfTerminalUI && typeof window.RfTerminalUI.refreshOverviewWidgets === 'function') {
+        window.RfTerminalUI.refreshOverviewWidgets();
+    }
+};
+
 // FIX: Defer all heavy startup work (Master parsing, Firestore downloads, market fetches, intervals, SW)
 // until AFTER user authentication so the login screen & keyboard inputs never freeze or lag.
 function startDashboardAfterLogin() {
     if (hasStartedDashboard) return;
     hasStartedDashboard = true;
 
-    // Load Watchlist from localStorage + background Firestore sync
+    // Load Watchlist & Portfolio strictly for current Google UID or local device scope
     if (typeof loadWatchlistFromStorage === 'function') {
         loadWatchlistFromStorage();
+    }
+    if (typeof loadPortfolioFromCloud === 'function') {
+        loadPortfolioFromCloud();
     }
 
     // Load Master File from Local Storage after painting UI, then refresh from Cloud in background
@@ -394,7 +461,10 @@ function initEvents() {
 
             if (typeof initCandleChartTab === 'function') initCandleChartTab();
             if (typeof loadCandleChartTab === 'function') loadCandleChartTab(true);
-            if (typeof fetchLiveMarket1s === 'function') fetchLiveMarket1s();
+            if (window.RfTerminalUI && typeof window.RfTerminalUI.connectMarketStream === 'function') {
+                window.RfTerminalUI.connectMarketStream();
+            }
+            if (typeof fetchLiveMarket1s === 'function') fetchLiveMarket1s(true);
             if (!liveMarket1sTimer) {
                 liveMarket1sTimer = setInterval(() => {
                     if (typeof fetchLiveMarket1s === 'function') fetchLiveMarket1s();
@@ -515,16 +585,21 @@ function initEvents() {
         });
     }
 
-    // Clear Local Storage Button Click
+    // Clear Local Storage Button Click (clears cached Master Bhavcopy data while preserving user accounts & device/UID portfolios)
     const clearStorageBtn = document.getElementById('clear-storage-btn');
     if (clearStorageBtn) {
         clearStorageBtn.addEventListener('click', () => {
             if (confirm('Are you sure you want to clear all saved Master file data from browser storage?')) {
-                localStorage.clear();
-                showNotification('Local storage cleared successfully! Reloading...', 'success');
+                const preservePrefixes = ['rf_google_session', 'rf_device_', 'rf_u_', 'rf_access_control', 'rf_software_', 'rf_app_'];
+                const preserveExact = new Set(['appPassword', 'rf_theme', 'rf_default_tf']);
+                Object.keys(localStorage).forEach((k) => {
+                    if (preserveExact.has(k) || preservePrefixes.some(p => k.startsWith(p))) return;
+                    localStorage.removeItem(k);
+                });
+                showNotification('Master file browser cache cleared! Reloading...', 'success');
                 setTimeout(() => {
                     location.reload();
-                }, 1500);
+                }, 1200);
             }
         });
     }
@@ -1800,31 +1875,73 @@ function showFetchStatus(msg, type, isSpinner = false) {
     statusEl.classList.remove('hidden');
 }
 
-// Portfolio Tracker State & Cloud Functions
+// Portfolio Tracker State & Isolated Persistence (Google UID Firestore vs Password Local Device)
 let portfolioItems = [];
 
+function getScopedPortfolioCollection(scope) {
+    if (!db || !scope || scope.mode !== 'google' || !scope.firestoreUid) return null;
+    return db.collection('users').doc(scope.firestoreUid).collection('portfolio');
+}
+
+function readLocalScopedPortfolio(scope) {
+    try {
+        const raw = localStorage.getItem(scope.portfolioStorageKey);
+        const parsed = raw ? JSON.parse(raw) : [];
+        return Array.isArray(parsed) ? parsed : [];
+    } catch (_) {
+        return [];
+    }
+}
+
+function writeLocalScopedPortfolio(scope, items) {
+    try {
+        localStorage.setItem(scope.portfolioStorageKey, JSON.stringify(Array.isArray(items) ? items : []));
+    } catch (_) {}
+}
+
 async function loadPortfolioFromCloud() {
-    if (!db) {
-        console.error("Firestore not initialized");
-        renderPortfolioTable();
+    const scope = getCurrentDataScope();
+    // Immediately load scoped local storage (instant UI + strict isolation across accounts/devices)
+    portfolioItems = readLocalScopedPortfolio(scope);
+    portfolioItems.sort((a, b) => String(b.buyDate || '').localeCompare(String(a.buyDate || '')));
+    renderPortfolioTable();
+    fetchPortfolioLivePrices();
+    if (window.RfTerminalUI && typeof window.RfTerminalUI.refreshOverviewWidgets === 'function') {
+        window.RfTerminalUI.refreshOverviewWidgets();
+    }
+
+    // Username & Password logins MUST stay strictly local to this device (never touch shared Firestore)
+    if (scope.mode !== 'google') {
         return;
     }
 
+    const colRef = getScopedPortfolioCollection(scope);
+    if (!colRef) return;
+
     try {
-        const snap = await db.collection('portfolio').orderBy('buyDate', 'desc').get();
-        portfolioItems = [];
+        const snap = await colRef.orderBy('buyDate', 'desc').get();
+        // Verify scope hasn't changed while awaiting
+        const activeScope = getCurrentDataScope();
+        if (activeScope.mode !== 'google' || activeScope.firestoreUid !== scope.firestoreUid) return;
+
+        const cloudItems = [];
         snap.forEach(doc => {
-            portfolioItems.push({
-                id: doc.id,
-                ...doc.data()
-            });
+            cloudItems.push({ id: doc.id, ...doc.data() });
         });
-        console.log(`Loaded ${portfolioItems.length} portfolio items from Firestore.`);
+
+        // Only replace if cloud returned items OR local had no offline-only pending items
+        const localHasOfflineOnly = portfolioItems.some(it => String(it.id || '').startsWith('local_'));
+        if (cloudItems.length > 0 || !localHasOfflineOnly) {
+            portfolioItems = cloudItems;
+            writeLocalScopedPortfolio(scope, portfolioItems);
+        }
         renderPortfolioTable();
         fetchPortfolioLivePrices();
+        if (window.RfTerminalUI && typeof window.RfTerminalUI.refreshOverviewWidgets === 'function') {
+            window.RfTerminalUI.refreshOverviewWidgets();
+        }
     } catch (e) {
-        console.error("Error loading portfolio:", e);
-        showNotification("Failed to load portfolio items.", "error");
+        console.warn(`[Portfolio] Account Firestore read fallback to UID cache (${scope.uidKey}):`, e.message);
     }
 }
 
@@ -1833,27 +1950,73 @@ async function savePortfolioItem(item) {
         showNotification("Viewer role is read-only. Ask an Admin to upgrade your role to Trader or User.", "error");
         return;
     }
-    if (!db) {
-        showNotification("Firebase Offline. Cannot save transaction.", "error");
+
+    const scope = getCurrentDataScope();
+
+    // Password-mode login: strictly per-device persistence in localStorage
+    if (scope.mode !== 'google') {
+        const current = readLocalScopedPortfolio(scope);
+        if (item.id) {
+            const idx = current.findIndex(x => x.id === item.id);
+            const updated = { ...item };
+            if (idx >= 0) current[idx] = updated;
+            else current.unshift(updated);
+            showNotification("Transaction updated on this device!", "success");
+        } else {
+            const newItem = { ...item, id: `dev_${Date.now()}_${Math.random().toString(36).slice(2, 7)}` };
+            current.unshift(newItem);
+            showNotification("Transaction saved to this device!", "success");
+        }
+        writeLocalScopedPortfolio(scope, current);
+        await loadPortfolioFromCloud();
         return;
     }
 
-    try {
-        if (item.id) {
-            const docId = item.id;
-            const itemCopy = { ...item };
-            delete itemCopy.id;
-            await db.collection('portfolio').doc(docId).set(itemCopy);
-            showNotification("Transaction updated successfully!", "success");
-        } else {
-            await db.collection('portfolio').add(item);
-            showNotification("Transaction added successfully!", "success");
+    // Google login: per-Google-account Firestore collection + UID localStorage mirror
+    const colRef = getScopedPortfolioCollection(scope);
+    const localList = readLocalScopedPortfolio(scope);
+    let syncedCloud = false;
+
+    if (colRef) {
+        try {
+            if (item.id && !String(item.id).startsWith('local_')) {
+                const docId = item.id;
+                const itemCopy = { ...item };
+                delete itemCopy.id;
+                await colRef.doc(docId).set(itemCopy);
+                const idx = localList.findIndex(x => x.id === docId);
+                if (idx >= 0) localList[idx] = { id: docId, ...itemCopy };
+                else localList.unshift({ id: docId, ...itemCopy });
+            } else {
+                const itemCopy = { ...item };
+                delete itemCopy.id;
+                const docRef = await colRef.add(itemCopy);
+                const savedEntry = { id: docRef.id, ...itemCopy };
+                const oldIdx = item.id ? localList.findIndex(x => x.id === item.id) : -1;
+                if (oldIdx >= 0) localList[oldIdx] = savedEntry;
+                else localList.unshift(savedEntry);
+            }
+            syncedCloud = true;
+            writeLocalScopedPortfolio(scope, localList);
+            showNotification(item.id ? "Transaction updated for your Google account!" : "Transaction saved to your Google account!", "success");
+        } catch (e) {
+            console.warn("Account Firestore write failed, keeping UID-isolated local copy:", e.message);
         }
-        loadPortfolioFromCloud();
-    } catch (e) {
-        console.error("Error saving portfolio item:", e);
-        showNotification("Failed to save transaction.", "error");
     }
+
+    if (!syncedCloud) {
+        if (item.id) {
+            const idx = localList.findIndex(x => x.id === item.id);
+            if (idx >= 0) localList[idx] = { ...item };
+            else localList.unshift({ ...item });
+        } else {
+            localList.unshift({ ...item, id: `local_${Date.now()}_${Math.random().toString(36).slice(2, 6)}` });
+        }
+        writeLocalScopedPortfolio(scope, localList);
+        showNotification("Transaction saved to your account profile!", "success");
+    }
+
+    await loadPortfolioFromCloud();
 }
 window.savePortfolioItem = savePortfolioItem;
 
@@ -1862,21 +2025,26 @@ async function deletePortfolioItem(id) {
         showNotification("Viewer role is read-only. Cannot delete portfolio items.", "error");
         return;
     }
-    if (!db) {
-        showNotification("Firebase Offline. Cannot delete transaction.", "error");
-        return;
-    }
 
-    if (confirm("Are you sure you want to delete this transaction?")) {
-        try {
-            await db.collection('portfolio').doc(id).delete();
-            showNotification("Transaction deleted successfully!", "success");
-            loadPortfolioFromCloud();
-        } catch (e) {
-            console.error("Error deleting portfolio item:", e);
-            showNotification("Failed to delete transaction.", "error");
+    if (!confirm("Are you sure you want to delete this transaction?")) return;
+
+    const scope = getCurrentDataScope();
+    const filteredLocal = readLocalScopedPortfolio(scope).filter(x => x.id !== id);
+    writeLocalScopedPortfolio(scope, filteredLocal);
+
+    if (scope.mode === 'google') {
+        const colRef = getScopedPortfolioCollection(scope);
+        if (colRef && id && !String(id).startsWith('local_') && !String(id).startsWith('dev_')) {
+            try {
+                await colRef.doc(id).delete();
+            } catch (e) {
+                console.warn("Account Firestore delete fallback:", e.message);
+            }
         }
     }
+
+    showNotification("Transaction deleted successfully!", "success");
+    await loadPortfolioFromCloud();
 }
 
 // Helper to get last known close price from master sheet data for a symbol
@@ -4785,90 +4953,122 @@ async function fetchResultsLivePrices(symbols) {
 }
 
 // =====================================================================
-//  WATCHLIST — State, Persistence (Firebase + localStorage fallback)
+//  WATCHLIST — Strictly Isolated (Google UID Firestore vs Password Device)
 // =====================================================================
 
 // In-memory watchlist array: [{symbol, addedPrice, addedAt}]
 let watchlistItems = [];
 
-// Load from Firestore (primary) with localStorage fallback
+function getScopedWatchlistCollection(scope) {
+    if (!db || !scope || scope.mode !== 'google' || !scope.firestoreUid) return null;
+    return db.collection('users').doc(scope.firestoreUid).collection('watchlist');
+}
+
+// Load from scoped Firestore (Google mode) or scoped device localStorage (Password mode)
 async function loadWatchlistFromCloud() {
-    // Try localStorage immediately so UI is instant
+    const scope = getCurrentDataScope();
     try {
-        const saved = localStorage.getItem('rahul_watchlist');
-        if (saved) watchlistItems = JSON.parse(saved);
+        const saved = localStorage.getItem(scope.watchlistStorageKey);
+        watchlistItems = saved ? JSON.parse(saved) : [];
+        if (!Array.isArray(watchlistItems)) watchlistItems = [];
     } catch (_) { watchlistItems = []; }
 
-    if (!db) return; // no Firebase → localStorage only
+    if (typeof renderWatchlist === 'function') renderWatchlist();
+
+    // Username & Password login remains strictly local to this device
+    if (scope.mode !== 'google') return;
+
+    const colRef = getScopedWatchlistCollection(scope);
+    if (!colRef) return;
+
     try {
-        const snap = await db.collection('watchlist').orderBy('addedAt', 'asc').get();
-        if (!snap.empty) {
-            watchlistItems = [];
-            snap.forEach(doc => watchlistItems.push({ id: doc.id, ...doc.data() }));
-            // Sync to localStorage as cache
-            localStorage.setItem('rahul_watchlist', JSON.stringify(watchlistItems));
+        const snap = await colRef.orderBy('addedAt', 'asc').get();
+        const activeScope = getCurrentDataScope();
+        if (activeScope.mode !== 'google' || activeScope.firestoreUid !== scope.firestoreUid) return;
+
+        const cloudList = [];
+        snap.forEach(doc => cloudList.push({ id: doc.id, ...doc.data() }));
+        if (cloudList.length > 0 || watchlistItems.length === 0) {
+            watchlistItems = cloudList;
+            localStorage.setItem(scope.watchlistStorageKey, JSON.stringify(watchlistItems));
+            if (typeof renderWatchlist === 'function') renderWatchlist();
+            if (typeof renderGainersAnalysis === 'function') renderGainersAnalysis();
         }
     } catch (e) {
-        console.warn('Watchlist Firebase load failed, using localStorage:', e.message);
+        console.warn(`Watchlist UID Firestore load fallback (${scope.uidKey}):`, e.message);
     }
 }
 
 // Backward-compatible alias used at startup
 function loadWatchlistFromStorage() {
+    const scope = getCurrentDataScope();
     try {
-        const saved = localStorage.getItem('rahul_watchlist');
+        const saved = localStorage.getItem(scope.watchlistStorageKey);
         watchlistItems = saved ? JSON.parse(saved) : [];
+        if (!Array.isArray(watchlistItems)) watchlistItems = [];
     } catch (e) {
         watchlistItems = [];
     }
-    // Also kick off cloud sync (async, non-blocking)
     loadWatchlistFromCloud();
 }
 
-// Save to Firestore + localStorage
+// Save to scoped UID Firestore + scoped localStorage
 async function saveWatchlistItem(item) {
-    // Save to localStorage immediately
-    try { localStorage.setItem('rahul_watchlist', JSON.stringify(watchlistItems)); } catch (_) {}
-    if (!db) return;
+    const scope = getCurrentDataScope();
+    try { localStorage.setItem(scope.watchlistStorageKey, JSON.stringify(watchlistItems)); } catch (_) {}
+    if (scope.mode !== 'google') return;
+
+    const colRef = getScopedWatchlistCollection(scope);
+    if (!colRef) return;
     try {
-        const docRef = await db.collection('watchlist').add({
-            symbol:     item.symbol,
+        const docRef = await colRef.add({
+            symbol: item.symbol,
             addedPrice: item.addedPrice,
-            addedAt:    item.addedAt
+            addedAt: item.addedAt
         });
-        item.id = docRef.id; // store Firestore doc ID for later deletion
+        item.id = docRef.id;
+        try { localStorage.setItem(scope.watchlistStorageKey, JSON.stringify(watchlistItems)); } catch (_) {}
     } catch (e) {
-        console.warn('Watchlist Firebase save failed:', e.message);
+        console.warn('Watchlist account Firebase save fallback:', e.message);
     }
 }
 
 async function deleteWatchlistItem(symbol) {
-    try { localStorage.setItem('rahul_watchlist', JSON.stringify(watchlistItems)); } catch (_) {}
-    if (!db) return;
+    const scope = getCurrentDataScope();
+    try { localStorage.setItem(scope.watchlistStorageKey, JSON.stringify(watchlistItems)); } catch (_) {}
+    if (scope.mode !== 'google') return;
+
+    const colRef = getScopedWatchlistCollection(scope);
+    if (!colRef) return;
     try {
-        const snap = await db.collection('watchlist').where('symbol', '==', symbol).get();
+        const snap = await colRef.where('symbol', '==', symbol).get();
         snap.forEach(doc => doc.ref.delete());
     } catch (e) {
-        console.warn('Watchlist Firebase delete failed:', e.message);
+        console.warn('Watchlist account Firebase delete fallback:', e.message);
     }
 }
 
 async function clearWatchlistInCloud() {
-    try { localStorage.removeItem('rahul_watchlist'); } catch (_) {}
-    if (!db) return;
+    const scope = getCurrentDataScope();
+    try { localStorage.removeItem(scope.watchlistStorageKey); } catch (_) {}
+    if (scope.mode !== 'google') return;
+
+    const colRef = getScopedWatchlistCollection(scope);
+    if (!colRef) return;
     try {
-        const snap = await db.collection('watchlist').get();
+        const snap = await colRef.get();
         const batch = db.batch();
         snap.forEach(doc => batch.delete(doc.ref));
         await batch.commit();
     } catch (e) {
-        console.warn('Watchlist Firebase clear failed:', e.message);
+        console.warn('Watchlist account Firebase clear fallback:', e.message);
     }
 }
 
-// Save all to localStorage (called on every change for instant offline access)
+// Save all to scoped localStorage
 function saveWatchlistToStorage() {
-    try { localStorage.setItem('rahul_watchlist', JSON.stringify(watchlistItems)); } catch (_) {}
+    const scope = getCurrentDataScope();
+    try { localStorage.setItem(scope.watchlistStorageKey, JSON.stringify(watchlistItems)); } catch (_) {}
 }
 
 
@@ -7616,23 +7816,38 @@ window.applyLiveMarketPayload = function(d) {
     if (!d) return;
     const gUsd = d.goldUsd || d.gold?.usd;
     const sUsd = d.silverUsd || d.silver?.usd;
+    const bankNifty = d.banknifty || d.globalIndices?.['^NSEBANK'];
+    const giftNifty = d.giftnifty || d.globalIndices?.['GIFTNIFTY'];
 
-    // 1. Update global header ribbon cards every ~500ms
+    // 1. Update global header ribbon cards every ~500ms (11 instruments including Bank Nifty, Gift Nifty, NASDAQ, Hang Seng)
     updateTickerPair('nifty-val', 'nifty-chg', d.nifty, { decimals: 2 });
     updateTickerPair('sensex-val', 'sensex-chg', d.sensex, { decimals: 2 });
+    updateTickerPair('banknifty-val', 'banknifty-chg', bankNifty, { decimals: 2 });
+    updateTickerPair('giftnifty-val', 'giftnifty-chg', giftNifty, { decimals: 2 });
     updateTickerPair('gold-val', 'gold-chg', d.gold, { decimals: 2, prefix: '\u20b9' });
     updateTickerPair('silver-val', 'silver-chg', d.silver, { decimals: 2, prefix: '\u20b9' });
     updateTickerPair('gold-usd-val', 'gold-usd-chg', gUsd, { decimals: 2, prefix: '$' });
     updateTickerPair('silver-usd-val', 'silver-usd-chg', sUsd, { decimals: 3, prefix: '$' });
     updateTickerPair('usdinr-val', 'usdinr-chg', d.usdInr, { decimals: 3, prefix: '\u20b9' });
+    updateTickerPair('nasdaq-val', 'nasdaq-chg', d.nasdaq, { decimals: 2 });
+    updateTickerPair('hangseng-val', 'hangseng-chg', d.hangseng, { decimals: 2 });
 
     updateRibbonStateBadge('nifty-state', d.nifty);
     updateRibbonStateBadge('sensex-state', d.sensex);
+    updateRibbonStateBadge('banknifty-state', bankNifty);
+    updateRibbonStateBadge('giftnifty-state', giftNifty);
     updateRibbonStateBadge('gold-state', d.gold);
     updateRibbonStateBadge('silver-state', d.silver);
     updateRibbonStateBadge('gold-usd-state', gUsd);
     updateRibbonStateBadge('silver-usd-state', sUsd);
     updateRibbonStateBadge('usdinr-state', d.usdInr);
+    updateRibbonStateBadge('nasdaq-state', d.nasdaq);
+    updateRibbonStateBadge('hangseng-state', d.hangseng);
+
+    // 1B. Push live WebSocket tick immediately into active Candle Chart (normal tab, fullscreen, or new-tab fullscreen)
+    if (typeof updateActiveBenchmarkCandleFromStream === 'function') {
+        updateActiveBenchmarkCandleFromStream(d, { gUsd, sUsd, bankNifty, giftNifty });
+    }
 
     // 2. Update Call Put tab live strip (including separate INR & USD Gold/Silver cards, NASDAQ & HANG SENG)
     updateTickerPair('cp-live-nifty-val', 'cp-live-nifty-chg', d.nifty, { decimals: 2 });
@@ -7805,6 +8020,7 @@ const COMPANY_NAME_DEFAULTS = {
     '^NSEI': 'NIFTY 50',
     '^BSESN': 'SENSEX',
     '^NSEBANK': 'BANK NIFTY',
+    'GIFTNIFTY': 'GIFT NIFTY (NSEIX)',
     'GOLD_INR': 'GOLD MCX / 10g (INR ₹)',
     'SILVER_INR': 'SILVER MCX / 1kg (INR ₹)',
     'GC=F': 'GOLD ($ USD)',
@@ -7844,6 +8060,7 @@ function normalizeCandleSymbolInput(rawSym) {
     if (s === 'NIFTY' || s === 'NIFTY 50' || s === 'NIFTY50' || s === '^NSEI') return '^NSEI';
     if (s === 'SENSEX' || s === 'BSE SENSEX' || s === 'BSESN' || s === '^BSESN') return '^BSESN';
     if (s === 'BANKNIFTY' || s === 'BANK NIFTY' || s === 'NIFTY BANK' || s === '^NSEBANK') return '^NSEBANK';
+    if (s === 'GIFTNIFTY' || s === 'GIFT NIFTY' || s === 'GIFT_NIFTY' || s === 'GIFT NIFTY (NSEIX)' || s === 'IN;GSX' || s === 'SGXNIFTY') return 'GIFTNIFTY';
     if (s === 'GOLD_INR' || s === 'GOLD INR' || s === 'MCX GOLD' || s === 'GOLD /10G' || s === 'GOLD / 10G' || s === 'GOLD (₹)' || s === 'GOLD MCX / 10G (INR ₹)') return 'GOLD_INR';
     if (s === 'SILVER_INR' || s === 'SILVER INR' || s === 'MCX SILVER' || s === 'SILVER /KG' || s === 'SILVER / 1KG' || s === 'SILVER (₹)' || s === 'SILVER MCX / 1KG (INR ₹)') return 'SILVER_INR';
     if (s === 'GOLD' || s === 'GOLD ($)' || s === 'GOLD ($ USD)' || s === 'GOLD COMEX (USD/OZ)' || s === 'XAU' || s === 'XAUUSD' || s === 'GC=F') return 'GC=F';
@@ -7857,6 +8074,7 @@ function normalizeCandleSymbolInput(rawSym) {
 function getCandleCurrencyInfo(symbol) {
     const clean = normalizeCandleSymbolInput(symbol);
     if (clean === 'GOLD_INR' || clean === 'SILVER_INR') return { prefix: '₹', decimals: 0 };
+    if (clean === 'GIFTNIFTY') return { prefix: '', decimals: 2 };
     if (clean === 'SI=F') return { prefix: '$', decimals: 3 };
     if (clean === 'INR=X') return { prefix: '₹', decimals: 3 };
     if (clean === 'GC=F' || clean === '^IXIC') return { prefix: '$', decimals: 2 };
@@ -7937,6 +8155,7 @@ function resolveCandleCompanyName(symbol, apiName = '') {
     if (clean === '^NSEI') return 'NIFTY 50';
     if (clean === '^BSESN') return 'SENSEX';
     if (clean === '^NSEBANK') return 'BANK NIFTY';
+    if (clean === 'GIFTNIFTY') return 'GIFT NIFTY (NSEIX)';
     if (clean === 'GOLD_INR') return 'GOLD MCX / 10g (INR ₹)';
     if (clean === 'SILVER_INR') return 'SILVER MCX / 1kg (INR ₹)';
     if (clean === 'GC=F') return 'GOLD ($ USD)';
@@ -8063,6 +8282,7 @@ async function fetchCandleSeries(symbol, interval = '10m', forceRefresh = false)
         candles: formatted,
         companyName: resolveCandleCompanyName(cleanSym, json.companyName),
         visibleStartTime: json.visibleStartTime || null,
+        prevClose: Number.isFinite(Number(json?.prevClose)) && Number(json.prevClose) > 0 ? Number(json.prevClose) : null,
         ts: Date.now()
     };
     candleSeriesCache.set(cacheKey, payload);
@@ -9994,10 +10214,144 @@ function mergeLiveTickIntoCandles(candles, interval, tickData) {
     return true;
 }
 
+function updateCandleBannerLiveBadge(symbol, livePrice, prevClose) {
+    const priceEl = document.getElementById('cc-banner-live-price');
+    const chgEl = document.getElementById('cc-banner-live-chg');
+    const num = Number(livePrice);
+    if (priceEl && Number.isFinite(num) && num > 0) {
+        priceEl.textContent = fmtCandlePrice(num, symbol);
+    }
+    if (chgEl && Number.isFinite(num) && num > 0) {
+        const prev = Number(prevClose);
+        if (Number.isFinite(prev) && prev > 0) {
+            const diff = num - prev;
+            const pct = (diff / prev) * 100;
+            const sign = diff >= 0 ? '+' : '';
+            chgEl.textContent = `${sign}${diff.toFixed(2)} (${sign}${pct.toFixed(2)}%)`;
+            chgEl.style.color = diff >= 0 ? '#10b981' : '#f43f5e';
+        } else {
+            chgEl.textContent = '--';
+            chgEl.style.color = '#94a3b8';
+        }
+    }
+}
+
+window.toggleInAppCandleFullscreen = function(forceState) {
+    const next = typeof forceState === 'boolean'
+        ? forceState
+        : !document.body.classList.contains('cc-inapp-fullscreen');
+
+    document.body.classList.toggle('cc-inapp-fullscreen', next);
+
+    try {
+        if (next && !document.fullscreenElement && document.documentElement.requestFullscreen) {
+            const p = document.documentElement.requestFullscreen();
+            if (p && typeof p.catch === 'function') p.catch(() => {});
+        } else if (!next && document.fullscreenElement && document.exitFullscreen) {
+            const p = document.exitFullscreen();
+            if (p && typeof p.catch === 'function') p.catch(() => {});
+        }
+    } catch (_) {}
+
+    const toggleBtn = document.getElementById('cc-fullscreen-toggle-btn');
+    if (toggleBtn) {
+        toggleBtn.innerHTML = next
+            ? '<i data-lucide="minimize-2"></i> Exit Full Screen'
+            : '<i data-lucide="maximize-2"></i> Full Screen';
+        if (window.lucide && typeof window.lucide.createIcons === 'function') {
+            window.lucide.createIcons();
+        }
+    }
+
+    requestAnimationFrame(() => {
+        window.dispatchEvent(new Event('resize'));
+        setTimeout(() => window.dispatchEvent(new Event('resize')), 140);
+    });
+};
+
+function updateActiveBenchmarkCandleFromStream(d, extras = {}) {
+    if (!d) return;
+    const ccActive = isTabActive('tab-candle-chart')
+        || document.body.classList.contains('cc-fullscreen-mode')
+        || document.body.classList.contains('cc-inapp-fullscreen');
+    if (!ccActive || !candleTabState.symbol || !Array.isArray(candleTabState.candles) || candleTabState.candles.length === 0) {
+        return;
+    }
+
+    const sym = normalizeCandleSymbolInput(candleTabState.symbol);
+    const lookup = {
+        '^NSEI': d.nifty,
+        '^BSESN': d.sensex,
+        '^NSEBANK': extras.bankNifty || d.banknifty || d.globalIndices?.['^NSEBANK'],
+        'GIFTNIFTY': extras.giftNifty || d.giftnifty || d.globalIndices?.['GIFTNIFTY'],
+        'GOLD_INR': d.gold,
+        'SILVER_INR': d.silver,
+        'GC=F': extras.gUsd || d.goldUsd || d.gold?.usd,
+        'SI=F': extras.sUsd || d.silverUsd || d.silver?.usd,
+        'INR=X': d.usdInr,
+        '^IXIC': d.nasdaq,
+        '^HSI': d.hangseng
+    };
+    const item = lookup[sym];
+    if (!item || !Number.isFinite(Number(item.price)) || Number(item.price) <= 0) return;
+
+    const livePrice = Number(item.price);
+    const chg = Number(item.change || 0);
+    const prevClose = Number.isFinite(Number(item.prevClose)) && Number(item.prevClose) > 0
+        ? Number(item.prevClose)
+        : (livePrice - chg);
+    const tickData = {
+        livePrice,
+        prevClose,
+        liveTime: Math.floor(Date.now() / 1000)
+    };
+
+    updateCandleBannerLiveBadge(sym, livePrice, prevClose);
+    const updated = mergeLiveTickIntoCandles(candleTabState.candles, candleTabState.interval, tickData);
+    if (!updated) return;
+
+    const tvContainer = document.getElementById('tv-candle-chart-container');
+    const canvas = document.getElementById('candle-main-canvas');
+    const opts = {
+        symbol: sym,
+        companyName: candleTabState.companyName || resolveCandleCompanyName(sym),
+        showBB: candleTabState.showBB,
+        indicators: candleTabState.indicators || { bb: candleTabState.showBB, vol: true },
+        readoutId: 'cc-hover-readout',
+        interval: candleTabState.interval,
+        maxBars: getDefaultMaxBarsForTf(candleTabState.interval, false),
+        visibleStartTime: candleTabState.visibleStartTime
+    };
+
+    let analysis = null;
+    if (tvContainer && window.RfTvCharts && typeof window.LightweightCharts !== 'undefined') {
+        tvContainer.classList.remove('hidden');
+        if (canvas) canvas.classList.add('hidden');
+        analysis = window.RfTvCharts.renderOrUpdateMainChart('tv-candle-chart-container', candleTabState.candles, opts);
+    } else if (canvas) {
+        canvas.classList.remove('hidden');
+        if (typeof canvas.__ccUpdateData === 'function') {
+            analysis = canvas.__ccUpdateData(candleTabState.candles, opts);
+        }
+    }
+
+    const nowStr = new Date().toLocaleTimeString('en-IN', { hour12: false });
+    const liveBadgeTime = document.getElementById('cc-live-time');
+    if (liveBadgeTime) liveBadgeTime.textContent = `Live 2x/s • ${nowStr}`;
+    const banTfEl = document.getElementById('cc-banner-tf');
+    if (banTfEl) banTfEl.textContent = `${candleTabState.interval.toUpperCase()} • Live 2x/s (${nowStr})`;
+    if (analysis) {
+        applyCandleChartAnalysisUI(sym, candleTabState.interval, candleTabState.candles, analysis);
+        window.RfTerminalUI?.updateOrderTicketSymbolContext(sym, candleTabState.candles, analysis);
+    }
+}
+
 window.refreshVisibleCandles1s = async function() {
     if (isCandle1sInFlight) return;
 
-    const ccTabActive = isTabActive('tab-candle-chart');
+    const ccTabActive = isTabActive('tab-candle-chart')
+        || document.body.classList.contains('cc-fullscreen-mode')
+        || document.body.classList.contains('cc-inapp-fullscreen');
     const rmEl = document.getElementById('research-modal');
     const cmEl = document.getElementById('chart-modal');
     const rmOpen = rmEl && !rmEl.classList.contains('hidden') && modalChartState.rm.symbol;
@@ -10077,10 +10431,11 @@ window.refreshVisibleCandles1s = async function() {
             }
 
             if (job.type === 'tab') {
+                updateCandleBannerLiveBadge(symKey, tickData.livePrice, tickData.prevClose);
                 const liveBadgeTime = document.getElementById('cc-live-time');
-                if (liveBadgeTime) liveBadgeTime.textContent = `Live 3x/s • ${nowStr}`;
+                if (liveBadgeTime) liveBadgeTime.textContent = `Live 2x/s • ${nowStr}`;
                 const banTfEl = document.getElementById('cc-banner-tf');
-                if (banTfEl) banTfEl.textContent = `${job.state.interval.toUpperCase()} • Live 3x/s (${nowStr})`;
+                if (banTfEl) banTfEl.textContent = `${job.state.interval.toUpperCase()} • Live 2x/s (${nowStr})`;
                 if (analysis) {
                     applyCandleChartAnalysisUI(job.state.symbol, job.state.interval, job.state.candles, analysis);
                     window.RfTerminalUI?.updateOrderTicketSymbolContext(job.state.symbol, job.state.candles, analysis);
@@ -10266,7 +10621,7 @@ function renderCandlePatternGuide(filter = 'all') {
 function populateCandleSymbolDatalist() {
     const dl = document.getElementById('cc-symbol-datalist');
     if (!dl) return;
-    const defaults = ['NIFTY 50', 'SENSEX', 'BANK NIFTY', 'GOLD (₹)', 'SILVER (₹)', 'GOLD ($)', 'SILVER ($)', 'USD / INR ($ - ₹)', 'GOLD_INR', 'SILVER_INR', 'GC=F', 'SI=F', 'INR=X', 'RELIANCE', 'TCS', 'HDFCBANK', 'ICICIBANK', 'SBIN', 'INFY', 'ITC', 'TATAMOTORS', 'BHARTIARTL', '^NSEI', '^BSESN', '^NSEBANK'];
+    const defaults = ['NIFTY 50', 'SENSEX', 'BANK NIFTY', 'GIFT NIFTY', 'GOLD (₹)', 'SILVER (₹)', 'GOLD ($)', 'SILVER ($)', 'USD / INR ($ - ₹)', 'NASDAQ', 'HANG SENG', 'GOLD_INR', 'SILVER_INR', 'GC=F', 'SI=F', 'INR=X', 'GIFTNIFTY', '^NSEI', '^BSESN', '^NSEBANK', '^IXIC', '^HSI', 'RELIANCE', 'TCS', 'HDFCBANK', 'ICICIBANK', 'SBIN', 'INFY', 'ITC', 'TATAMOTORS', 'BHARTIARTL'];
     const set = new Set(defaults);
     if (Array.isArray(state.processedMasterData) && state.symbolColIndex !== -1) {
         for (let i = 1; i < Math.min(state.processedMasterData.length, 400); i++) {
@@ -10733,16 +11088,44 @@ window.initCandleChartTab = function() {
         });
     });
 
-    // Double-Click on Candle Chart opens it in full screen in a new browser tab
+    // Full Screen buttons (works seamlessly on Mobile, Tablet & Desktop without popup blocking)
+    const fsToggleBtn = document.getElementById('cc-fullscreen-toggle-btn');
+    if (fsToggleBtn && !fsToggleBtn.dataset.wired) {
+        fsToggleBtn.dataset.wired = '1';
+        fsToggleBtn.addEventListener('click', (e) => {
+            e.preventDefault();
+            window.toggleInAppCandleFullscreen();
+        });
+    }
+
+    const exitFsBtn = document.getElementById('cc-exit-fullscreen-btn');
+    if (exitFsBtn && !exitFsBtn.dataset.wired) {
+        exitFsBtn.dataset.wired = '1';
+        exitFsBtn.addEventListener('click', (e) => {
+            e.preventDefault();
+            if (document.body.classList.contains('cc-fullscreen-mode')) {
+                window.location.href = '/';
+            } else {
+                window.toggleInAppCandleFullscreen(false);
+            }
+        });
+    }
+
+    if (!document.body.dataset.ccEscWired) {
+        document.body.dataset.ccEscWired = '1';
+        document.addEventListener('keydown', (e) => {
+            if (e.key === 'Escape' && document.body.classList.contains('cc-inapp-fullscreen')) {
+                window.toggleInAppCandleFullscreen(false);
+            }
+        });
+    }
+
+    // Double-Click on Candle Chart opens in-app full screen cleanly on all devices
     if (mainCanvas && !mainCanvas.dataset.dblclickWired) {
         mainCanvas.dataset.dblclickWired = '1';
         mainCanvas.addEventListener('dblclick', (e) => {
             e.preventDefault();
-            openCandleChartFullscreenTab(
-                candleTabState.symbol,
-                candleTabState.interval,
-                candleTabState.indicators
-            );
+            window.toggleInAppCandleFullscreen();
         });
     }
 };
@@ -10764,7 +11147,7 @@ window.loadCandleChartTab = async function(forceRefresh = false) {
     const initialName = resolveCandleCompanyName(symbol);
     if (banSymEl) banSymEl.textContent = symbol;
     if (banNameEl) banNameEl.textContent = initialName;
-    if (banTfEl) banTfEl.textContent = `${interval.toUpperCase()} • Live 3x/s`;
+    if (banTfEl) banTfEl.textContent = `${interval.toUpperCase()} • Live 2x/s`;
     if (detSymEl) detSymEl.textContent = `${initialName} (${symbol} • ${interval.toUpperCase()})`;
     if (patEl) patEl.textContent = `${initialName} (${symbol} • ${interval.toUpperCase()}) લોડ થઈ રહ્યું છે...`;
 
@@ -10777,8 +11160,13 @@ window.loadCandleChartTab = async function(forceRefresh = false) {
 
         if (banSymEl) banSymEl.textContent = symbol;
         if (banNameEl) banNameEl.textContent = resolvedName;
-        if (banTfEl) banTfEl.textContent = `${interval.toUpperCase()} • Live 3x/s`;
+        if (banTfEl) banTfEl.textContent = `${interval.toUpperCase()} • Live 2x/s`;
         if (detSymEl) detSymEl.textContent = `${resolvedName} (${symbol} • ${interval.toUpperCase()})`;
+
+        const lastBar = series.candles[series.candles.length - 1];
+        if (lastBar) {
+            updateCandleBannerLiveBadge(symbol, lastBar.close, series.prevClose || lastBar.open);
+        }
 
         const tvContainer = document.getElementById('tv-candle-chart-container');
         const mainCanvas = document.getElementById('candle-main-canvas');
@@ -10808,7 +11196,11 @@ window.loadCandleChartTab = async function(forceRefresh = false) {
         refreshTenMinThreeCandleIndicator(symbol, null, forceRefresh);
         const liveBadgeTime = document.getElementById('cc-live-time');
         if (liveBadgeTime) {
-            liveBadgeTime.textContent = `Live 3x/s • ${new Date().toLocaleTimeString('en-IN', { hour12: false })}`;
+            liveBadgeTime.textContent = `Live 2x/s • ${new Date().toLocaleTimeString('en-IN', { hour12: false })}`;
+        }
+        // Trigger immediate live tick sync so opened chart displays exact latest price right away
+        if (typeof refreshVisibleCandles1s === 'function') {
+            refreshVisibleCandles1s();
         }
     } catch (err) {
         if (badgeEl) {

@@ -108,5 +108,16 @@ service cloud.firestore {
       allow read: if isConfiguredUser();
       allow create, update, delete: if isValidId(watchId) && isNotViewer();
     }
+
+    // Strict per-Google-account isolated data
+    match /users/{userId}/portfolio/{positionId} {
+      allow read: if isConfiguredUser() && request.auth.uid == userId;
+      allow create, update, delete: if isValidId(positionId) && isNotViewer() && request.auth.uid == userId;
+    }
+
+    match /users/{userId}/watchlist/{watchId} {
+      allow read: if isConfiguredUser() && request.auth.uid == userId;
+      allow create, update, delete: if isValidId(watchId) && isNotViewer() && request.auth.uid == userId;
+    }
   }
 }

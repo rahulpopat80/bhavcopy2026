@@ -24,6 +24,7 @@ function normalizeUpstreamSymbol(rawSym) {
     if (s === 'NIFTY' || s === 'NIFTY 50' || s === 'NIFTY50') return '^NSEI';
     if (s === 'SENSEX' || s === 'BSE SENSEX' || s === 'BSESN') return '^BSESN';
     if (s === 'BANKNIFTY' || s === 'BANK NIFTY' || s === 'NIFTY BANK') return '^NSEBANK';
+    if (s === 'GIFTNIFTY' || s === 'GIFT NIFTY' || s === 'GIFT_NIFTY' || s === 'IN;GSX' || s === 'SGXNIFTY') return 'GIFTNIFTY';
     if (s === '^CRSMID' || s === 'NIFTY MIDCAP 100' || s === 'NIFTY MID 100') return 'NIFTY_MIDCAP_100.NS';
     if (s === 'GOLD_INR' || s === 'GOLD INR' || s === 'MCX GOLD' || s === 'GOLD /10G' || s === 'GOLD / 10G' || s === 'GOLD (₹)') return 'GOLD_INR';
     if (s === 'SILVER_INR' || s === 'SILVER INR' || s === 'MCX SILVER' || s === 'SILVER /KG' || s === 'SILVER / 1KG' || s === 'SILVER (₹)') return 'SILVER_INR';
@@ -327,6 +328,209 @@ async function fetchSwissquoteSpot(instrument) {
     return null;
 }
 
+function parseMcGraphTimestamp(timeStr) {
+    const raw = String(timeStr || '').trim();
+    if (!raw) return NaN;
+    if (/^\d{1,2}:\d{2}$/.test(raw)) {
+        const nowIst = new Date(Date.now() + 19800000);
+        const y = nowIst.getUTCFullYear();
+        const m = String(nowIst.getUTCMonth() + 1).padStart(2, '0');
+        const d = String(nowIst.getUTCDate()).padStart(2, '0');
+        const ms = Date.parse(`${y}-${m}-${d}T${raw.padStart(5, '0')}:00+05:30`);
+        return Number.isFinite(ms) ? Math.floor(ms / 1000) : NaN;
+    }
+    if (/^\d{1,2}\s+[A-Za-z]{3}\s+\d{4}\s+\d{1,2}:\d{2}$/.test(raw)) {
+        const ms = Date.parse(`${raw} GMT+0530`);
+        return Number.isFinite(ms) ? Math.floor(ms / 1000) : NaN;
+    }
+    if (/^\d{1,2}\s+[A-Za-z]{3}\s+\d{4}$/.test(raw)) {
+        const ms = Date.parse(`${raw} 09:15 GMT+0530`);
+        return Number.isFinite(ms) ? Math.floor(ms / 1000) : NaN;
+    }
+    const ms = Date.parse(raw);
+    return Number.isFinite(ms) ? Math.floor(ms / 1000) : NaN;
+}
+
+function getGiftTfMinutes(tf) {
+    switch (tf) {
+        case '1m': return 1;
+        case '3m': return 3;
+        case '5m': return 5;
+        case '10m': return 10;
+        case '15m': return 15;
+        case '1h': return 60;
+        case '4h': return 240;
+        case '1d': return 5;
+        case '5d': return 15;
+        case '1w': return 30;
+        case '1mo': return 60;
+        default: return 10;
+    }
+}
+
+async function fetchGiftNiftyDirectTick() {
+    try {
+        const r = await fetchWithTimeout(
+            'https://appfeeds.moneycontrol.com/jsonapi/market/indices&format=json&ind_id=in;gsx',
+            { headers: { 'User-Agent': UA, Accept: 'application/json' } },
+            2200
+        );
+        if (!r.ok) return null;
+        const j = await r.json();
+        const price = toNum(j?.indices?.lastprice);
+        if (!Number.isFinite(price) || price <= 0) return null;
+        const prev = toNum(j?.indices?.prevclose);
+        const epoch = Number(j?.indices?.epoch_time);
+        const liveTime = Number.isFinite(epoch) && epoch > 1e8 ? Math.floor(epoch) : Math.floor(Date.now() / 1000);
+        return {
+            price,
+            prevClose: Number.isFinite(prev) && prev > 0 ? prev : price,
+            liveTime
+        };
+    } catch (_) {
+        return null;
+    }
+}
+
+async function fetchGiftNiftyCandles(requestedInterval) {
+    const useDaily = requestedInterval === '1y' || requestedInterval === '5y';
+    const rangeParam = useDaily ? '1m' : '5d';
+    let values = [];
+
+    try {
+        const r = await fetchWithTimeout(
+            `https://appfeeds.moneycontrol.com/jsonapi/market/graph&format=json&ind_id=in;gsx&range=${rangeParam}&type=area`,
+            { headers: { 'User-Agent': UA, Accept: 'application/json' } },
+            4500
+        );
+        if (r.ok) {
+            const j = await r.json();
+            values = Array.isArray(j?.graph?.values) ? j.graph.values : [];
+        }
+    } catch (_) {}
+
+    if (values.length === 0 && !useDaily) {
+        try {
+            const r1 = await fetchWithTimeout(
+                'https://appfeeds.moneycontrol.com/jsonapi/market/graph&format=json&ind_id=in;gsx&range=1d&type=area',
+                { headers: { 'User-Agent': UA, Accept: 'application/json' } },
+                3500
+            );
+            if (r1.ok) {
+                const j1 = await r1.json();
+                values = Array.isArray(j1?.graph?.values) ? j1.graph.values : [];
+            }
+        } catch (_) {}
+    }
+
+    const raw = [];
+    for (let i = 0; i < values.length; i++) {
+        const row = values[i];
+        if (!row) continue;
+        const t = parseMcGraphTimestamp(row._time);
+        if (!Number.isFinite(t) || t <= 0) continue;
+
+        const c = toNum(row._close !== undefined ? row._close : row._value);
+        if (!Number.isFinite(c) || c <= 0) continue;
+
+        const o = toNum(row._open);
+        const h = toNum(row._high);
+        const l = toNum(row._low);
+        const v = toNum(row._volume);
+        const openVal = Number.isFinite(o) && o > 0 ? o : (raw.length > 0 ? raw[raw.length - 1].close : c);
+        const highVal = Number.isFinite(h) && h > 0 ? Math.max(h, openVal, c) : Math.max(openVal, c);
+        const lowVal = Number.isFinite(l) && l > 0 ? Math.min(l, openVal, c) : Math.min(openVal, c);
+
+        raw.push({
+            time: t,
+            open: openVal,
+            high: highVal,
+            low: lowVal,
+            close: c,
+            volume: Number.isFinite(v) && v >= 0 ? v : 0
+        });
+    }
+
+    const sortedRaw = raw.sort((a, b) => a.time - b.time);
+    let candles = useDaily ? sortedRaw : aggregateCandles(sortedRaw, getGiftTfMinutes(requestedInterval), false);
+
+    // Synchronize tail with latest GIFT NIFTY live snapshot
+    const snap = await getLiveMarketSnapshot().catch(() => null);
+    const liveItem = snap?.giftnifty || await fetchGiftNiftyDirectTick().catch(() => null);
+    const livePrice = Number(liveItem?.price);
+    const liveTime = Number(liveItem?.epoch || liveItem?.liveTime) || Math.floor(Date.now() / 1000);
+
+    if (Number.isFinite(livePrice) && livePrice > 0) {
+        if (candles.length === 0) {
+            candles = [{
+                time: liveTime,
+                open: livePrice,
+                high: livePrice,
+                low: livePrice,
+                close: livePrice,
+                volume: 0
+            }];
+        } else {
+            const bucketSec = useDaily ? 86400 : getGiftTfMinutes(requestedInterval) * 60;
+            const last = candles[candles.length - 1];
+            if (liveTime < last.time + bucketSec) {
+                last.high = Math.max(last.high, livePrice);
+                last.low = Math.min(last.low, livePrice);
+                last.close = livePrice;
+            } else {
+                const targetBucket = Math.floor(liveTime / bucketSec) * bucketSec;
+                candles.push({
+                    time: targetBucket,
+                    open: last.close,
+                    high: Math.max(last.close, livePrice),
+                    low: Math.min(last.close, livePrice),
+                    close: livePrice,
+                    volume: 0
+                });
+            }
+        }
+    }
+
+    const resolvedLivePrice = Number.isFinite(livePrice) && livePrice > 0 ? livePrice : (candles.length ? candles[candles.length - 1].close : null);
+    const resolvedPrevClose = Number(liveItem?.prevClose) > 0
+        ? Number(liveItem.prevClose)
+        : (candles.length > 1 ? candles[candles.length - 2].close : resolvedLivePrice);
+
+    return {
+        candles,
+        interval: requestedInterval,
+        resolvedSymbol: 'GIFTNIFTY',
+        companyName: 'GIFT NIFTY (NSEIX)',
+        visibleStartTime: computeVisibleStartTime(candles, requestedInterval),
+        livePrice: resolvedLivePrice,
+        prevClose: resolvedPrevClose,
+        liveTime,
+        chart: {
+            result: [{
+                meta: {
+                    symbol: 'GIFTNIFTY',
+                    longName: 'GIFT NIFTY (NSEIX)',
+                    shortName: 'GIFT NIFTY',
+                    regularMarketPrice: resolvedLivePrice,
+                    previousClose: resolvedPrevClose,
+                    chartPreviousClose: resolvedPrevClose,
+                    regularMarketTime: liveTime
+                },
+                timestamp: candles.map(c => c.time),
+                indicators: {
+                    quote: [{
+                        open: candles.map(c => c.open),
+                        high: candles.map(c => c.high),
+                        low: candles.map(c => c.low),
+                        close: candles.map(c => c.close),
+                        volume: candles.map(c => c.volume)
+                    }]
+                }
+            }]
+        }
+    };
+}
+
 function buildTickResponse(nsSymbol, companyName, livePrice, prevClose, liveTime, liveVolume, latestBar, recentBars = []) {
     return {
         tick: true,
@@ -443,12 +647,60 @@ async function fetchFastTickForSymbol(nsSymbol) {
         }
     }
 
-    // 3. Groww live indices fast path
+    // 2B. GIFT NIFTY, NASDAQ & HANG SENG fast live tick path (synchronized with live-market engine)
+    if (nsSymbol === 'GIFTNIFTY' || nsSymbol === '^IXIC' || nsSymbol === '^HSI') {
+        const snap = await getLiveMarketSnapshot().catch(() => null);
+        const item = nsSymbol === 'GIFTNIFTY'
+            ? snap?.giftnifty
+            : (nsSymbol === '^IXIC' ? snap?.nasdaq : snap?.hangseng);
+        const label = nsSymbol === 'GIFTNIFTY'
+            ? 'GIFT NIFTY (NSEIX)'
+            : (nsSymbol === '^IXIC' ? 'NASDAQ Composite' : 'HANG SENG Index');
+        if (item && Number.isFinite(Number(item.price)) && Number(item.price) > 0) {
+            const p = Number(item.price);
+            const prev = Number(item.prevClose) || p;
+            const nowSec = Number(item.epoch) || Math.floor(Date.now() / 1000);
+            const payload = buildTickResponse(
+                nsSymbol,
+                label,
+                p,
+                prev,
+                nowSec,
+                0,
+                { time: nowSec, open: p, high: p, low: p, close: p, volume: 0 }
+            );
+            payload.marketState = item.marketState || null;
+            payload.source = item.source || null;
+            tickMicroCache.set(nsSymbol, { ts: Date.now(), payload });
+            return payload;
+        }
+        if (nsSymbol === 'GIFTNIFTY') {
+            const direct = await fetchGiftNiftyDirectTick().catch(() => null);
+            if (direct && direct.price > 0) {
+                const payload = buildTickResponse(
+                    nsSymbol,
+                    label,
+                    direct.price,
+                    direct.prevClose,
+                    direct.liveTime,
+                    0,
+                    { time: direct.liveTime, open: direct.price, high: direct.price, low: direct.price, close: direct.price, volume: 0 }
+                );
+                tickMicroCache.set(nsSymbol, { ts: Date.now(), payload });
+                return payload;
+            }
+            const err = new Error('GIFT NIFTY live feed temporarily unavailable');
+            err.statusCode = 503;
+            throw err;
+        }
+    }
+
+    // 3. Groww live indices fast path (with live-market fallback)
     const growwMap = {
-        '^NSEI': { ex: 'NSE', seg: 'CASH', sym: 'NIFTY', name: 'NIFTY 50' },
-        '^BSESN': { ex: 'BSE', seg: 'CASH', sym: '1', name: 'SENSEX' },
-        '^NSEBANK': { ex: 'NSE', seg: 'CASH', sym: 'BANKNIFTY', name: 'BANK NIFTY' },
-        '^CNX100': { ex: 'NSE', seg: 'CASH', sym: 'NIFTY100', name: 'NIFTY 100' }
+        '^NSEI': { ex: 'NSE', seg: 'CASH', sym: 'NIFTY', name: 'NIFTY 50', snapKey: 'nifty' },
+        '^BSESN': { ex: 'BSE', seg: 'CASH', sym: '1', name: 'SENSEX', snapKey: 'sensex' },
+        '^NSEBANK': { ex: 'NSE', seg: 'CASH', sym: 'BANKNIFTY', name: 'BANK NIFTY', snapKey: 'banknifty' },
+        '^CNX100': { ex: 'NSE', seg: 'CASH', sym: 'NIFTY100', name: 'NIFTY 100', snapKey: null }
     };
     const growwCfg = growwMap[nsSymbol];
     if (growwCfg) {
@@ -478,6 +730,25 @@ async function fetchFastTickForSymbol(nsSymbol) {
                 }
             }
         } catch (_) {}
+        if (growwCfg.snapKey) {
+            const snap = await getLiveMarketSnapshot().catch(() => null);
+            const item = snap?.[growwCfg.snapKey];
+            if (item && Number.isFinite(Number(item.price)) && Number(item.price) > 0) {
+                const p = Number(item.price);
+                const nowSec = Math.floor(Date.now() / 1000);
+                const fastPayload = buildTickResponse(
+                    nsSymbol,
+                    growwCfg.name,
+                    p,
+                    Number(item.prevClose) || p,
+                    nowSec,
+                    0,
+                    { time: nowSec, open: p, high: p, low: p, close: p, volume: 0 }
+                );
+                tickMicroCache.set(nsSymbol, { ts: Date.now(), payload: fastPayload });
+                return fastPayload;
+            }
+        }
     }
 
     // 4. Groww live NSE/BSE cash equity fast path (RELIANCE.NS, 500325.BO, etc.)
@@ -600,6 +871,14 @@ export default async function handler(req, res) {
             return res.status(200).json(tickPayload);
         }
 
+        if (nsSymbol === 'GIFTNIFTY') {
+            const giftData = await fetchGiftNiftyCandles(requestedInterval);
+            if (!giftData.candles || giftData.candles.length === 0) {
+                return res.status(503).json({ error: 'GIFT NIFTY candlestick feed temporarily unavailable' });
+            }
+            return res.status(200).json(giftData);
+        }
+
         // Full timeframe chart mode
         let upstreamInterval = requestedInterval;
         let defaultRange = '5d';
@@ -675,6 +954,8 @@ export default async function handler(req, res) {
                 : (nsSymbol === 'INR=X' ? 'USD / INR ($ - ₹)' : String(meta.longName || meta.shortName || '').trim());
             data.visibleStartTime = computeVisibleStartTime(candles, requestedInterval);
             data.livePrice = livePrice;
+            const metaPrev = Number(meta.previousClose !== undefined ? meta.previousClose : meta.chartPreviousClose);
+            data.prevClose = Number.isFinite(metaPrev) && metaPrev > 0 ? metaPrev : (candles.length > 1 ? candles[candles.length - 2].close : livePrice);
             data.liveTime = Number(meta.regularMarketTime) || (candles.length > 0 ? candles[candles.length - 1].time : null);
         }
         return res.status(200).json(data);
