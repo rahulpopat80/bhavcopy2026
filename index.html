@@ -36,6 +36,7 @@
     <script src="/vendor/lightweight-charts.standalone.production.js" defer></script>
     <script src="/vendor/echarts.min.js" defer></script>
     <script src="/vendor/lucide.min.js" defer></script>
+    <script src="rf-option-chain.js" defer></script>
     <!-- Firebase SDK (Compat Version) -->
     <script src="https://www.gstatic.com/firebasejs/10.8.0/firebase-app-compat.js" defer></script>
     <script src="https://www.gstatic.com/firebasejs/10.8.0/firebase-firestore-compat.js" defer></script>
@@ -97,6 +98,10 @@
                     <button class="nav-btn" id="tab-call-put" data-workspace-title="કોલ પુટ (Call Put &amp; MMI)">
                         <i data-lucide="layers" class="rf-icon"></i>
                         <span>કોલ પુટ (Call Put)</span>
+                    </button>
+                    <button class="nav-btn" id="tab-option-chain" data-workspace-title="ઓપ્શન ચેઇન (Option Chain Pro)">
+                        <i data-lucide="table-properties" class="rf-icon"></i>
+                        <span>ઓપ્શન ચેઇન</span>
                     </button>
                 </div>
 
@@ -1465,6 +1470,139 @@
             </div>
         </div>
 
+        <!-- Tab 12.5: Option Chain Pro (ઓપ્શન ચેઇન - 2x/s Live) -->
+        <div id="option-chain-tab-content" class="hidden">
+            <div class="card call-put-card">
+                <div class="card-header cp-header-row">
+                    <div>
+                        <h2 style="color: #38bdf8;">
+                            <i class="fa-solid fa-table-cells"></i> ઓપ્શન ચેઇન પ્રો (Option Chain Pro) – 2x/s Live
+                        </h2>
+                        <p class="card-desc" style="margin-bottom: 0; margin-top: 0.25rem;">
+                            બધી સ્ક્રિપ્ટ, Nifty, Sensex, Bank Nifty, Gift Nifty, Gold, Silver, બધા F&amp;O શેરો &amp; કસ્ટમ શેર સર્ચ સાથે Expiry મુજબ દર સેકન્ડે 2 વાર લાઇવ ઓપ્શન ચેઇન.
+                        </p>
+                    </div>
+                    <div class="cp-controls">
+                        <select id="oc-symbol-select" class="cp-select" aria-label="Select Index, Commodity or Stock">
+                            <option value="NIFTY">NIFTY 50</option>
+                            <option value="SENSEX">SENSEX</option>
+                            <option value="BANKNIFTY">BANK NIFTY</option>
+                            <option value="GIFTNIFTY">GIFT NIFTY</option>
+                            <option value="GOLD">GOLD (GLD + MCX)</option>
+                            <option value="SILVER">SILVER (SLV + MCX)</option>
+                            <option value="FINNIFTY">FIN NIFTY</option>
+                            <option value="MIDCPNIFTY">MIDCP NIFTY</option>
+                            <option value="BANKEX">BANKEX</option>
+                        </select>
+                        <select id="oc-expiry-select" class="cp-select" aria-label="Select Expiry Date">
+                            <option value="">ચાલુ Expiry (Auto)</option>
+                        </select>
+                        <select id="oc-range-select" class="cp-select" aria-label="Strike Range">
+                            <option value="30" selected>&plusmn;15 Strikes (ATM Focus)</option>
+                            <option value="all">All Strikes (બધી સ્ટ્રાઇક)</option>
+                        </select>
+                        <span class="cp-live-pill">
+                            <span class="cp-live-dot"></span>
+                            <span id="oc-last-updated">2x/s Live</span>
+                        </span>
+                        <button type="button" id="oc-refresh-btn" class="btn btn-secondary cp-refresh-btn">
+                            <i class="fa-solid fa-rotate"></i> Refresh
+                        </button>
+                    </div>
+                </div>
+
+                <!-- Quick Scripts & Custom Stock Search Bar -->
+                <div class="oc-scripts-bar">
+                    <div class="oc-quick-pills" id="oc-quick-pills">
+                        <button type="button" class="oc-quick-btn active" data-oc-sym="NIFTY">NIFTY 50</button>
+                        <button type="button" class="oc-quick-btn" data-oc-sym="BANKNIFTY">BANK NIFTY</button>
+                        <button type="button" class="oc-quick-btn" data-oc-sym="SENSEX">SENSEX</button>
+                        <button type="button" class="oc-quick-btn" data-oc-sym="GIFTNIFTY">GIFT NIFTY</button>
+                        <button type="button" class="oc-quick-btn" data-oc-sym="GOLD">GOLD</button>
+                        <button type="button" class="oc-quick-btn" data-oc-sym="SILVER">SILVER</button>
+                        <button type="button" class="oc-quick-btn" data-oc-sym="FINNIFTY">FIN NIFTY</button>
+                        <button type="button" class="oc-quick-btn" data-oc-sym="MIDCPNIFTY">MIDCP NIFTY</button>
+                        <button type="button" class="oc-quick-btn" data-oc-sym="BANKEX">BANKEX</button>
+                    </div>
+                    <div class="oc-custom-search-wrap">
+                        <input type="text" id="oc-custom-search" list="oc-scripts-datalist" placeholder="કસ્ટમ શેર / સ્ક્રિપ્ટ સર્ચ કરો (દા.ત. RELIANCE, TCS, TATA)..." autocomplete="off" />
+                        <datalist id="oc-scripts-datalist"></datalist>
+                        <button type="button" id="oc-search-btn" class="btn btn-primary" style="padding:0.38rem 0.72rem; font-size:0.78rem;">
+                            <i class="fa-solid fa-magnifying-glass"></i> Load
+                        </button>
+                    </div>
+                </div>
+
+                <div id="oc-status-msg" class="cp-status-banner hidden"></div>
+
+                <div class="cp-top-grid" style="margin-bottom: 1rem;">
+                    <div class="cp-panel">
+                        <div class="cp-panel-header">
+                            <span class="cp-kicker" id="oc-spot-label">SPOT / INDEX PRICE</span>
+                            <span id="oc-expiry-display" class="cp-badge-pill">-</span>
+                        </div>
+                        <div class="cp-stat-row">
+                            <strong id="oc-spot-val" class="cp-stat-big">--</strong>
+                            <span id="oc-spot-chg" class="cp-stat-sub">--</span>
+                        </div>
+                        <div id="oc-mcx-badge" class="cp-badge-pill hidden" style="margin-top:0.38rem; display:inline-block;"></div>
+                    </div>
+                    <div class="cp-panel">
+                        <div class="cp-panel-header">
+                            <span class="cp-kicker">ATM STRIKE, PCR &amp; VOLUME</span>
+                            <span id="oc-source-badge" class="cp-badge-pill">2x/s Live Market</span>
+                        </div>
+                        <div class="cp-stat-row" style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:0.5rem;">
+                            <div>
+                                <span style="font-size:0.75rem; color:var(--text-secondary);">ATM Strike:</span>
+                                <strong id="oc-atm-val" style="font-size:1.15rem; color:var(--text-primary); margin-left:0.3rem;">--</strong>
+                            </div>
+                            <div>
+                                <span style="font-size:0.75rem; color:var(--text-secondary);">PCR Ratio:</span>
+                                <strong id="oc-pcr-val" style="font-size:1.15rem; color:#38bdf8; margin-left:0.3rem;">--</strong>
+                            </div>
+                            <div>
+                                <span style="font-size:0.72rem; color:var(--text-secondary);">CE/PE Vol:</span>
+                                <strong style="font-size:0.86rem; color:var(--text-primary); margin-left:0.25rem;">
+                                    <span id="oc-total-ce-vol">--</span> / <span id="oc-total-pe-vol">--</span>
+                                </strong>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                <div id="oc-table-scroll-wrap" class="table-responsive" style="max-height: 650px; overflow-y: auto;">
+                    <table class="data-table oc-table">
+                        <thead>
+                            <tr>
+                                <th colspan="6" style="text-align:center; background: rgba(34, 197, 94, 0.12); color: var(--success-color); border-bottom: 2px solid var(--success-color);">CALLS (CE)</th>
+                                <th style="text-align:center; background: var(--bg-elevated); border-bottom: 2px solid var(--card-border);">STRIKE</th>
+                                <th colspan="6" style="text-align:center; background: rgba(239, 68, 68, 0.12); color: var(--danger-color); border-bottom: 2px solid var(--danger-color);">PUTS (PE)</th>
+                            </tr>
+                            <tr>
+                                <th>OI</th>
+                                <th>CHG OI</th>
+                                <th>Volume</th>
+                                <th>IV</th>
+                                <th id="oc-th-ce-ltp">LTP (&#8377;)</th>
+                                <th>Chg</th>
+                                <th style="text-align:center;">Strike</th>
+                                <th id="oc-th-pe-ltp">LTP (&#8377;)</th>
+                                <th>Chg</th>
+                                <th>IV</th>
+                                <th>Volume</th>
+                                <th>CHG OI</th>
+                                <th>OI</th>
+                            </tr>
+                        </thead>
+                        <tbody id="oc-tbody">
+                            <tr><td colspan="13" style="text-align:center; padding: 2rem; color: var(--text-secondary);">ઓપ્શન ચેઇન ડેટા લોડ થઈ રહ્યો છે...</td></tr>
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+        </div>
+
         <!-- Tab 12B: OPTION TIPS (100% Preserved Non-Auto-Sort 100-Row Engine) -->
         <div id="option-tips-tab-content" class="hidden">
             <div class="card ot-card">
@@ -1582,7 +1720,7 @@
                             <i class="fa-solid fa-chart-column"></i> Candle Chart – TradingView Pro Multi-Pane &amp; Order Terminal
                         </h2>
                         <p class="card-desc" style="margin-bottom: 0; margin-top: 0.25rem;">
-                            ડિફોલ્ટ NIFTY 50 (10 મિનિટ) + 1/3/5/10 મિનિટ, 1D/5D/1W/1M/1Y કેન્ડલસ્ટિક (સેકન્ડે 2-3 વખત Live અપડેટ) + Bollinger Bands, EMA 9/21, SMA 50, RSI(14), MACD(12,26,9), Volume, VWAP. ચાર્ટ પર ડબલ-ક્લિક કરી નવી ટેબમાં ફુલ સ્ક્રીન જુઓ.
+                            ડિફોલ્ટ NIFTY 50 (5 મિનિટ) + EMA Cross (20,60), Supertrend (7,2 BUY/SELL), VWAP (H+L+C)/3, Bollinger Bands (20,2 SMA), Volume, Pivot Table અને Trend Line Drawing Tool. દરેક ઇન્ડિકેટરના Input, Color અને જાડાઈ કસ્ટમાઇઝ કરી શકો છો.
                         </p>
                     </div>
                     <div class="cc-controls">
@@ -1596,8 +1734,8 @@
                         <div class="cc-timeframe-group" id="cc-timeframe-group">
                             <button type="button" class="cc-tf-btn" data-tf="1m">1 M</button>
                             <button type="button" class="cc-tf-btn" data-tf="3m">3 M</button>
-                            <button type="button" class="cc-tf-btn" data-tf="5m">5 M</button>
-                            <button type="button" class="cc-tf-btn active" data-tf="10m">10 M</button>
+                            <button type="button" class="cc-tf-btn active" data-tf="5m">5 M</button>
+                            <button type="button" class="cc-tf-btn" data-tf="10m">10 M</button>
                             <button type="button" class="cc-tf-btn" data-tf="15m">15 M</button>
                             <button type="button" class="cc-tf-btn" data-tf="1h">1 H</button>
                             <button type="button" class="cc-tf-btn" data-tf="4h">4 H</button>
@@ -1608,19 +1746,99 @@
                             <button type="button" class="cc-tf-btn" data-tf="1y">1 Y</button>
                             <button type="button" class="cc-tf-btn" data-tf="5y">5 Y</button>
                         </div>
-                        <span class="cp-live-pill" id="cc-live-badge"><span class="live-dot-green"></span> <span id="cc-live-time">Live 3x/s</span></span>
+                        <span class="cp-live-pill" id="cc-live-badge"><span class="live-dot-green"></span> <span id="cc-live-time">Live 2x/s</span></span>
                     </div>
                 </div>
 
-                <!-- Indicator Toggles Bar -->
+                <!-- Indicator Toggles + Custom Inputs / Color / Thickness + Trend Line Bar -->
                 <div class="cc-indicator-bar" id="cc-indicator-bar">
                     <span class="cc-ind-bar-label"><i class="fa-solid fa-sliders"></i> ઇન્ડિકેટર્સ:</span>
-                    <label class="cc-bb-label cc-ind-chk" style="color:#f472b6;"><input type="checkbox" id="cc-ind-ma" checked><span>Moving Averages (EMA 9/21 &amp; SMA 50)</span></label>
-                    <label class="cc-bb-label cc-ind-chk" style="color:#c084fc;"><input type="checkbox" id="cc-ind-rsi" checked><span>RSI (14)</span></label>
-                    <label class="cc-bb-label cc-ind-chk" style="color:#2dd4bf;"><input type="checkbox" id="cc-ind-macd" checked><span>MACD (12,26,9)</span></label>
-                    <label class="cc-bb-label cc-ind-chk"><input type="checkbox" id="cc-bb-toggle" checked><span>Bollinger Bands (20,2)</span></label>
-                    <label class="cc-bb-label cc-ind-chk" style="color:#a855f7;"><input type="checkbox" id="cc-ind-vol" checked><span>Volume (વોલ્યુમ)</span></label>
-                    <label class="cc-bb-label cc-ind-chk" style="color:#facc15;"><input type="checkbox" id="cc-ind-vwap" checked><span>VWAP</span></label>
+
+                    <div class="cc-ind-chip" data-ind="emaCross">
+                        <label class="cc-ind-chip-toggle">
+                            <input type="checkbox" id="cc-ind-emaCross" checked>
+                            <span id="cc-lbl-emaCross">EMA Cross (20, 60)</span>
+                        </label>
+                        <button type="button" class="cc-ind-gear-btn" data-ind-settings="emaCross" title="EMA Cross Input / Color / Width"><i class="fa-solid fa-gear"></i></button>
+                    </div>
+
+                    <div class="cc-ind-chip" data-ind="supertrend">
+                        <label class="cc-ind-chip-toggle">
+                            <input type="checkbox" id="cc-ind-supertrend" checked>
+                            <span id="cc-lbl-supertrend">Supertrend (7, 2)</span>
+                        </label>
+                        <button type="button" class="cc-ind-gear-btn" data-ind-settings="supertrend" title="Supertrend Length / Factor / Colors"><i class="fa-solid fa-gear"></i></button>
+                    </div>
+
+                    <div class="cc-ind-chip" data-ind="vwap">
+                        <label class="cc-ind-chip-toggle">
+                            <input type="checkbox" id="cc-ind-vwap" checked>
+                            <span id="cc-lbl-vwap">VWAP (H+L+C)/3</span>
+                        </label>
+                        <button type="button" class="cc-ind-gear-btn" data-ind-settings="vwap" title="VWAP Source / Color / Width"><i class="fa-solid fa-gear"></i></button>
+                    </div>
+
+                    <div class="cc-ind-chip" data-ind="bb">
+                        <label class="cc-ind-chip-toggle">
+                            <input type="checkbox" id="cc-bb-toggle" checked>
+                            <span id="cc-lbl-bb">Bollinger (20, 2, SMA)</span>
+                        </label>
+                        <button type="button" class="cc-ind-gear-btn" data-ind-settings="bb" title="Bollinger Length / Mult / MA Type / Colors"><i class="fa-solid fa-gear"></i></button>
+                    </div>
+
+                    <div class="cc-ind-chip" data-ind="vol">
+                        <label class="cc-ind-chip-toggle">
+                            <input type="checkbox" id="cc-ind-vol" checked>
+                            <span id="cc-lbl-vol">Volume</span>
+                        </label>
+                        <button type="button" class="cc-ind-gear-btn" data-ind-settings="vol" title="Volume Colors &amp; Size"><i class="fa-solid fa-gear"></i></button>
+                    </div>
+
+                    <div class="cc-ind-chip" data-ind="pivot">
+                        <label class="cc-ind-chip-toggle">
+                            <input type="checkbox" id="cc-ind-pivot" checked>
+                            <span id="cc-lbl-pivot">Pivot Table</span>
+                        </label>
+                        <button type="button" class="cc-ind-gear-btn" data-ind-settings="pivot" title="Pivot Type / Colors / Width"><i class="fa-solid fa-gear"></i></button>
+                    </div>
+
+                    <!-- Trend Line Drawing Controls -->
+                    <div class="cc-trend-toolbar" id="cc-trend-toolbar">
+                        <button type="button" id="cc-trendline-draw-btn" class="cc-trend-btn" title="Draw Trend Line on Chart (Click 2 Points)">
+                            <i class="fa-solid fa-pen-ruler"></i> <span>Trend Line દોરો</span>
+                        </button>
+                        <input type="color" id="cc-trendline-color" class="cc-color-mini" value="#38bdf8" title="Trend Line Color">
+                        <select id="cc-trendline-width" class="cc-width-mini" title="Trend Line Thickness">
+                            <option value="1">1px</option>
+                            <option value="2" selected>2px</option>
+                            <option value="3">3px</option>
+                            <option value="4">4px</option>
+                            <option value="5">5px</option>
+                            <option value="6">6px</option>
+                        </select>
+                        <button type="button" id="cc-trendline-undo-btn" class="cc-trend-sub-btn" title="Undo Last Trend Line"><i class="fa-solid fa-rotate-left"></i></button>
+                        <button type="button" id="cc-trendline-clear-btn" class="cc-trend-sub-btn" title="Clear All Trend Lines"><i class="fa-solid fa-trash-can"></i> <span id="cc-trendline-count">0</span></button>
+                        <span id="cc-trendline-hint" class="cc-trend-hint hidden">Point 1 પર ક્લિક કરો</span>
+                    </div>
+                </div>
+
+                <!-- Expandable Per-Indicator Input, Color & Thickness Customization Drawer -->
+                <div id="cc-ind-settings-drawer" class="cc-ind-settings-drawer hidden" aria-live="polite">
+                    <div class="cc-ind-drawer-head">
+                        <div class="cc-ind-drawer-tabs" id="cc-ind-drawer-tabs">
+                            <button type="button" class="cc-ind-dtab active" data-tab="emaCross">EMA Cross</button>
+                            <button type="button" class="cc-ind-dtab" data-tab="supertrend">Supertrend</button>
+                            <button type="button" class="cc-ind-dtab" data-tab="vwap">VWAP</button>
+                            <button type="button" class="cc-ind-dtab" data-tab="bb">Bollinger Bands</button>
+                            <button type="button" class="cc-ind-dtab" data-tab="vol">Volume</button>
+                            <button type="button" class="cc-ind-dtab" data-tab="pivot">Pivot Table</button>
+                        </div>
+                        <div class="cc-ind-drawer-actions">
+                            <button type="button" id="cc-ind-reset-btn" class="cc-trend-sub-btn"><i class="fa-solid fa-arrow-rotate-left"></i> Reset Defaults</button>
+                            <button type="button" id="cc-ind-drawer-close" class="cc-trend-sub-btn"><i class="fa-solid fa-xmark"></i> Close</button>
+                        </div>
+                    </div>
+                    <div id="cc-ind-drawer-body" class="cc-ind-drawer-body"></div>
                 </div>
 
                 <div class="cc-quick-picks" id="cc-quick-picks">
@@ -1656,12 +1874,12 @@
                                     <span class="cc-banner-live-chg" id="cc-banner-live-chg"></span>
                                 </div>
                                 <div class="cc-banner-actions">
-                                    <span class="cc-company-tf-note" id="cc-banner-tf">10M • Live 2x/s</span>
+                                    <span class="cc-company-tf-note" id="cc-banner-tf">5M • Live 2x/s</span>
                                     <span class="cc-dblclick-hint"><i class="fa-solid fa-up-right-from-square"></i> Double-Click: Full Screen</span>
                                     <button type="button" id="cc-fullscreen-toggle-btn" class="cc-fullscreen-btn" title="Open Full Screen Chart">
                                         <i class="fa-solid fa-expand"></i> <span>Full Screen</span>
                                     </button>
-                                    <a id="cc-open-fullscreen-link" href="?fullscreenChart=1&symbol=%5ENSEI&interval=10m" target="_blank" rel="noopener noreferrer" class="cc-newtab-btn" title="Open Chart in New Browser Tab">
+                                    <a id="cc-open-fullscreen-link" href="?fullscreenChart=1&symbol=%5ENSEI&interval=5m" target="_blank" rel="noopener noreferrer" class="cc-newtab-btn" title="Open Chart in New Browser Tab">
                                         <i class="fa-solid fa-up-right-from-square"></i> <span>New Tab</span>
                                     </a>
                                     <button type="button" id="cc-exit-fullscreen-btn" class="cc-exit-fs-btn hidden" title="Return to Terminal">
@@ -1669,14 +1887,12 @@
                                     </button>
                                 </div>
                             </div>
-                            <div class="cc-legend-bar">
-                                <span><i class="fa-solid fa-square" style="color:#22c55e;"></i> Bullish</span>
-                                <span><i class="fa-solid fa-square" style="color:#ef4444;"></i> Bearish</span>
-                                <span><i class="fa-solid fa-minus" style="color:#38bdf8;"></i> BB (20,2)</span>
-                                <span><i class="fa-solid fa-minus" style="color:#f472b6;"></i> EMA9/21/50</span>
-                                <span><i class="fa-solid fa-minus" style="color:#facc15;"></i> VWAP</span>
-                                <span style="color:#4ade80;font-weight:700;">— Target (T1)</span>
-                                <span style="color:#f87171;font-weight:700;">— Stop Loss</span>
+                            <div class="cc-legend-bar" id="cc-legend-bar">
+                                <span><i class="fa-solid fa-minus" style="color:#22c55e;"></i> <span id="cc-leg-ema">EMA Cross (20/60)</span></span>
+                                <span><i class="fa-solid fa-arrow-trend-up" style="color:#22c55e;"></i> <span id="cc-leg-st">Supertrend (7,2) BUY/SELL</span></span>
+                                <span><i class="fa-solid fa-minus" style="color:#facc15;"></i> <span id="cc-leg-vwap">VWAP (HLC3)</span></span>
+                                <span><i class="fa-solid fa-minus" style="color:#38bdf8;"></i> <span id="cc-leg-bb">BB (20,2 SMA)</span></span>
+                                <span><i class="fa-solid fa-layer-group" style="color:#eab308;"></i> Pivot Table</span>
                                 <div class="cc-zoom-controls" data-target-canvas="tv-candle-chart-container">
                                     <button type="button" class="cc-zoom-btn" data-action="pan-left" title="Scroll Left"><i class="fa-solid fa-chevron-left"></i></button>
                                     <button type="button" class="cc-zoom-btn" data-action="pan-right" title="Scroll Right"><i class="fa-solid fa-chevron-right"></i></button>
@@ -1689,6 +1905,19 @@
                             <div class="cc-canvas-wrap">
                                 <div id="tv-candle-chart-container" class="tv-candle-chart-container"></div>
                                 <canvas id="candle-main-canvas" class="hidden" aria-hidden="true"></canvas>
+                            </div>
+                            <!-- Live Pivot Table Levels Strip -->
+                            <div id="cc-pivot-table-card" class="cc-pivot-table-card">
+                                <span class="cc-pivot-title" id="cc-pivot-title">PIVOT TABLE (Standard):</span>
+                                <div id="cc-pivot-levels-grid" class="cc-pivot-levels-grid">
+                                    <span class="cc-pv-cell is-sup">S3: --</span>
+                                    <span class="cc-pv-cell is-sup">S2: --</span>
+                                    <span class="cc-pv-cell is-sup">S1: --</span>
+                                    <span class="cc-pv-cell is-pp">P: --</span>
+                                    <span class="cc-pv-cell is-res">R1: --</span>
+                                    <span class="cc-pv-cell is-res">R2: --</span>
+                                    <span class="cc-pv-cell is-res">R3: --</span>
+                                </div>
                             </div>
                         </div>
                     </div>
@@ -1806,9 +2035,9 @@
                     </div>
                     <div class="cc-verdict-metrics">
                         <div class="cc-metric-box"><span>છેલ્લો ભાવ (Close)</span><strong id="cc-stat-close">--</strong></div>
-                        <div class="cc-metric-box"><span>RSI (14) / MACD</span><strong id="cc-stat-vol">--</strong></div>
-                        <div class="cc-metric-box"><span>BB Upper / Mid / Lower</span><strong id="cc-stat-bb">--</strong></div>
-                        <div class="cc-metric-box"><span>ટાઇમફ્રેમ / સ્રોત</span><strong id="cc-stat-meta">10m</strong></div>
+                        <div class="cc-metric-box"><span>Supertrend / EMA Cross</span><strong id="cc-stat-vol">--</strong></div>
+                        <div class="cc-metric-box"><span>BB Upper / Basis / Lower</span><strong id="cc-stat-bb">--</strong></div>
+                        <div class="cc-metric-box"><span>ટાઇમફ્રેમ / સ્રોત</span><strong id="cc-stat-meta">5m</strong></div>
                     </div>
                 </div>
 
@@ -1826,12 +2055,12 @@
                                 </tr>
                             </thead>
                             <tbody id="cc-ind-info-tbody">
-                                <tr><td><strong style="color:#f472b6;">Moving Averages (SMA / EMA)</strong><div style="font-size:0.72rem;color:#94a3b8;">EMA 9, EMA 21, SMA 50</div></td><td><span class="cc-ind-type-pill">ટ્રેન્ડ (Trend)</span></td><td>બજારની મુખ્ય દિશા (Up-trend કે Down-trend) અને ડાયનેમિક સપોર્ટ/રેઝિસ્ટન્સ.</td><td id="cc-ind-live-ma">--</td></tr>
-                                <tr><td><strong style="color:#c084fc;">RSI (Relative Strength Index)</strong><div style="font-size:0.72rem;color:#94a3b8;">RSI (14 Period)</div></td><td><span class="cc-ind-type-pill">મોમેન્ટમ (Momentum)</span></td><td>શેર 'Overbought' છે કે 'Oversold'.</td><td id="cc-ind-live-rsi">--</td></tr>
-                                <tr><td><strong style="color:#38bdf8;">MACD</strong><div style="font-size:0.72rem;color:#94a3b8;">MACD (12, 26, 9)</div></td><td><span class="cc-ind-type-pill">ટ્રેન્ડ અને મોમેન્ટમ</span></td><td>ટ્રેન્ડમાં થતા ફેરફાર અને ખરીદી/વેચાણના સિગ્નલ (Crossovers).</td><td id="cc-ind-live-macd">--</td></tr>
-                                <tr><td><strong style="color:#38bdf8;">Bollinger Bands</strong><div style="font-size:0.72rem;color:#94a3b8;">BB (20, 2)</div></td><td><span class="cc-ind-type-pill">વોલેટિલિટી (Volatility)</span></td><td>ભાવમાં થતી વધઘટની રેન્જ અને સંભવિત બ્રેકઆઉટ (Breakout).</td><td id="cc-ind-live-bb">--</td></tr>
-                                <tr><td><strong style="color:#a855f7;">Volume (વોલ્યુમ)</strong><div style="font-size:0.72rem;color:#94a3b8;">Volume + 20-Bar Avg</div></td><td><span class="cc-ind-type-pill">પુષ્ટિ (Confirmation)</span></td><td>કોઈ પણ કેન્ડલ પેટર્ન પાછળ ખરીદદારો કે વેચવાલની કેટલી તાકાત છે.</td><td id="cc-ind-live-vol">--</td></tr>
-                                <tr><td><strong style="color:#facc15;">VWAP</strong><div style="font-size:0.72rem;color:#94a3b8;">Session Anchored (09:15–15:30)</div></td><td><span class="cc-ind-type-pill">ઇન્ટ્રાડે (Intraday)</span></td><td>દિવસ દરમિયાન શેરનો સરેરાશ ભાવ (ખાસ કરીને ઇન્ટ્રાડે ટ્રેડર્સ માટે ખૂબ ઉપયોગી).</td><td id="cc-ind-live-vwap">--</td></tr>
+                                <tr><td><strong style="color:#22c55e;">EMA Cross (Short 20 &amp; Long 60)</strong><div style="font-size:0.72rem;color:#94a3b8;">Customizable Short &amp; Long EMA</div></td><td><span class="cc-ind-type-pill">ટ્રેન્ડ ક્રોસઓવર</span></td><td>Short EMA (20) અને Long EMA (60) ના ક્રોસઓવરથી Golden/Death Cross અને મુખ્ય ટ્રેન્ડ બતાવે છે.</td><td id="cc-ind-live-emaCross">--</td></tr>
+                                <tr><td><strong style="color:#4ade80;">Supertrend (Length 7, Factor 2)</strong><div style="font-size:0.72rem;color:#94a3b8;">Exact Candle BUY &amp; SELL Signals</div></td><td><span class="cc-ind-type-pill">ટ્રેન્ડ + સિગ્નલ</span></td><td>ટ્રેન્ડ બદલાય તે જ exact કેન્ડલ ઉપર મોટા BUY (ગ્રીન) અને SELL (લાલ) સિગ્નલ બતાવે છે.</td><td id="cc-ind-live-supertrend">--</td></tr>
+                                <tr><td><strong style="color:#facc15;">VWAP (Source: (H+L+C)/3)</strong><div style="font-size:0.72rem;color:#94a3b8;">Session Anchored Intraday</div></td><td><span class="cc-ind-type-pill">ઇન્ટ્રાડે (Intraday)</span></td><td>દિવસ દરમિયાન સરેરાશ વોલ્યુમ-ભારિત ભાવ (H+L+C)/3 મુજબ બાયર્સ vs સેલર્સ કંટ્રોલ.</td><td id="cc-ind-live-vwap">--</td></tr>
+                                <tr><td><strong style="color:#38bdf8;">Bollinger Bands (20, 2, SMA)</strong><div style="font-size:0.72rem;color:#94a3b8;">Length 20 • Mult 2 • SMA/EMA</div></td><td><span class="cc-ind-type-pill">વોલેટિલિટી (Volatility)</span></td><td>ભાવની Upper/Basis/Lower બેન્ડ રેન્જ અને બ્રેકઆઉટ લેવલ.</td><td id="cc-ind-live-bb">--</td></tr>
+                                <tr><td><strong style="color:#a855f7;">Volume (વોલ્યુમ)</strong><div style="font-size:0.72rem;color:#94a3b8;">Volume + 20-Bar Avg</div></td><td><span class="cc-ind-type-pill">પુષ્ટિ (Confirmation)</span></td><td>કેન્ડલ મૂવ પાછળ ખરીદી/વેચવાલીની તાકાત.</td><td id="cc-ind-live-vol">--</td></tr>
+                                <tr><td><strong style="color:#eab308;">Pivot Table (P, R1–R3, S1–S3)</strong><div style="font-size:0.72rem;color:#94a3b8;">Standard / Fibonacci / Camarilla</div></td><td><span class="cc-ind-type-pill">સપોર્ટ અને રેઝિસ્ટન્સ</span></td><td>પાછલા સત્રના H/L/C આધારે ચોક્કસ Support અને Resistance સ્તર.</td><td id="cc-ind-live-pivot">--</td></tr>
                             </tbody>
                         </table>
                     </div>
@@ -2197,8 +2426,8 @@
                     <select id="settings-tf-select">
                         <option value="1m">1 Minute</option>
                         <option value="3m">3 Minutes</option>
-                        <option value="5m">5 Minutes</option>
-                        <option value="10m" selected>10 Minutes</option>
+                        <option value="5m" selected>5 Minutes</option>
+                        <option value="10m">10 Minutes</option>
                         <option value="15m">15 Minutes</option>
                         <option value="1h">1 Hour</option>
                         <option value="1d">1 Day</option>
@@ -2266,7 +2495,10 @@
                     <h2 id="research-company-title">COMPANY RESEARCH</h2>
                     <span style="font-size: 0.8rem; color: var(--text-secondary);">Business summary &amp; expert investment analysis</span>
                 </div>
-                <button class="modal-close" id="research-modal-close">&times;</button>
+                <div class="rm-header-actions">
+                    <button type="button" id="research-watchlist-btn" class="rm-watchlist-btn"><i class="fa-regular fa-star"></i> Add to Watchlist</button>
+                    <button class="modal-close" id="research-modal-close">&times;</button>
+                </div>
             </div>
             <div class="modal-body" style="display: flex; flex-direction: column; gap: 0.8rem; padding: 0.8rem 0; max-height: 80vh; overflow-y: auto; padding-right: 0.3rem;">
                 <div class="card" style="padding: 1rem; margin: 0;">

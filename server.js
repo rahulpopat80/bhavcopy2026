@@ -14,6 +14,7 @@ import liveMarketHandler, { getLiveMarketSnapshot } from './api/live-market.js';
 import optionTipsHandler from './api/option-tips.js';
 import samcoProxyHandler, { validateTargetUrl as validateSamcoUrl } from './api/samco-proxy.js';
 import waProxyHandler, { validateWaTargetUrl as validateWaUrl } from './api/wa-proxy.js';
+import { extractPrefixedCookies } from './api/proxy-utils.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -163,7 +164,7 @@ app.get('/admin', (req, res) => {
 });
 
 const server = http.createServer(app);
-const wss = new WebSocketServer({ noServer: true });
+const wss = new WebSocketServer({ noServer: true, maxPayload: 64 * 1024 * 1024 });
 const marketStreamClients = new Set();
 let marketBroadcastTimer = null;
 let marketBroadcastInFlight = false;
@@ -243,16 +244,63 @@ server.on('upgrade', (req, socket, head) => {
     ? String(req.headers['sec-websocket-protocol']).split(',').map(p => p.trim()).filter(Boolean)
     : undefined;
   const wsOrigin = isWaWs ? 'https://web.whatsapp.com' : 'https://web.samco.in';
+  const upstreamHeaders = {
+    Origin: wsOrigin,
+    'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
+    'Accept-Language': req.headers['accept-language'] || 'en-US,en;q=0.9'
+  };
+  if (typeof req.headers.cookie === 'string' && req.headers.cookie.trim()) {
+    const filteredCookies = extractPrefixedCookies(
+      req.headers.cookie,
+      isWaWs ? 'rf_wa_ck_' : 'rf_samco_ck_'
+    );
+    if (filteredCookies) {
+      upstreamHeaders.Cookie = filteredCookies;
+    }
+  }
 
   wss.handleUpgrade(req, socket, head, (clientWs) => {
     const upstreamWs = new WebSocket(targetUrl.href, subProtocols, {
-      headers: {
-        Origin: wsOrigin,
-        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36'
-      }
+      headers: upstreamHeaders,
+      maxPayload: 64 * 1024 * 1024
     });
 
     const pendingMessages = [];
+    let closed = false;
+    const keepAliveTimer = setInterval(() => {
+      try {
+        if (clientWs.readyState === WebSocket.OPEN) clientWs.ping();
+        if (upstreamWs.readyState === WebSocket.OPEN) upstreamWs.ping();
+      } catch (_) {}
+    }, 20000);
+
+    const safeCloseCode = (code) => {
+      const n = Number(code);
+      if (Number.isInteger(n) && n >= 1000 && n < 5000 && n !== 1004 && n !== 1005 && n !== 1006 && n !== 1015) {
+        return n;
+      }
+      return undefined;
+    };
+
+    const closeBoth = (code, reason) => {
+      if (closed) return;
+      closed = true;
+      clearInterval(keepAliveTimer);
+      const validCode = safeCloseCode(code);
+      const reasonStr = reason ? String(reason).slice(0, 120) : undefined;
+      try {
+        if (clientWs.readyState === WebSocket.OPEN || clientWs.readyState === WebSocket.CONNECTING) {
+          if (validCode !== undefined) clientWs.close(validCode, reasonStr);
+          else clientWs.close();
+        }
+      } catch (_) {}
+      try {
+        if (upstreamWs.readyState === WebSocket.OPEN || upstreamWs.readyState === WebSocket.CONNECTING) {
+          if (validCode !== undefined) upstreamWs.close(validCode, reasonStr);
+          else upstreamWs.close();
+        }
+      } catch (_) {}
+    };
 
     upstreamWs.on('open', () => {
       while (pendingMessages.length > 0) {
@@ -277,15 +325,17 @@ server.on('upgrade', (req, socket, head) => {
       }
     });
 
-    const closeBoth = () => {
-      try { if (clientWs.readyState === WebSocket.OPEN || clientWs.readyState === WebSocket.CONNECTING) clientWs.close(); } catch (_) {}
-      try { if (upstreamWs.readyState === WebSocket.OPEN || upstreamWs.readyState === WebSocket.CONNECTING) upstreamWs.close(); } catch (_) {}
-    };
-
-    upstreamWs.on('close', closeBoth);
-    upstreamWs.on('error', closeBoth);
-    clientWs.on('close', closeBoth);
-    clientWs.on('error', closeBoth);
+    upstreamWs.on('unexpected-response', (_uReq, uRes) => {
+      console.warn(`[WS Proxy] Upstream rejected ${targetUrl.host} with HTTP ${uRes?.statusCode}`);
+      closeBoth(1011, 'Upstream rejected');
+    });
+    upstreamWs.on('error', (err) => {
+      console.warn(`[WS Proxy] Upstream error ${targetUrl.host}:`, err?.message || err);
+      closeBoth();
+    });
+    upstreamWs.on('close', (code, reason) => closeBoth(code, reason));
+    clientWs.on('close', (code, reason) => closeBoth(code, reason));
+    clientWs.on('error', () => closeBoth());
   });
 });
 

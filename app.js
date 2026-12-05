@@ -440,14 +440,17 @@ function initEvents() {
         document.body.classList.add('cc-fullscreen-mode');
         setTimeout(() => {
             const fsSym = urlParams.get('symbol') || '^NSEI';
-            const fsTf = urlParams.get('interval') || '10m';
+            const fsTf = urlParams.get('interval') || '5m';
             const fsInd = urlParams.get('ind');
             candleTabState.symbol = normalizeCandleSymbolInput(fsSym);
-            candleTabState.interval = VALID_CANDLE_TFS.includes(fsTf) ? fsTf : '10m';
+            candleTabState.interval = VALID_CANDLE_TFS.includes(fsTf) ? fsTf : '5m';
             if (fsInd) {
                 const activeSet = new Set(fsInd.split(',').filter(Boolean));
-                ['ma', 'rsi', 'macd', 'bb', 'vol', 'vwap'].forEach(k => {
+                ['emaCross', 'supertrend', 'vwap', 'bb', 'vol', 'pivot'].forEach(k => {
                     candleTabState.indicators[k] = activeSet.has(k);
+                    if (candleTabState.indicatorConfig && candleTabState.indicatorConfig[k]) {
+                        candleTabState.indicatorConfig[k].enabled = activeSet.has(k);
+                    }
                 });
                 candleTabState.showBB = candleTabState.indicators.bb;
             }
@@ -591,7 +594,7 @@ function initEvents() {
         clearStorageBtn.addEventListener('click', () => {
             if (confirm('Are you sure you want to clear all saved Master file data from browser storage?')) {
                 const preservePrefixes = ['rf_google_session', 'rf_device_', 'rf_u_', 'rf_access_control', 'rf_software_', 'rf_app_'];
-                const preserveExact = new Set(['appPassword', 'rf_theme', 'rf_default_tf']);
+                const preserveExact = new Set(['appPassword', 'rf_theme', 'rf_default_tf', 'rf_candle_ind_cfg_v2', 'rf_chart_trendlines_v1']);
                 Object.keys(localStorage).forEach((k) => {
                     if (preserveExact.has(k) || preservePrefixes.some(p => k.startsWith(p))) return;
                     localStorage.removeItem(k);
@@ -618,6 +621,7 @@ function initEvents() {
     const tabIntraday    = document.getElementById('tab-intraday');
     const tabMasterPiece = document.getElementById('tab-master-piece');
     const tabCallPut     = document.getElementById('tab-call-put');
+    const tabOptionChain = document.getElementById('tab-option-chain');
     const tabOptionTips  = document.getElementById('tab-option-tips');
     const tabCandleChart = document.getElementById('tab-candle-chart');
     const tabSamcoWeb    = document.getElementById('tab-samco-web');
@@ -636,6 +640,7 @@ function initEvents() {
     const intradayTabContent      = document.getElementById('intraday-tab-content');
     const masterPieceTabContent   = document.getElementById('master-piece-tab-content');
     const callPutTabContent       = document.getElementById('call-put-tab-content');
+    const optionChainTabContent   = document.getElementById('option-chain-tab-content');
     const optionTipsTabContent    = document.getElementById('option-tips-tab-content');
     const candleChartTabContent   = document.getElementById('candle-chart-tab-content');
     const samcoWebTabContent      = document.getElementById('samco-web-tab-content');
@@ -654,21 +659,21 @@ function initEvents() {
         if (!keepWaFullscreen) {
             document.body.classList.remove('wa-fullscreen-mode');
         }
-        [overviewTabContent, researchTabContent, portfolioTabContent, resultsTabContent, watchlistTabContent, morningPicksTabContent, adviceTabContent, volPromoterTabContent, circuitsTabContent, globalIndicesTabContent, intradayTabContent, masterPieceTabContent, callPutTabContent, optionTipsTabContent, candleChartTabContent, samcoWebTabContent, whatsappWebTabContent, adminTabContent]
+        [overviewTabContent, researchTabContent, portfolioTabContent, resultsTabContent, watchlistTabContent, morningPicksTabContent, adviceTabContent, volPromoterTabContent, circuitsTabContent, globalIndicesTabContent, intradayTabContent, masterPieceTabContent, callPutTabContent, optionChainTabContent, optionTipsTabContent, candleChartTabContent, samcoWebTabContent, whatsappWebTabContent, adminTabContent]
             .forEach(el => el && el.classList.add('hidden'));
-        [tabOverview, tabResearch, tabPortfolio, tabResults, tabWatchlist, tabMorning, tabAdvice, tabVolPromoter, tabCircuits, tabGlobalIndices, tabIntraday, tabMasterPiece, tabCallPut, tabOptionTips, tabCandleChart, tabSamcoWeb, tabWhatsappWeb, tabAdmin]
+        [tabOverview, tabResearch, tabPortfolio, tabResults, tabWatchlist, tabMorning, tabAdvice, tabVolPromoter, tabCircuits, tabGlobalIndices, tabIntraday, tabMasterPiece, tabCallPut, tabOptionChain, tabOptionTips, tabCandleChart, tabSamcoWeb, tabWhatsappWeb, tabAdmin]
             .forEach(el => el && el.classList.remove('active'));
         if (window.RfAuthAdmin && typeof window.RfAuthAdmin.leaveAdminUrlIfActive === 'function') {
             window.RfAuthAdmin.leaveAdminUrlIfActive();
         }
         const samcoDock = document.getElementById('samco-minimized-dock');
         const samcoIframe = document.getElementById('samco-web-iframe');
-        if (samcoDock && !keepSamcoFullscreen && samcoIframe && samcoIframe.getAttribute('src')) {
+        if (samcoDock && !keepSamcoFullscreen && !window.__rfSamcoDockDismissed && samcoIframe && samcoIframe.getAttribute('src')) {
             samcoDock.classList.remove('hidden');
         }
         const waDock = document.getElementById('wa-minimized-dock');
         const waIframe = document.getElementById('wa-web-iframe');
-        if (waDock && !keepWaFullscreen && waIframe && waIframe.getAttribute('src')) {
+        if (waDock && !keepWaFullscreen && !window.__rfWaDockDismissed && waIframe && waIframe.getAttribute('src')) {
             waDock.classList.remove('hidden');
         }
     };
@@ -816,6 +821,18 @@ function initEvents() {
             callPutTabContent.classList.remove('hidden');
             if (typeof fetchCallPutAndMmiData === 'function') {
                 fetchCallPutAndMmiData(true);
+            }
+        });
+    }
+
+    if (tabOptionChain && optionChainTabContent) {
+        tabOptionChain.addEventListener('click', () => {
+            lastNonSamcoTabBtn = tabOptionChain;
+            hideAllTabs();
+            tabOptionChain.classList.add('active');
+            optionChainTabContent.classList.remove('hidden');
+            if (typeof window.initOptionChainTab === 'function') {
+                window.initOptionChainTab();
             }
         });
     }
@@ -4165,9 +4182,14 @@ window.showResearchModal = function(symbol) {
     if (!cleanSymbol) return;
     symbol = cleanSymbol;
 
-    // Set titles
+    // Set titles & Research Modal Watchlist button state
     const titleEl = document.getElementById('research-company-title');
     if (titleEl) titleEl.textContent = `${symbol} RESEARCH`;
+    const researchModalNode = document.getElementById('research-modal');
+    if (researchModalNode) researchModalNode.dataset.symbol = symbol;
+    if (typeof window.updateResearchWatchlistButton === 'function') {
+        window.updateResearchWatchlistButton(symbol);
+    }
     
     // Reset contents to loading (null-safe)
     const descEl = document.getElementById('research-description') || document.getElementById('research-summary-text');
@@ -5093,6 +5115,7 @@ window.addToWatchlist = function(symbol, addedPrice) {
     renderWatchlist();
     if (typeof renderMorningPicks === 'function') renderMorningPicks();
     if (typeof renderVolumePromoterPicks === 'function') renderVolumePromoterPicks();
+    if (typeof window.updateResearchWatchlistButton === 'function') window.updateResearchWatchlistButton(symbol);
 };
 
 // Remove a stock
@@ -5107,6 +5130,40 @@ window.removeFromWatchlist = function(symbol) {
     renderWatchlist();
     if (typeof renderMorningPicks === 'function') renderMorningPicks();
     if (typeof renderVolumePromoterPicks === 'function') renderVolumePromoterPicks();
+    if (typeof window.updateResearchWatchlistButton === 'function') window.updateResearchWatchlistButton(symbol);
+};
+
+window.updateResearchWatchlistButton = function(symbolOverride = null) {
+    const modal = document.getElementById('research-modal');
+    const btn = document.getElementById('research-watchlist-btn');
+    if (!btn) return;
+    const sym = String(symbolOverride || modal?.dataset?.symbol || '').trim().toUpperCase();
+    if (!sym) return;
+
+    const inWatchlist = watchlistItems.some(w => String(w.symbol || '').trim().toUpperCase() === sym);
+    btn.dataset.symbol = sym;
+    btn.classList.toggle('is-in-watchlist', inWatchlist);
+    btn.innerHTML = inWatchlist
+        ? '<i class="fa-solid fa-star"></i> Watchlist માં છે (Remove)'
+        : '<i class="fa-regular fa-star"></i> Add to Watchlist';
+
+    if (!btn.dataset.wired) {
+        btn.dataset.wired = '1';
+        btn.addEventListener('click', (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            const activeSym = String(btn.dataset.symbol || modal?.dataset?.symbol || '').trim().toUpperCase();
+            if (!activeSym) return;
+            const exists = watchlistItems.some(w => String(w.symbol || '').trim().toUpperCase() === activeSym);
+            if (exists) {
+                window.removeFromWatchlist(activeSym);
+            } else {
+                const liveText = document.getElementById('chart-live-price')?.textContent || document.getElementById('chart-latest-price')?.textContent || '';
+                const parsedPrice = parseFloat(String(liveText).replace(/[^0-9.]/g, '')) || 0;
+                window.addToWatchlist(activeSym, parsedPrice);
+            }
+        });
+    }
 };
 
 // Clear all
@@ -8034,19 +8091,57 @@ const modalChartState = {
     rm: { symbol: '', companyName: '', interval: '5m', showBB: true, fallback: [], candles: [], visibleStartTime: null },
     cm: { symbol: '', companyName: '', interval: '5m', showBB: true, fallback: [], candles: [], visibleStartTime: null }
 };
+const CANDLE_IND_CFG_STORAGE_KEY = 'rf_candle_ind_cfg_v2';
+function createDefaultCandleIndicatorConfig() {
+    return {
+        emaCross: { enabled: true, shortLength: 20, longLength: 60, shortColor: '#22c55e', shortWidth: 2, longColor: '#ef4444', longWidth: 2 },
+        supertrend: { enabled: true, length: 7, factor: 2, upColor: '#22c55e', downColor: '#ef4444', width: 2, showSignals: true },
+        vwap: { enabled: true, source: 'hlc3', color: '#facc15', width: 2 },
+        bb: { enabled: true, length: 20, mult: 2, maType: 'SMA', upperColor: '#38bdf8', upperWidth: 1.5, basisColor: '#f59e0b', basisWidth: 1.5, lowerColor: '#38bdf8', lowerWidth: 1.5 },
+        vol: { enabled: true, upColor: '#22c55e', downColor: '#ef4444', heightPct: 16 },
+        pivot: { enabled: true, type: 'Standard', timeframe: 'Auto', pColor: '#facc15', rColor: '#ef4444', sColor: '#22c55e', width: 1 }
+    };
+}
+function loadSavedCandleIndicatorConfig() {
+    const def = createDefaultCandleIndicatorConfig();
+    try {
+        const raw = localStorage.getItem(CANDLE_IND_CFG_STORAGE_KEY);
+        if (!raw) return def;
+        const parsed = JSON.parse(raw);
+        if (!parsed || typeof parsed !== 'object') return def;
+        return {
+            emaCross: { ...def.emaCross, ...(parsed.emaCross || {}) },
+            supertrend: { ...def.supertrend, ...(parsed.supertrend || {}) },
+            vwap: { ...def.vwap, ...(parsed.vwap || {}) },
+            bb: { ...def.bb, ...(parsed.bb || {}) },
+            vol: { ...def.vol, ...(parsed.vol || {}) },
+            pivot: { ...def.pivot, ...(parsed.pivot || {}) }
+        };
+    } catch (_) {
+        return def;
+    }
+}
+function saveCandleIndicatorConfig(cfg) {
+    try { localStorage.setItem(CANDLE_IND_CFG_STORAGE_KEY, JSON.stringify(cfg)); } catch (_) {}
+}
+const initialIndCfg = loadSavedCandleIndicatorConfig();
+
 const candleTabState = {
     symbol: '^NSEI',
     companyName: 'NIFTY 50',
-    interval: '10m',
-    showBB: true,
+    interval: '5m',
+    showBB: Boolean(initialIndCfg.bb.enabled),
     indicators: {
-        ma: true,
-        rsi: true,
-        macd: true,
-        bb: true,
-        vol: true,
-        vwap: true
+        emaCross: Boolean(initialIndCfg.emaCross.enabled),
+        supertrend: Boolean(initialIndCfg.supertrend.enabled),
+        vwap: Boolean(initialIndCfg.vwap.enabled),
+        bb: Boolean(initialIndCfg.bb.enabled),
+        vol: Boolean(initialIndCfg.vol.enabled),
+        pivot: Boolean(initialIndCfg.pivot.enabled)
     },
+    indicatorConfig: initialIndCfg,
+    trendLineDrawMode: false,
+    trendLineStyle: { color: '#38bdf8', width: 2 },
     candles: [],
     visibleStartTime: null,
     guideFilter: 'all',
@@ -8095,7 +8190,7 @@ window.openSymbolInCandleChart = function(symbol) {
     const clean = normalizeCandleSymbolInput(symbol);
     candleTabState.symbol = clean;
     candleTabState.companyName = resolveCandleCompanyName(clean);
-    if (!candleTabState.interval) candleTabState.interval = '10m';
+    if (!candleTabState.interval) candleTabState.interval = '5m';
 
     // Close any open research/chart modals & exit SAMCO fullscreen cleanly
     const rmModal = document.getElementById('research-modal');
@@ -8107,12 +8202,12 @@ window.openSymbolInCandleChart = function(symbol) {
 
     const samcoDock = document.getElementById('samco-minimized-dock');
     const samcoIframe = document.getElementById('samco-web-iframe');
-    if (samcoDock && samcoIframe && samcoIframe.getAttribute('src')) {
+    if (samcoDock && !window.__rfSamcoDockDismissed && samcoIframe && samcoIframe.getAttribute('src')) {
         samcoDock.classList.remove('hidden');
     }
     const waDock = document.getElementById('wa-minimized-dock');
     const waIframe = document.getElementById('wa-web-iframe');
-    if (waDock && waIframe && waIframe.getAttribute('src')) {
+    if (waDock && !window.__rfWaDockDismissed && waIframe && waIframe.getAttribute('src')) {
         waDock.classList.remove('hidden');
     }
 
@@ -8186,10 +8281,10 @@ function buildCandleFullscreenUrl(symbol, interval, indicators) {
     const params = new URLSearchParams();
     params.set('fullscreenChart', '1');
     params.set('symbol', symbol || '^NSEI');
-    params.set('interval', interval || '10m');
+    params.set('interval', interval || '5m');
     if (indicators) {
         const active = Object.entries(indicators).filter(([, v]) => v).map(([k]) => k).join(',');
-        params.set('ind', active || 'bb');
+        params.set('ind', active || 'emaCross,supertrend,vwap,bb,vol,pivot');
     }
     return `${window.location.pathname}?${params.toString()}`;
 }
@@ -8241,6 +8336,7 @@ function getBucketSecondsForTf(tf) {
 
 function getDefaultMaxBarsForTf(tf, isModal = false) {
     switch (tf) {
+        case '5m': return isModal ? 65 : 85;
         case '10m': return isModal ? 60 : 78;
         case '15m': return isModal ? 65 : 85;
         case '1h': return isModal ? 75 : 100;
@@ -8255,9 +8351,9 @@ function getDefaultMaxBarsForTf(tf, isModal = false) {
     }
 }
 
-async function fetchCandleSeries(symbol, interval = '10m', forceRefresh = false) {
+async function fetchCandleSeries(symbol, interval = '5m', forceRefresh = false) {
     const cleanSym = normalizeCandleSymbolInput(symbol);
-    const tf = VALID_CANDLE_TFS.includes(interval) ? interval : '10m';
+    const tf = VALID_CANDLE_TFS.includes(interval) ? interval : '5m';
     const cacheKey = `${cleanSym}:${tf}`;
     const cached = candleSeriesCache.get(cacheKey);
     if (!forceRefresh && cached && (Date.now() - cached.ts) < 2500) {
@@ -8371,7 +8467,7 @@ function computeMACDValues(candles, fast = 12, slow = 26, signalPeriod = 9) {
     return { macd, signal, hist };
 }
 
-function computeSessionVWAP(candles) {
+function computeSessionVWAP(candles, source = 'hlc3') {
     const out = new Array(candles.length).fill(null);
     let curDayKey = null;
     let cumTPV = 0;
@@ -8389,7 +8485,12 @@ function computeSessionVWAP(candles) {
             cumTP = 0;
             count = 0;
         }
-        const tp = (c.high + c.low + c.close) / 3;
+        let tp;
+        if (source === 'hl2') tp = (c.high + c.low) / 2;
+        else if (source === 'ohlc4') tp = (c.open + c.high + c.low + c.close) / 4;
+        else if (source === 'close') tp = c.close;
+        else tp = (c.high + c.low + c.close) / 3; // Default (H + L + C) / 3
+
         const vol = Number(c.volume || 0);
         cumTP += tp;
         count += 1;
@@ -8402,28 +8503,153 @@ function computeSessionVWAP(candles) {
     return out;
 }
 
-function computeBollingerBands(candles, period = 20, mult = 2) {
+function computeBollingerBands(candles, period = 20, mult = 2, maType = 'SMA') {
     const upper = new Array(candles.length).fill(null);
     const middle = new Array(candles.length).fill(null);
     const lower = new Array(candles.length).fill(null);
+    const p = Math.max(2, Math.round(Number(period) || 20));
+    const m = Math.max(0.5, Number(mult) || 2);
+    const closes = candles.map(c => c.close);
+    const emaArr = maType === 'EMA' ? computeEMAValues(closes, p) : null;
 
-    for (let i = period - 1; i < candles.length; i++) {
+    for (let i = p - 1; i < candles.length; i++) {
         let sum = 0;
-        for (let j = i - period + 1; j <= i; j++) {
+        for (let j = i - p + 1; j <= i; j++) {
             sum += candles[j].close;
         }
-        const mean = sum / period;
+        const sma = sum / p;
+        const basis = (maType === 'EMA' && emaArr && emaArr[i] !== null) ? emaArr[i] : sma;
         let sq = 0;
-        for (let j = i - period + 1; j <= i; j++) {
-            const diff = candles[j].close - mean;
+        for (let j = i - p + 1; j <= i; j++) {
+            const diff = candles[j].close - basis;
             sq += diff * diff;
         }
-        const std = Math.sqrt(sq / period);
-        middle[i] = mean;
-        upper[i] = mean + mult * std;
-        lower[i] = mean - mult * std;
+        const std = Math.sqrt(sq / p);
+        middle[i] = basis;
+        upper[i] = basis + m * std;
+        lower[i] = basis - m * std;
     }
     return { upper, middle, lower };
+}
+
+function computeSupertrend(candles, length = 7, factor = 2) {
+    const n = candles.length;
+    const line = new Array(n).fill(null);
+    const dir = new Array(n).fill(1);
+    const signals = [];
+    if (n < 2) return { line, dir, signals };
+
+    const p = Math.max(2, Math.round(Number(length) || 7));
+    const mult = Math.max(0.5, Number(factor) || 2);
+    const atrArr = computeATRValues(candles, p);
+    const fUpper = new Array(n).fill(0);
+    const fLower = new Array(n).fill(0);
+
+    const startIdx = Math.min(n - 1, p - 1);
+    for (let i = startIdx; i < n; i++) {
+        const atr = atrArr[i];
+        if (!Number.isFinite(atr) || atr <= 0) continue;
+        const hl2 = (candles[i].high + candles[i].low) / 2;
+        const basicUpper = hl2 + mult * atr;
+        const basicLower = hl2 - mult * atr;
+
+        if (i === startIdx || line[i - 1] === null) {
+            fUpper[i] = basicUpper;
+            fLower[i] = basicLower;
+            dir[i] = candles[i].close >= hl2 ? 1 : -1;
+            line[i] = dir[i] === 1 ? fLower[i] : fUpper[i];
+            continue;
+        }
+
+        fUpper[i] = (basicUpper < fUpper[i - 1] || candles[i - 1].close > fUpper[i - 1]) ? basicUpper : fUpper[i - 1];
+        fLower[i] = (basicLower > fLower[i - 1] || candles[i - 1].close < fLower[i - 1]) ? basicLower : fLower[i - 1];
+
+        let curDir = dir[i - 1];
+        if (curDir === 1) {
+            if (candles[i].close < fLower[i]) curDir = -1;
+        } else {
+            if (candles[i].close > fUpper[i]) curDir = 1;
+        }
+
+        dir[i] = curDir;
+        line[i] = curDir === 1 ? fLower[i] : fUpper[i];
+
+        if (curDir !== dir[i - 1]) {
+            signals.push({
+                index: i,
+                time: candles[i].time,
+                type: curDir === 1 ? 'BUY' : 'SELL',
+                price: candles[i].close,
+                stopLevel: line[i],
+                label: candles[i].label || formatCandleLabel(candles[i].time, '5m')
+            });
+        }
+    }
+    return { line, dir, signals };
+}
+
+function computePivotPoints(candles, type = 'Standard', timeframe = 'Auto') {
+    if (!candles || candles.length === 0) return null;
+    const last = candles[candles.length - 1];
+    const curDay = Math.floor((last.time + 19800) / 86400);
+    let srcBars = timeframe === 'Weekly'
+        ? candles.slice(Math.max(0, candles.length - 65), Math.max(1, candles.length - 12))
+        : candles.filter(c => Math.floor((c.time + 19800) / 86400) < curDay);
+
+    if (srcBars.length > 0 && timeframe !== 'Weekly') {
+        const prevDay = Math.floor((srcBars[srcBars.length - 1].time + 19800) / 86400);
+        const dayBars = srcBars.filter(c => Math.floor((c.time + 19800) / 86400) === prevDay);
+        if (dayBars.length > 0) srcBars = dayBars;
+    }
+    if (srcBars.length === 0) {
+        srcBars = candles.slice(0, Math.max(1, candles.length - 1));
+    }
+
+    let H = -Infinity;
+    let L = Infinity;
+    const C = srcBars[srcBars.length - 1].close;
+    for (const b of srcBars) {
+        if (b.high > H) H = b.high;
+        if (b.low < L) L = b.low;
+    }
+    if (!Number.isFinite(H) || !Number.isFinite(L)) return null;
+    const R = Math.max(0.0001, H - L);
+    const P = (H + L + C) / 3;
+
+    if (type === 'Fibonacci') {
+        return {
+            type: 'Fibonacci',
+            P,
+            R1: P + 0.382 * R,
+            R2: P + 0.618 * R,
+            R3: P + 1.0 * R,
+            S1: P - 0.382 * R,
+            S2: P - 0.618 * R,
+            S3: P - 1.0 * R
+        };
+    }
+    if (type === 'Camarilla') {
+        return {
+            type: 'Camarilla',
+            P,
+            R1: C + (R * 1.1) / 12,
+            R2: C + (R * 1.1) / 6,
+            R3: C + (R * 1.1) / 4,
+            S1: C - (R * 1.1) / 12,
+            S2: C - (R * 1.1) / 6,
+            S3: C - (R * 1.1) / 4
+        };
+    }
+    return {
+        type: 'Standard',
+        P,
+        R1: 2 * P - L,
+        R2: P + R,
+        R3: H + 2 * (P - L),
+        S1: 2 * P - H,
+        S2: P - R,
+        S3: L - 2 * (H - P)
+    };
 }
 
 function computeVolumeSma(candles, period = 20) {
@@ -8691,7 +8917,7 @@ function computeATRValues(candles, period = 14) {
     return out;
 }
 
-function computeTechnicalTradeSignal(candles, bbFull, ema9Full, ema21Full, sma50Full, vwapFull, rsiFull, macdFull, volAvgFull, patternAnalysis) {
+function computeTechnicalTradeSignal(candles, bbFull, emaShortFull, emaLongFull, vwapFull, supertrendObj, volAvgFull, pivotsObj, patternAnalysis, cfg) {
     if (!candles || candles.length === 0) return null;
     const i = candles.length - 1;
     const last = candles[i];
@@ -8699,52 +8925,74 @@ function computeTechnicalTradeSignal(candles, bbFull, ema9Full, ema21Full, sma50
     const atrArr = computeATRValues(candles, 14);
     const atr = Math.max(entry * 0.0012, atrArr[i] || (last.high - last.low) || entry * 0.003);
 
-    const ema9 = ema9Full[i];
-    const ema21 = ema21Full[i];
-    const sma50 = sma50Full[i];
-    const vwap = vwapFull[i];
-    const rsi = rsiFull[i];
-    const macd = macdFull.macd[i];
-    const macdSig = macdFull.signal[i];
-    const macdHist = macdFull.hist[i];
-    const prevHist = i > 0 ? macdFull.hist[i - 1] : null;
-    const bbUp = bbFull.upper[i];
-    const bbMid = bbFull.middle[i];
-    const bbLow = bbFull.lower[i];
-    const avgV = volAvgFull[i] || 0;
+    const sLen = cfg?.emaCross?.shortLength || 20;
+    const lLen = cfg?.emaCross?.longLength || 60;
+    const stLen = cfg?.supertrend?.length || 7;
+    const stFac = cfg?.supertrend?.factor || 2;
+
+    const emaShort = emaShortFull?.[i] ?? null;
+    const emaLong = emaLongFull?.[i] ?? null;
+    const prevShort = i > 0 ? (emaShortFull?.[i - 1] ?? null) : null;
+    const prevLong = i > 0 ? (emaLongFull?.[i - 1] ?? null) : null;
+
+    const vwap = vwapFull?.[i] ?? null;
+    const stDir = supertrendObj?.dir?.[i] ?? null;
+    const stVal = supertrendObj?.line?.[i] ?? null;
+    const stSignals = Array.isArray(supertrendObj?.signals) ? supertrendObj.signals : [];
+    const lastStSig = stSignals.length > 0 ? stSignals[stSignals.length - 1] : null;
+
+    const bbUp = bbFull?.upper?.[i] ?? null;
+    const bbMid = bbFull?.middle?.[i] ?? null;
+    const bbLow = bbFull?.lower?.[i] ?? null;
+    const avgV = volAvgFull?.[i] || 0;
     const hasVol = candles.some(c => c.volume > 0);
     const volRatio = hasVol && avgV > 0 ? last.volume / avgV : 1;
 
     let score = 0;
     const reasons = [];
 
-    // 1. Moving Averages (EMA 9 / EMA 21 / SMA 50)
-    if (ema9 !== null && ema21 !== null) {
-        if (ema9 > ema21 && entry >= ema9) {
-            score += 1.75;
-            reasons.push({ text: 'EMA9 > EMA21 (તેજી ટ્રેન્ડ)', type: 'bull' });
-        } else if (ema9 > ema21) {
-            score += 1.0;
-            reasons.push({ text: 'EMA9 > EMA21 (હકારાત્મક)', type: 'bull' });
-        } else if (ema9 < ema21 && entry <= ema9) {
-            score -= 1.75;
-            reasons.push({ text: 'EMA9 < EMA21 (મંદી ટ્રેન્ડ)', type: 'bear' });
+    // 1. EMA Cross (Short 20 & Long 60 default)
+    if (emaShort !== null && emaLong !== null) {
+        const crossedUp = prevShort !== null && prevLong !== null && prevShort <= prevLong && emaShort > emaLong;
+        const crossedDown = prevShort !== null && prevLong !== null && prevShort >= prevLong && emaShort < emaLong;
+        if (crossedUp) {
+            score += 2.0;
+            reasons.push({ text: `EMA ${sLen}/${lLen} Bullish Cross`, type: 'bull' });
+        } else if (crossedDown) {
+            score -= 2.0;
+            reasons.push({ text: `EMA ${sLen}/${lLen} Bearish Cross`, type: 'bear' });
+        } else if (emaShort > emaLong) {
+            score += entry >= emaShort ? 1.5 : 0.9;
+            reasons.push({ text: `EMA ${sLen} > EMA ${lLen} (તેજી ટ્રેન્ડ)`, type: 'bull' });
         } else {
-            score -= 1.0;
-            reasons.push({ text: 'EMA9 < EMA21 (દબાણ)', type: 'bear' });
-        }
-    }
-    if (sma50 !== null) {
-        if (entry >= sma50) {
-            score += 0.75;
-            reasons.push({ text: 'ભાવ SMA50 ઉપર', type: 'bull' });
-        } else {
-            score -= 0.75;
-            reasons.push({ text: 'ભાવ SMA50 નીચે', type: 'bear' });
+            score -= entry <= emaShort ? 1.5 : 0.9;
+            reasons.push({ text: `EMA ${sLen} < EMA ${lLen} (મંદી ટ્રેન્ડ)`, type: 'bear' });
         }
     }
 
-    // 2. VWAP Intraday
+    // 2. Supertrend (Length 7, Factor 2 default) + Exact Candle Signal
+    if (stDir !== null && stVal !== null) {
+        const recentFlip = lastStSig && (i - lastStSig.index <= 2);
+        if (stDir === 1) {
+            score += recentFlip ? 2.5 : 2.0;
+            reasons.push({
+                text: recentFlip
+                    ? `Supertrend (${stLen},${stFac}) BUY સિગ્નલ!`
+                    : `Supertrend (${stLen},${stFac}) BUY ઝોન`,
+                type: 'bull'
+            });
+        } else {
+            score -= recentFlip ? 2.5 : 2.0;
+            reasons.push({
+                text: recentFlip
+                    ? `Supertrend (${stLen},${stFac}) SELL સિગ્નલ!`
+                    : `Supertrend (${stLen},${stFac}) SELL ઝોન`,
+                type: 'bear'
+            });
+        }
+    }
+
+    // 3. VWAP (H+L+C)/3
     if (vwap !== null) {
         if (entry >= vwap) {
             score += 1.25;
@@ -8755,42 +9003,14 @@ function computeTechnicalTradeSignal(candles, bbFull, ema9Full, ema21Full, sma50
         }
     }
 
-    // 3. RSI (14)
-    if (rsi !== null && rsi !== undefined) {
-        if (rsi <= 32) {
-            score += 1.5;
-            reasons.push({ text: `RSI ${rsi.toFixed(1)} (Oversold બાઉન્સ)`, type: 'bull' });
-        } else if (rsi >= 52 && rsi < 70) {
-            score += 1.0;
-            reasons.push({ text: `RSI ${rsi.toFixed(1)} (બુલિશ મોમેન્ટમ)`, type: 'bull' });
-        } else if (rsi >= 72) {
-            score -= 1.0;
-            reasons.push({ text: `RSI ${rsi.toFixed(1)} (Overbought સાવચેતી)`, type: 'bear' });
-        } else if (rsi <= 48 && rsi > 32) {
-            score -= 1.0;
-            reasons.push({ text: `RSI ${rsi.toFixed(1)} (બેરીશ મોમેન્ટમ)`, type: 'bear' });
-        }
-    }
-
-    // 4. MACD (12, 26, 9)
-    if (macd !== null && macdSig !== null) {
-        if (macd > macdSig) {
-            score += (prevHist !== null && macdHist > prevHist) ? 1.5 : 1.0;
-            reasons.push({ text: 'MACD Bullish Crossover', type: 'bull' });
-        } else {
-            score -= (prevHist !== null && macdHist < prevHist) ? 1.5 : 1.0;
-            reasons.push({ text: 'MACD Bearish Crossover', type: 'bear' });
-        }
-    }
-
-    // 5. Bollinger Bands (20, 2)
+    // 4. Bollinger Bands (Length 20, Mult 2, SMA)
     if (bbUp !== null && bbLow !== null && bbMid !== null) {
         if (entry <= bbLow * 1.002) {
-            score += 0.75;
+            score += 0.8;
             reasons.push({ text: 'Lower BB સપોર્ટ ઝોન', type: 'bull' });
         } else if (entry >= bbUp * 0.998) {
-            score += (rsi && rsi >= 74) ? -0.5 : 0.75;
-            reasons.push({ text: rsi && rsi >= 74 ? 'Upper BB ઓવરબોટ' : 'Upper BB બ્રેકઆઉટ', type: rsi && rsi >= 74 ? 'bear' : 'bull' });
+            score += 0.6;
+            reasons.push({ text: 'Upper BB બ્રેકઆઉટ', type: 'bull' });
         } else if (entry >= bbMid) {
             score += 0.5;
         } else {
@@ -8798,32 +9018,42 @@ function computeTechnicalTradeSignal(candles, bbFull, ema9Full, ema21Full, sma50
         }
     }
 
-    // 6. Volume + Candlestick Pattern
+    // 5. Pivot Table Support/Resistance alignment
+    if (pivotsObj && Number.isFinite(pivotsObj.P)) {
+        if (entry >= pivotsObj.P) {
+            score += 0.65;
+            reasons.push({ text: `Pivot (P) ${pivotsObj.P.toFixed(1)} ઉપર`, type: 'bull' });
+        } else {
+            score -= 0.65;
+            reasons.push({ text: `Pivot (P) ${pivotsObj.P.toFixed(1)} નીચે`, type: 'bear' });
+        }
+    }
+
+    // 6. Volume + Price confirmation
     if (hasVol && volRatio >= 1.25) {
         if (last.close >= last.open) {
-            score += 0.5;
+            score += 0.6;
             reasons.push({ text: `મજબૂત ખરીદી Volume (${volRatio.toFixed(1)}x)`, type: 'bull' });
         } else {
-            score -= 0.5;
+            score -= 0.6;
             reasons.push({ text: `ભારે વેચવાલી Volume (${volRatio.toFixed(1)}x)`, type: 'bear' });
         }
     }
     const dir = patternAnalysis?.verdict?.direction;
-    if (dir === 'BULLISH') score += 0.75;
-    else if (dir === 'BEARISH') score -= 0.75;
+    if (dir === 'BULLISH') score += 0.5;
+    else if (dir === 'BEARISH') score -= 0.5;
 
-    // Classify Action + Compute Swing-aware SL & Targets
     let action = 'WAIT';
     let actionGu = 'રાહ જુઓ (WAIT / SIDEWAYS)';
     let badgeClass = 'cc-sig-wait';
-    let subheadGu = 'ઇન્ડિકેટર્સ મિશ્ર છે — બ્રેકઆઉટ કે સ્પષ્ટ ક્રોસઓવરની રાહ જુઓ.';
+    let subheadGu = 'ઇન્ડિકેટર્સ મિશ્ર છે — Supertrend / EMA ક્રોસની રાહ જુઓ.';
     let biasSide = score >= 0 ? 'BUY' : 'SELL';
 
     if (score >= 3.25) {
         action = 'STRONG BUY';
         actionGu = 'મજબૂત ખરીદી (STRONG BUY)';
         badgeClass = 'cc-sig-buy';
-        subheadGu = 'મોટાભાગના ઇન્ડિકેટર્સ તેજી દર્શાવે છે — Stop Loss સાથે Buy પોઝિશન લઈ શકાય.';
+        subheadGu = 'EMA Cross, Supertrend અને VWAP તેજી દર્શાવે છે — Stop Loss સાથે Buy પોઝિશન લઈ શકાય.';
         biasSide = 'BUY';
     } else if (score >= 1.0) {
         action = 'BUY';
@@ -8835,7 +9065,7 @@ function computeTechnicalTradeSignal(candles, bbFull, ema9Full, ema21Full, sma50
         action = 'STRONG SELL';
         actionGu = 'મજબૂત વેચાણ (STRONG SELL)';
         badgeClass = 'cc-sig-sell';
-        subheadGu = 'મોટાભાગના ઇન્ડિકેટર્સ મંદી દર્શાવે છે — Stop Loss સાથે Sell / Exit પોઝિશન રાખો.';
+        subheadGu = 'EMA Cross, Supertrend અને VWAP મંદી દર્શાવે છે — Stop Loss સાથે Sell / Exit રાખો.';
         biasSide = 'SELL';
     } else if (score <= -1.0) {
         action = 'SELL';
@@ -8861,21 +9091,21 @@ function computeTechnicalTradeSignal(candles, bbFull, ema9Full, ema21Full, sma50
     let target2 = entry;
 
     if (biasSide === 'BUY') {
-        const techFloor = Math.min(swingLow, ema21 || swingLow);
-        const rawRisk = Math.max(entry - techFloor + atr * 0.2, atr * 1.35);
+        const techFloor = Math.min(swingLow, stDir === 1 && stVal ? stVal : (emaShort || swingLow));
+        const rawRisk = Math.max(entry - techFloor + atr * 0.15, atr * 1.35);
         const risk = Math.min(maxRisk, Math.max(minRisk, rawRisk));
         stopLoss = Math.max(0.0001, entry - risk);
         const minT1 = entry + risk * 1.8;
-        target1 = (bbUp && bbUp > entry + risk * 1.1 && bbUp < entry + risk * 3.0) ? Math.max(minT1, bbUp) : minT1;
-        target2 = entry + risk * 2.8;
+        target1 = (pivotsObj?.R1 && pivotsObj.R1 > entry + risk * 1.1 && pivotsObj.R1 < entry + risk * 3.0) ? pivotsObj.R1 : minT1;
+        target2 = (pivotsObj?.R2 && pivotsObj.R2 > target1) ? pivotsObj.R2 : (entry + risk * 2.8);
     } else {
-        const techCeil = Math.max(swingHigh, ema21 || swingHigh);
-        const rawRisk = Math.max(techCeil - entry + atr * 0.2, atr * 1.35);
+        const techCeil = Math.max(swingHigh, stDir === -1 && stVal ? stVal : (emaShort || swingHigh));
+        const rawRisk = Math.max(techCeil - entry + atr * 0.15, atr * 1.35);
         const risk = Math.min(maxRisk, Math.max(minRisk, rawRisk));
         stopLoss = entry + risk;
         const maxT1 = Math.max(0.0001, entry - risk * 1.8);
-        target1 = (bbLow && bbLow < entry - risk * 1.1 && bbLow > entry - risk * 3.0) ? Math.min(maxT1, bbLow) : maxT1;
-        target2 = Math.max(0.0001, entry - risk * 2.8);
+        target1 = (pivotsObj?.S1 && pivotsObj.S1 < entry - risk * 1.1 && pivotsObj.S1 > entry - risk * 3.0) ? pivotsObj.S1 : maxT1;
+        target2 = (pivotsObj?.S2 && pivotsObj.S2 < target1) ? pivotsObj.S2 : Math.max(0.0001, entry - risk * 2.8);
     }
 
     const riskAmt = Math.abs(entry - stopLoss);
@@ -8906,6 +9136,8 @@ window.computeSMAValues = computeSMAValues;
 window.computeEMAValues = computeEMAValues;
 window.computeRSIValues = computeRSIValues;
 window.computeMACDValues = computeMACDValues;
+window.computeSupertrend = computeSupertrend;
+window.computePivotPoints = computePivotPoints;
 window.computeSessionVWAP = computeSessionVWAP;
 window.computeBollingerBands = computeBollingerBands;
 window.computeVolumeSma = computeVolumeSma;
@@ -8963,42 +9195,42 @@ function renderCandlestickBollingerChart(canvasId, allCandles, options = {}) {
     const recomputeView = (sourceCandles, opts) => {
         const N = sourceCandles.length;
         const closesFull = sourceCandles.map(c => c.close);
-        const bbFull = computeBollingerBands(sourceCandles, 20, 2);
-        const ema9Full = computeEMAValues(closesFull, 9);
-        const ema21Full = computeEMAValues(closesFull, 21);
-        const sma50Full = computeSMAValues(closesFull, 50);
-        const vwapFull = computeSessionVWAP(sourceCandles);
-        const rsiFull = computeRSIValues(sourceCandles, 14);
-        const macdFull = computeMACDValues(sourceCandles, 12, 26, 9);
+        const bbFull = computeBollingerBands(sourceCandles, 20, 2, 'SMA');
+        const emaShortFull = computeEMAValues(closesFull, 20);
+        const emaLongFull = computeEMAValues(closesFull, 60);
+        const vwapFull = computeSessionVWAP(sourceCandles, 'hlc3');
+        const stObj = computeSupertrend(sourceCandles, 7, 2);
+        const pivotObj = computePivotPoints(sourceCandles, 'Standard', 'Auto');
         const volAvgFull = computeVolumeSma(sourceCandles, 20);
         analysis = detectCandlestickPatterns(sourceCandles, bbFull, volAvgFull);
         analysis.tradeSignal = computeTechnicalTradeSignal(
             sourceCandles,
             bbFull,
-            ema9Full,
-            ema21Full,
-            sma50Full,
+            emaShortFull,
+            emaLongFull,
             vwapFull,
-            rsiFull,
-            macdFull,
+            stObj,
             volAvgFull,
+            pivotObj,
             analysis
         );
+        analysis.pivotLevels = pivotObj;
 
-        // Attach latest technical indicator summary to analysis for UI table
         const lastIdx = N - 1;
         analysis.indicators = {
             close: sourceCandles[lastIdx]?.close ?? null,
-            ema9: ema9Full[lastIdx] ?? null,
-            ema21: ema21Full[lastIdx] ?? null,
-            sma50: sma50Full[lastIdx] ?? null,
+            emaShort: emaShortFull[lastIdx] ?? null,
+            emaLong: emaLongFull[lastIdx] ?? null,
+            supertrendVal: stObj.line?.[lastIdx] ?? null,
+            supertrendDir: stObj.dir?.[lastIdx] ?? 1,
             vwap: vwapFull[lastIdx] ?? null,
-            rsi: rsiFull[lastIdx] ?? null,
-            macd: macdFull.macd[lastIdx] ?? null,
-            macdSignal: macdFull.signal[lastIdx] ?? null,
-            macdHist: macdFull.hist[lastIdx] ?? null,
             hasRealVolume: sourceCandles.some(c => c.volume > 0)
         };
+        const ema9Full = emaShortFull;
+        const ema21Full = emaLongFull;
+        const sma50Full = new Array(N).fill(null);
+        const rsiFull = new Array(N).fill(null);
+        const macdFull = { macd: new Array(N).fill(null), signal: new Array(N).fill(null), hist: new Array(N).fill(null) };
 
         if (!userModifiedView) {
             const b = getDefaultBounds(sourceCandles, opts);
@@ -9939,10 +10171,12 @@ function applyCandleChartAnalysisUI(symbol, interval, candles, analysis) {
         };
 
         setText('cc-stat-close', fmtCandlePrice(v.close, symbol));
-        const rsiBadge = ind.rsi !== null && ind.rsi !== undefined ? `RSI ${ind.rsi.toFixed(1)}` : 'RSI --';
-        const macdBadge = ind.macd !== null && ind.macd !== undefined ? `MACD ${ind.macd >= 0 ? '+' : ''}${ind.macd.toFixed(1)}` : 'MACD --';
-        setText('cc-stat-vol', `${rsiBadge} | ${macdBadge}`);
-        setText('cc-stat-bb', v.bbUpper ? `${v.bbUpper.toFixed(2)} / ${v.bbMid.toFixed(2)} / ${v.bbLower.toFixed(2)}` : '--');
+        const stDirLabel = ind.supertrendDir === 1 ? 'ST BUY' : (ind.supertrendDir === -1 ? 'ST SELL' : 'ST --');
+        const emaBadge = (ind.emaShort !== null && ind.emaLong !== null)
+            ? (ind.emaShort >= ind.emaLong ? 'EMA BULL' : 'EMA BEAR')
+            : 'EMA --';
+        setText('cc-stat-vol', `${stDirLabel} | ${emaBadge}`);
+        setText('cc-stat-bb', ind.bbUpper ? `${ind.bbUpper.toFixed(2)} / ${ind.bbMid.toFixed(2)} / ${ind.bbLower.toFixed(2)}` : (v.bbUpper ? `${v.bbUpper.toFixed(2)} / ${v.bbMid.toFixed(2)} / ${v.bbLower.toFixed(2)}` : '--'));
         setText('cc-stat-meta', `${interval.toUpperCase()} • ${candles.length} Bars`);
 
         // Populate Technical Buy / Sell + Target + Stop Loss Guidance Card
@@ -9972,36 +10206,69 @@ function applyCandleChartAnalysisUI(symbol, interval, candles, analysis) {
             }
         }
 
+        // Populate Pivot Table Levels Strip
+        const pv = analysis.pivotLevels;
+        const pvTitle = document.getElementById('cc-pivot-title');
+        const pvGrid = document.getElementById('cc-pivot-levels-grid');
+        if (pvTitle && pv) {
+            pvTitle.textContent = `PIVOT TABLE (${pv.type || 'Standard'}):`;
+        }
+        if (pvGrid && pv) {
+            pvGrid.innerHTML = `
+                <span class="cc-pv-cell is-sup">S3: ${fmtCandlePrice(pv.S3, symbol)}</span>
+                <span class="cc-pv-cell is-sup">S2: ${fmtCandlePrice(pv.S2, symbol)}</span>
+                <span class="cc-pv-cell is-sup">S1: ${fmtCandlePrice(pv.S1, symbol)}</span>
+                <span class="cc-pv-cell is-pp">P: ${fmtCandlePrice(pv.P, symbol)}</span>
+                <span class="cc-pv-cell is-res">R1: ${fmtCandlePrice(pv.R1, symbol)}</span>
+                <span class="cc-pv-cell is-res">R2: ${fmtCandlePrice(pv.R2, symbol)}</span>
+                <span class="cc-pv-cell is-res">R3: ${fmtCandlePrice(pv.R3, symbol)}</span>
+            `;
+        }
+
         // Populate live indicator reading cells inside Gujarati indicator explanation table
-        if (ind.ema9 !== null && ind.ema21 !== null) {
-            const maTrend = ind.ema9 >= ind.ema21 ? '<span style="color:#34d399;font-weight:700;">Up-Trend (EMA9 &gt; EMA21)</span>' : '<span style="color:#f87171;font-weight:700;">Down-Trend (EMA9 &lt; EMA21)</span>';
-            setHtml('cc-ind-live-ma', `${maTrend}<div style="font-size:0.72rem;color:#94a3b8;">EMA9: ${ind.ema9.toFixed(2)} | EMA21: ${ind.ema21.toFixed(2)}${ind.sma50 ? ' | SMA50: ' + ind.sma50.toFixed(2) : ''}</div>`);
+        const sLen = ind.emaShortLength || 20;
+        const lLen = ind.emaLongLength || 60;
+        if (ind.emaShort !== null && ind.emaLong !== null) {
+            const maTrend = ind.emaShort >= ind.emaLong
+                ? `<span style="color:#34d399;font-weight:700;">Bullish Cross (EMA${sLen} &gt; EMA${lLen})</span>`
+                : `<span style="color:#f87171;font-weight:700;">Bearish Cross (EMA${sLen} &lt; EMA${lLen})</span>`;
+            setHtml('cc-ind-live-emaCross', `${maTrend}<div style="font-size:0.72rem;color:#94a3b8;">Short(${sLen}): ${ind.emaShort.toFixed(2)} | Long(${lLen}): ${ind.emaLong.toFixed(2)}</div>`);
         }
-        if (ind.rsi !== null && ind.rsi !== undefined) {
-            const r = ind.rsi;
-            const rBadge = r >= 70
-                ? '<span style="color:#f87171;font-weight:700;">Overbought (≥70)</span>'
-                : (r <= 30 ? '<span style="color:#34d399;font-weight:700;">Oversold (≤30)</span>' : '<span style="color:#93c5fd;font-weight:700;">Neutral (30–70)</span>');
-            setHtml('cc-ind-live-rsi', `<strong>${r.toFixed(2)}</strong> • ${rBadge}`);
+
+        if (ind.supertrendVal !== null && ind.supertrendVal !== undefined) {
+            const stBadge = ind.supertrendDir === 1
+                ? '<span style="color:#22c55e;font-weight:800;">▲ BUY TREND</span>'
+                : '<span style="color:#ef4444;font-weight:800;">▼ SELL TREND</span>';
+            const lastSig = ind.supertrendLastSignal
+                ? `<div style="font-size:0.72rem;color:#94a3b8;">Last ${ind.supertrendLastSignal.type} @ ${fmtCandlePrice(ind.supertrendLastSignal.price, symbol)} (${ind.supertrendLastSignal.label})</div>`
+                : '';
+            setHtml('cc-ind-live-supertrend', `${stBadge} • <strong>${fmtCandlePrice(ind.supertrendVal, symbol)}</strong>${lastSig}`);
         }
-        if (ind.macd !== null && ind.macdSignal !== null) {
-            const cross = ind.macd >= ind.macdSignal
-                ? '<span style="color:#34d399;font-weight:700;">Bullish Crossover</span>'
-                : '<span style="color:#f87171;font-weight:700;">Bearish Crossover</span>';
-            setHtml('cc-ind-live-macd', `${cross}<div style="font-size:0.72rem;color:#94a3b8;">MACD: ${ind.macd.toFixed(2)} | Signal: ${ind.macdSignal.toFixed(2)}</div>`);
-        }
-        if (v.bbUpper) {
-            const bbPos = v.close >= v.bbUpper ? 'Upper Breakout' : (v.close <= v.bbLower ? 'Lower Support' : 'Inside Bands');
-            setHtml('cc-ind-live-bb', `<strong>${bbPos}</strong><div style="font-size:0.72rem;color:#94a3b8;">U:${v.bbUpper.toFixed(2)} / M:${v.bbMid.toFixed(2)} / L:${v.bbLower.toFixed(2)}</div>`);
-        }
-        setHtml('cc-ind-live-vol', ind.hasRealVolume
-            ? `<strong>${v.volRatio.toFixed(2)}x Avg</strong> (${v.volRatio >= 1.3 ? 'Strong' : 'Normal'})`
-            : '<span style="color:#94a3b8;">Index Spot (Stock પર Volume દેખાશે)</span>');
+
         if (ind.vwap) {
             const vRel = v.close >= ind.vwap
                 ? '<span style="color:#34d399;font-weight:700;">ભાવ VWAP ઉપર (Bullish)</span>'
                 : '<span style="color:#f87171;font-weight:700;">ભાવ VWAP નીચે (Bearish)</span>';
-            setHtml('cc-ind-live-vwap', `<strong>${fmtCandlePrice(ind.vwap, symbol)}</strong> • ${vRel}`);
+            setHtml('cc-ind-live-vwap', `<strong>${fmtCandlePrice(ind.vwap, symbol)}</strong> (${String(ind.vwapSource || 'hlc3').toUpperCase()}) • ${vRel}`);
+        }
+
+        const bbU = ind.bbUpper ?? v.bbUpper;
+        const bbM = ind.bbMid ?? v.bbMid;
+        const bbL = ind.bbLower ?? v.bbLower;
+        if (bbU) {
+            const bbPos = v.close >= bbU ? 'Upper Breakout' : (v.close <= bbL ? 'Lower Support' : 'Inside Bands');
+            setHtml('cc-ind-live-bb', `<strong>${bbPos}</strong><div style="font-size:0.72rem;color:#94a3b8;">U:${bbU.toFixed(2)} / ${ind.bbMaType || 'SMA'}:${bbM.toFixed(2)} / L:${bbL.toFixed(2)}</div>`);
+        }
+
+        setHtml('cc-ind-live-vol', ind.hasRealVolume
+            ? `<strong>${v.volRatio.toFixed(2)}x Avg</strong> (${v.volRatio >= 1.3 ? 'Strong' : 'Normal'})`
+            : '<span style="color:#94a3b8;">Index Spot (Stock પર Volume દેખાશે)</span>');
+
+        if (pv) {
+            const pZone = v.close >= pv.P
+                ? '<span style="color:#34d399;font-weight:700;">Pivot (P) ઉપર</span>'
+                : '<span style="color:#f87171;font-weight:700;">Pivot (P) નીચે</span>';
+            setHtml('cc-ind-live-pivot', `${pZone} • <strong>P: ${fmtCandlePrice(pv.P, symbol)}</strong><div style="font-size:0.72rem;color:#94a3b8;">R1:${pv.R1.toFixed(1)} | S1:${pv.S1.toFixed(1)} (${pv.type})</div>`);
         }
     }
 
@@ -10316,7 +10583,11 @@ function updateActiveBenchmarkCandleFromStream(d, extras = {}) {
         symbol: sym,
         companyName: candleTabState.companyName || resolveCandleCompanyName(sym),
         showBB: candleTabState.showBB,
-        indicators: candleTabState.indicators || { bb: candleTabState.showBB, vol: true },
+        indicators: candleTabState.indicators,
+        indicatorConfig: candleTabState.indicatorConfig,
+        trendLineDrawMode: candleTabState.trendLineDrawMode,
+        trendLineStyle: candleTabState.trendLineStyle,
+        onTrendLinesChange: window.updateTrendLineToolbarUI,
         readoutId: 'cc-hover-readout',
         interval: candleTabState.interval,
         maxBars: getDefaultMaxBarsForTf(candleTabState.interval, false),
@@ -10407,6 +10678,10 @@ window.refreshVisibleCandles1s = async function() {
                 companyName: job.state.companyName || resolveCandleCompanyName(symKey, tickData.companyName),
                 showBB: job.state.showBB,
                 indicators: job.state.indicators || { bb: job.state.showBB, vol: true },
+                indicatorConfig: job.type === 'tab' ? candleTabState.indicatorConfig : undefined,
+                trendLineDrawMode: job.type === 'tab' ? candleTabState.trendLineDrawMode : false,
+                trendLineStyle: job.type === 'tab' ? candleTabState.trendLineStyle : undefined,
+                onTrendLinesChange: job.type === 'tab' ? window.updateTrendLineToolbarUI : undefined,
                 readoutId: job.readoutId,
                 interval: job.state.interval,
                 maxBars: getDefaultMaxBarsForTf(job.state.interval, job.isModal),
@@ -10930,10 +11205,37 @@ window.refreshTenMinThreeCandleIndicator = async function(symbol, tickData = nul
     }
 };
 
+window.updateTrendLineToolbarUI = function(countOverride = null, isDrawActive = null, pendingPt = null) {
+    const drawBtn = document.getElementById('cc-trendline-draw-btn');
+    const countEl = document.getElementById('cc-trendline-count');
+    const hintEl = document.getElementById('cc-trendline-hint');
+    const active = typeof isDrawActive === 'boolean' ? isDrawActive : candleTabState.trendLineDrawMode;
+    candleTabState.trendLineDrawMode = active;
+
+    if (drawBtn) {
+        drawBtn.classList.toggle('is-active', active);
+    }
+    if (countEl) {
+        const cnt = countOverride !== null
+            ? countOverride
+            : (window.RfTvCharts?.getTrendLinesForSymbol?.(candleTabState.symbol)?.length || 0);
+        countEl.textContent = String(cnt);
+    }
+    if (hintEl) {
+        if (active) {
+            hintEl.classList.remove('hidden');
+            hintEl.textContent = pendingPt ? 'Point 2 પર ક્લિક કરો' : 'Point 1 પર ક્લિક કરો';
+        } else {
+            hintEl.classList.add('hidden');
+        }
+    }
+};
+
 function syncCandleControlsFromState() {
     const symInput = document.getElementById('cc-symbol-input');
     const tfGroup = document.getElementById('cc-timeframe-group');
     const fsLink = document.getElementById('cc-open-fullscreen-link');
+    const cfg = candleTabState.indicatorConfig || createDefaultCandleIndicatorConfig();
 
     if (symInput) {
         symInput.value = resolveCandleCompanyName(candleTabState.symbol);
@@ -10946,21 +11248,196 @@ function syncCandleControlsFromState() {
     document.querySelectorAll('#cc-quick-picks .cc-quick-btn').forEach(b => {
         b.classList.toggle('active', b.dataset.sym === candleTabState.symbol);
     });
+
     const indMap = {
-        ma: 'cc-ind-ma',
-        rsi: 'cc-ind-rsi',
-        macd: 'cc-ind-macd',
+        emaCross: 'cc-ind-emaCross',
+        supertrend: 'cc-ind-supertrend',
+        vwap: 'cc-ind-vwap',
         bb: 'cc-bb-toggle',
         vol: 'cc-ind-vol',
-        vwap: 'cc-ind-vwap'
+        pivot: 'cc-ind-pivot'
     };
     Object.entries(indMap).forEach(([k, id]) => {
         const el = document.getElementById(id);
-        if (el) el.checked = Boolean(candleTabState.indicators[k]);
+        const enabled = cfg[k] ? Boolean(cfg[k].enabled) : Boolean(candleTabState.indicators[k]);
+        candleTabState.indicators[k] = enabled;
+        if (el) el.checked = enabled;
     });
+
+    // Update dynamic chip & legend labels to reflect custom lengths/sources/pivot mode
+    const lblEma = document.getElementById('cc-lbl-emaCross');
+    if (lblEma) lblEma.textContent = `EMA Cross (${cfg.emaCross.shortLength}, ${cfg.emaCross.longLength})`;
+    const lblSt = document.getElementById('cc-lbl-supertrend');
+    if (lblSt) lblSt.textContent = `Supertrend (${cfg.supertrend.length}, ${cfg.supertrend.factor})`;
+    const vwapNames = { hlc3: '(H+L+C)/3', hl2: '(H+L)/2', ohlc4: '(O+H+L+C)/4', close: 'Close' };
+    const lblVwap = document.getElementById('cc-lbl-vwap');
+    if (lblVwap) lblVwap.textContent = `VWAP ${vwapNames[cfg.vwap.source] || '(H+L+C)/3'}`;
+    const lblBb = document.getElementById('cc-lbl-bb');
+    if (lblBb) lblBb.textContent = `Bollinger (${cfg.bb.length}, ${cfg.bb.mult}, ${cfg.bb.maType})`;
+    const lblPv = document.getElementById('cc-lbl-pivot');
+    if (lblPv) lblPv.textContent = `Pivot (${cfg.pivot.type})`;
+
+    const legEma = document.getElementById('cc-leg-ema');
+    if (legEma) legEma.textContent = `EMA Cross (${cfg.emaCross.shortLength}/${cfg.emaCross.longLength})`;
+    const legSt = document.getElementById('cc-leg-st');
+    if (legSt) legSt.textContent = `Supertrend (${cfg.supertrend.length},${cfg.supertrend.factor}) BUY/SELL`;
+    const legVwap = document.getElementById('cc-leg-vwap');
+    if (legVwap) legVwap.textContent = `VWAP (${String(cfg.vwap.source || 'hlc3').toUpperCase()})`;
+    const legBb = document.getElementById('cc-leg-bb');
+    if (legBb) legBb.textContent = `BB (${cfg.bb.length},${cfg.bb.mult} ${cfg.bb.maType})`;
+
+    window.updateTrendLineToolbarUI();
+
     if (fsLink) {
         fsLink.href = buildCandleFullscreenUrl(candleTabState.symbol, candleTabState.interval, candleTabState.indicators);
     }
+}
+
+function redrawCandleChartWithCurrentConfig() {
+    saveCandleIndicatorConfig(candleTabState.indicatorConfig);
+    syncCandleControlsFromState();
+    if (candleTabState.candles.length > 0) {
+        const tvContainer = document.getElementById('tv-candle-chart-container');
+        const canvas = document.getElementById('candle-main-canvas');
+        const opts = {
+            symbol: candleTabState.symbol,
+            companyName: candleTabState.companyName || resolveCandleCompanyName(candleTabState.symbol),
+            showBB: candleTabState.indicatorConfig.bb.enabled,
+            indicators: candleTabState.indicators,
+            indicatorConfig: candleTabState.indicatorConfig,
+            trendLineDrawMode: candleTabState.trendLineDrawMode,
+            trendLineStyle: candleTabState.trendLineStyle,
+            onTrendLinesChange: window.updateTrendLineToolbarUI,
+            readoutId: 'cc-hover-readout',
+            interval: candleTabState.interval,
+            maxBars: getDefaultMaxBarsForTf(candleTabState.interval, false),
+            visibleStartTime: candleTabState.visibleStartTime
+        };
+        let analysis = null;
+        if (tvContainer && window.RfTvCharts && typeof window.LightweightCharts !== 'undefined') {
+            tvContainer.classList.remove('hidden');
+            if (canvas) canvas.classList.add('hidden');
+            analysis = window.RfTvCharts.renderOrUpdateMainChart('tv-candle-chart-container', candleTabState.candles, opts);
+        } else {
+            if (canvas) canvas.classList.remove('hidden');
+            if (canvas && typeof canvas.__ccUpdateData === 'function') {
+                analysis = canvas.__ccUpdateData(candleTabState.candles, opts);
+            } else {
+                analysis = renderCandlestickBollingerChart('candle-main-canvas', candleTabState.candles, opts);
+            }
+        }
+        if (analysis) {
+            applyCandleChartAnalysisUI(candleTabState.symbol, candleTabState.interval, candleTabState.candles, analysis);
+            window.RfTerminalUI?.updateOrderTicketSymbolContext(candleTabState.symbol, candleTabState.candles, analysis);
+        }
+    }
+}
+
+function renderIndicatorSettingsDrawerTab(tabKey) {
+    const bodyEl = document.getElementById('cc-ind-drawer-body');
+    const tabsEl = document.getElementById('cc-ind-drawer-tabs');
+    if (!bodyEl) return;
+
+    if (tabsEl) {
+        tabsEl.querySelectorAll('.cc-ind-dtab').forEach(b => b.classList.toggle('active', b.dataset.tab === tabKey));
+    }
+
+    const cfg = candleTabState.indicatorConfig;
+    const widthOptions = (sel) => [1, 1.5, 2, 3, 4, 5, 6].map(w => `<option value="${w}" ${Number(sel) === w ? 'selected' : ''}>${w}px</option>`).join('');
+
+    let html = '';
+    if (tabKey === 'emaCross') {
+        const c = cfg.emaCross;
+        html = `
+            <div class="cc-ind-field"><label>Short EMA Length</label><input type="number" min="2" max="200" data-cfg="emaCross.shortLength" value="${c.shortLength}"></div>
+            <div class="cc-ind-field"><label>Long EMA Length</label><input type="number" min="3" max="400" data-cfg="emaCross.longLength" value="${c.longLength}"></div>
+            <div class="cc-ind-field"><label>Short Line Color</label><input type="color" data-cfg="emaCross.shortColor" value="${c.shortColor}"></div>
+            <div class="cc-ind-field"><label>Short Width</label><select data-cfg="emaCross.shortWidth">${widthOptions(c.shortWidth)}</select></div>
+            <div class="cc-ind-field"><label>Long Line Color</label><input type="color" data-cfg="emaCross.longColor" value="${c.longColor}"></div>
+            <div class="cc-ind-field"><label>Long Width</label><select data-cfg="emaCross.longWidth">${widthOptions(c.longWidth)}</select></div>
+        `;
+    } else if (tabKey === 'supertrend') {
+        const c = cfg.supertrend;
+        html = `
+            <div class="cc-ind-field"><label>ATR Length</label><input type="number" min="2" max="100" data-cfg="supertrend.length" value="${c.length}"></div>
+            <div class="cc-ind-field"><label>Factor (Multiplier)</label><input type="number" min="0.5" max="15" step="0.1" data-cfg="supertrend.factor" value="${c.factor}"></div>
+            <div class="cc-ind-field"><label>Up (BUY) Color</label><input type="color" data-cfg="supertrend.upColor" value="${c.upColor}"></div>
+            <div class="cc-ind-field"><label>Down (SELL) Color</label><input type="color" data-cfg="supertrend.downColor" value="${c.downColor}"></div>
+            <div class="cc-ind-field"><label>Line Width</label><select data-cfg="supertrend.width">${widthOptions(c.width)}</select></div>
+            <div class="cc-ind-field"><label>Big BUY/SELL Signals</label><select data-cfg="supertrend.showSignals"><option value="true" ${c.showSignals ? 'selected' : ''}>Show On Candle</option><option value="false" ${!c.showSignals ? 'selected' : ''}>Hide</option></select></div>
+        `;
+    } else if (tabKey === 'vwap') {
+        const c = cfg.vwap;
+        html = `
+            <div class="cc-ind-field"><label>VWAP Source</label><select data-cfg="vwap.source">
+                <option value="hlc3" ${c.source === 'hlc3' ? 'selected' : ''}>(H + L + C) / 3</option>
+                <option value="hl2" ${c.source === 'hl2' ? 'selected' : ''}>(H + L) / 2</option>
+                <option value="ohlc4" ${c.source === 'ohlc4' ? 'selected' : ''}>(O + H + L + C) / 4</option>
+                <option value="close" ${c.source === 'close' ? 'selected' : ''}>Close</option>
+            </select></div>
+            <div class="cc-ind-field"><label>Line Color</label><input type="color" data-cfg="vwap.color" value="${c.color}"></div>
+            <div class="cc-ind-field"><label>Line Width</label><select data-cfg="vwap.width">${widthOptions(c.width)}</select></div>
+        `;
+    } else if (tabKey === 'bb') {
+        const c = cfg.bb;
+        html = `
+            <div class="cc-ind-field"><label>Length</label><input type="number" min="2" max="200" data-cfg="bb.length" value="${c.length}"></div>
+            <div class="cc-ind-field"><label>StdDev Mult</label><input type="number" min="0.5" max="6" step="0.1" data-cfg="bb.mult" value="${c.mult}"></div>
+            <div class="cc-ind-field"><label>Basis MA Type</label><select data-cfg="bb.maType"><option value="SMA" ${c.maType === 'SMA' ? 'selected' : ''}>SMA</option><option value="EMA" ${c.maType === 'EMA' ? 'selected' : ''}>EMA</option></select></div>
+            <div class="cc-ind-field"><label>Upper Color</label><input type="color" data-cfg="bb.upperColor" value="${c.upperColor}"></div>
+            <div class="cc-ind-field"><label>Upper Width</label><select data-cfg="bb.upperWidth">${widthOptions(c.upperWidth)}</select></div>
+            <div class="cc-ind-field"><label>Basis (Mid) Color</label><input type="color" data-cfg="bb.basisColor" value="${c.basisColor}"></div>
+            <div class="cc-ind-field"><label>Basis Width</label><select data-cfg="bb.basisWidth">${widthOptions(c.basisWidth)}</select></div>
+            <div class="cc-ind-field"><label>Lower Color</label><input type="color" data-cfg="bb.lowerColor" value="${c.lowerColor}"></div>
+            <div class="cc-ind-field"><label>Lower Width</label><select data-cfg="bb.lowerWidth">${widthOptions(c.lowerWidth)}</select></div>
+        `;
+    } else if (tabKey === 'vol') {
+        const c = cfg.vol;
+        html = `
+            <div class="cc-ind-field"><label>Up Volume Color</label><input type="color" data-cfg="vol.upColor" value="${c.upColor}"></div>
+            <div class="cc-ind-field"><label>Down Volume Color</label><input type="color" data-cfg="vol.downColor" value="${c.downColor}"></div>
+            <div class="cc-ind-field"><label>Pane Height (%)</label><input type="number" min="8" max="35" data-cfg="vol.heightPct" value="${c.heightPct}"></div>
+        `;
+    } else if (tabKey === 'pivot') {
+        const c = cfg.pivot;
+        html = `
+            <div class="cc-ind-field"><label>Pivot Type</label><select data-cfg="pivot.type">
+                <option value="Standard" ${c.type === 'Standard' ? 'selected' : ''}>Standard (Traditional)</option>
+                <option value="Fibonacci" ${c.type === 'Fibonacci' ? 'selected' : ''}>Fibonacci</option>
+                <option value="Camarilla" ${c.type === 'Camarilla' ? 'selected' : ''}>Camarilla</option>
+            </select></div>
+            <div class="cc-ind-field"><label>Timeframe Basis</label><select data-cfg="pivot.timeframe">
+                <option value="Auto" ${c.timeframe === 'Auto' ? 'selected' : ''}>Auto (Prev Session)</option>
+                <option value="Daily" ${c.timeframe === 'Daily' ? 'selected' : ''}>Daily</option>
+                <option value="Weekly" ${c.timeframe === 'Weekly' ? 'selected' : ''}>Weekly</option>
+            </select></div>
+            <div class="cc-ind-field"><label>Pivot (P) Color</label><input type="color" data-cfg="pivot.pColor" value="${c.pColor}"></div>
+            <div class="cc-ind-field"><label>Resistance (R) Color</label><input type="color" data-cfg="pivot.rColor" value="${c.rColor}"></div>
+            <div class="cc-ind-field"><label>Support (S) Color</label><input type="color" data-cfg="pivot.sColor" value="${c.sColor}"></div>
+            <div class="cc-ind-field"><label>Line Width</label><select data-cfg="pivot.width">${widthOptions(c.width)}</select></div>
+        `;
+    }
+
+    bodyEl.innerHTML = html;
+
+    bodyEl.querySelectorAll('[data-cfg]').forEach(inp => {
+        const evtName = inp.type === 'number' ? 'change' : (inp.tagName === 'SELECT' ? 'change' : 'input');
+        inp.addEventListener(evtName, () => {
+            const path = inp.dataset.cfg.split('.');
+            const group = path[0];
+            const prop = path[1];
+            if (!candleTabState.indicatorConfig[group]) return;
+            let val = inp.value;
+            if (inp.type === 'number' || prop.endsWith('Width') || prop === 'width' || prop === 'heightPct') {
+                val = Number(val);
+                if (!Number.isFinite(val)) return;
+            } else if (val === 'true' || val === 'false') {
+                val = val === 'true';
+            }
+            candleTabState.indicatorConfig[group][prop] = val;
+            redrawCandleChartWithCurrentConfig();
+        });
+    });
 }
 
 window.initCandleChartTab = function() {
@@ -11009,66 +11486,121 @@ window.initCandleChartTab = function() {
             btn.addEventListener('click', () => {
                 tfGroup.querySelectorAll('.cc-tf-btn').forEach(b => b.classList.remove('active'));
                 btn.classList.add('active');
-                candleTabState.interval = btn.dataset.tf || '10m';
+                candleTabState.interval = btn.dataset.tf || '5m';
                 syncCandleControlsFromState();
                 window.loadCandleChartTab(true);
             });
         });
     }
 
-    const redrawWithIndicators = () => {
-        syncCandleControlsFromState();
-        if (candleTabState.candles.length > 0) {
-            const tvContainer = document.getElementById('tv-candle-chart-container');
-            const canvas = document.getElementById('candle-main-canvas');
-            const opts = {
-                symbol: candleTabState.symbol,
-                companyName: candleTabState.companyName || resolveCandleCompanyName(candleTabState.symbol),
-                showBB: candleTabState.indicators.bb,
-                indicators: candleTabState.indicators,
-                readoutId: 'cc-hover-readout',
-                interval: candleTabState.interval,
-                maxBars: getDefaultMaxBarsForTf(candleTabState.interval, false),
-                visibleStartTime: candleTabState.visibleStartTime
-            };
-            let analysis = null;
-            if (tvContainer && window.RfTvCharts && typeof window.LightweightCharts !== 'undefined') {
-                tvContainer.classList.remove('hidden');
-                if (canvas) canvas.classList.add('hidden');
-                analysis = window.RfTvCharts.renderOrUpdateMainChart('tv-candle-chart-container', candleTabState.candles, opts);
-            } else {
-                if (canvas) canvas.classList.remove('hidden');
-                if (canvas && typeof canvas.__ccUpdateData === 'function') {
-                    analysis = canvas.__ccUpdateData(candleTabState.candles, opts);
-                } else {
-                    analysis = renderCandlestickBollingerChart('candle-main-canvas', candleTabState.candles, opts);
-                }
-            }
-            if (analysis) {
-                applyCandleChartAnalysisUI(candleTabState.symbol, candleTabState.interval, candleTabState.candles, analysis);
-                window.RfTerminalUI?.updateOrderTicketSymbolContext(candleTabState.symbol, candleTabState.candles, analysis);
-            }
-        }
-    };
-
     const indCheckboxes = [
-        ['ma', 'cc-ind-ma'],
-        ['rsi', 'cc-ind-rsi'],
-        ['macd', 'cc-ind-macd'],
+        ['emaCross', 'cc-ind-emaCross'],
+        ['supertrend', 'cc-ind-supertrend'],
+        ['vwap', 'cc-ind-vwap'],
         ['bb', 'cc-bb-toggle'],
         ['vol', 'cc-ind-vol'],
-        ['vwap', 'cc-ind-vwap']
+        ['pivot', 'cc-ind-pivot']
     ];
     indCheckboxes.forEach(([key, id]) => {
         const el = document.getElementById(id);
         if (el) {
             el.addEventListener('change', () => {
                 candleTabState.indicators[key] = el.checked;
+                if (candleTabState.indicatorConfig[key]) {
+                    candleTabState.indicatorConfig[key].enabled = el.checked;
+                }
                 if (key === 'bb') candleTabState.showBB = el.checked;
-                redrawWithIndicators();
+                redrawCandleChartWithCurrentConfig();
             });
         }
     });
+
+    // Indicator Settings Gear Buttons & Drawer Tabs
+    const drawer = document.getElementById('cc-ind-settings-drawer');
+    let activeDrawerTab = 'emaCross';
+    document.querySelectorAll('.cc-ind-gear-btn[data-ind-settings]').forEach(btn => {
+        btn.addEventListener('click', (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            const key = btn.dataset.indSettings || 'emaCross';
+            const isSameAndOpen = drawer && !drawer.classList.contains('hidden') && activeDrawerTab === key;
+            if (isSameAndOpen) {
+                drawer.classList.add('hidden');
+                return;
+            }
+            activeDrawerTab = key;
+            if (drawer) drawer.classList.remove('hidden');
+            renderIndicatorSettingsDrawerTab(key);
+        });
+    });
+
+    document.querySelectorAll('#cc-ind-drawer-tabs .cc-ind-dtab').forEach(tbtn => {
+        tbtn.addEventListener('click', () => {
+            activeDrawerTab = tbtn.dataset.tab || 'emaCross';
+            renderIndicatorSettingsDrawerTab(activeDrawerTab);
+        });
+    });
+
+    document.getElementById('cc-ind-drawer-close')?.addEventListener('click', () => {
+        if (drawer) drawer.classList.add('hidden');
+    });
+
+    document.getElementById('cc-ind-reset-btn')?.addEventListener('click', () => {
+        candleTabState.indicatorConfig = createDefaultCandleIndicatorConfig();
+        Object.keys(candleTabState.indicators).forEach(k => {
+            candleTabState.indicators[k] = true;
+        });
+        candleTabState.showBB = true;
+        renderIndicatorSettingsDrawerTab(activeDrawerTab);
+        redrawCandleChartWithCurrentConfig();
+        if (typeof showNotification === 'function') {
+            showNotification('Indicators reset to defaults (EMA 20/60, Supertrend 7/2, VWAP, BB 20/2 SMA)', 'info');
+        }
+    });
+
+    // Trend Line Toolbar Wiring
+    const tlDrawBtn = document.getElementById('cc-trendline-draw-btn');
+    const tlColor = document.getElementById('cc-trendline-color');
+    const tlWidth = document.getElementById('cc-trendline-width');
+    const tlUndoBtn = document.getElementById('cc-trendline-undo-btn');
+    const tlClearBtn = document.getElementById('cc-trendline-clear-btn');
+
+    if (tlDrawBtn) {
+        tlDrawBtn.addEventListener('click', () => {
+            const next = !candleTabState.trendLineDrawMode;
+            candleTabState.trendLineDrawMode = next;
+            candleTabState.trendLineStyle = {
+                color: tlColor?.value || '#38bdf8',
+                width: Number(tlWidth?.value || 2)
+            };
+            window.RfTvCharts?.setTrendLineDrawMode?.('tv-candle-chart-container', next, candleTabState.trendLineStyle);
+            window.updateTrendLineToolbarUI(null, next, null);
+        });
+    }
+    if (tlColor) {
+        tlColor.addEventListener('input', () => {
+            candleTabState.trendLineStyle.color = tlColor.value;
+            window.RfTvCharts?.setTrendLineStyle?.('tv-candle-chart-container', candleTabState.trendLineStyle);
+        });
+    }
+    if (tlWidth) {
+        tlWidth.addEventListener('change', () => {
+            candleTabState.trendLineStyle.width = Number(tlWidth.value || 2);
+            window.RfTvCharts?.setTrendLineStyle?.('tv-candle-chart-container', candleTabState.trendLineStyle);
+        });
+    }
+    if (tlUndoBtn) {
+        tlUndoBtn.addEventListener('click', () => {
+            window.RfTvCharts?.undoTrendLine?.('tv-candle-chart-container', candleTabState.symbol);
+            window.updateTrendLineToolbarUI();
+        });
+    }
+    if (tlClearBtn) {
+        tlClearBtn.addEventListener('click', () => {
+            window.RfTvCharts?.clearTrendLines?.('tv-candle-chart-container', candleTabState.symbol);
+            window.updateTrendLineToolbarUI();
+        });
+    }
 
     document.querySelectorAll('#cc-quick-picks .cc-quick-btn').forEach(btn => {
         btn.addEventListener('click', () => {
@@ -11114,8 +11646,16 @@ window.initCandleChartTab = function() {
     if (!document.body.dataset.ccEscWired) {
         document.body.dataset.ccEscWired = '1';
         document.addEventListener('keydown', (e) => {
-            if (e.key === 'Escape' && document.body.classList.contains('cc-inapp-fullscreen')) {
-                window.toggleInAppCandleFullscreen(false);
+            if (e.key === 'Escape') {
+                if (candleTabState.trendLineDrawMode) {
+                    candleTabState.trendLineDrawMode = false;
+                    window.RfTvCharts?.setTrendLineDrawMode?.('tv-candle-chart-container', false);
+                    window.updateTrendLineToolbarUI();
+                    return;
+                }
+                if (document.body.classList.contains('cc-inapp-fullscreen')) {
+                    window.toggleInAppCandleFullscreen(false);
+                }
             }
         });
     }
@@ -11132,7 +11672,7 @@ window.initCandleChartTab = function() {
 
 window.loadCandleChartTab = async function(forceRefresh = false) {
     const symbol = normalizeCandleSymbolInput(candleTabState.symbol || '^NSEI');
-    const interval = candleTabState.interval || '10m';
+    const interval = candleTabState.interval || '5m';
     candleTabState.symbol = symbol;
     syncCandleControlsFromState();
 
@@ -11173,8 +11713,12 @@ window.loadCandleChartTab = async function(forceRefresh = false) {
         const chartOpts = {
             symbol,
             companyName: resolvedName,
-            showBB: candleTabState.indicators.bb,
+            showBB: candleTabState.indicatorConfig.bb.enabled,
             indicators: candleTabState.indicators,
+            indicatorConfig: candleTabState.indicatorConfig,
+            trendLineDrawMode: candleTabState.trendLineDrawMode,
+            trendLineStyle: candleTabState.trendLineStyle,
+            onTrendLinesChange: window.updateTrendLineToolbarUI,
             readoutId: 'cc-hover-readout',
             interval,
             maxBars: getDefaultMaxBarsForTf(interval, false),
@@ -11212,10 +11756,21 @@ window.loadCandleChartTab = async function(forceRefresh = false) {
     }
 };
 
+// Clean up any legacy unprefixed upstream cookies that earlier proxy builds may have set on host origin
+function clearLegacyProxyCookies() {
+    try {
+        if (typeof document !== 'undefined' && document.cookie && /(?:^|;\s*)wa_ul=/.test(document.cookie)) {
+            document.cookie = 'wa_ul=; expires=Thu, 01 Jan 1970 00:00:00 GMT; path=/';
+            document.cookie = 'wa_ul=; expires=Thu, 01 Jan 1970 00:00:00 GMT; path=/; SameSite=None; Secure';
+        }
+    } catch (_) { /* ignore */ }
+}
+
 // ==========================================
 // SAMCO WEB EMBEDDED PORTAL TAB (https://web.samco.in/) + FULLSCREEN + MINIMIZE
 // ==========================================
 window.initSamcoWebTab = function() {
+    clearLegacyProxyCookies();
     const iframe = document.getElementById('samco-web-iframe');
     const proxyBtn = document.getElementById('samco-proxy-btn');
     const homeBtn = document.getElementById('samco-home-btn');
@@ -11263,6 +11818,7 @@ window.initSamcoWebTab = function() {
     };
 
     // Enter Full Screen Fit immediately when SAMCO Web tab is opened
+    window.__rfSamcoDockDismissed = false;
     syncFullscreenUi(true);
     if (dock) dock.classList.add('hidden');
     syncProxyUi();
@@ -11273,7 +11829,20 @@ window.initSamcoWebTab = function() {
     if (!document.body.dataset.samcoTabWired) {
         document.body.dataset.samcoTabWired = '1';
 
+        const closeSamcoSessionBar = (e) => {
+            if (e) {
+                e.preventDefault();
+                e.stopPropagation();
+            }
+            window.__rfSamcoDockDismissed = true;
+            syncFullscreenUi(false);
+            if (wrap) wrap.classList.remove('samco-frame-expanded');
+            if (dock) dock.classList.add('hidden');
+            if (iframe) iframe.removeAttribute('src');
+        };
+
         const minimizeSamcoPortal = () => {
+            window.__rfSamcoDockDismissed = false;
             syncFullscreenUi(false);
             if (typeof window.__rfActivateLastTabFromSamco === 'function') {
                 window.__rfActivateLastTabFromSamco();
@@ -11281,7 +11850,7 @@ window.initSamcoWebTab = function() {
                 const tabFallback = document.getElementById('tab-overview') || document.getElementById('tab-research');
                 if (tabFallback) tabFallback.click();
             }
-            if (dock && iframe && iframe.getAttribute('src')) {
+            if (dock && !window.__rfSamcoDockDismissed && iframe && iframe.getAttribute('src')) {
                 dock.classList.remove('hidden');
             }
         };
@@ -11301,14 +11870,13 @@ window.initSamcoWebTab = function() {
         }
         if (dockMaxBtn) {
             dockMaxBtn.addEventListener('click', () => {
+                window.__rfSamcoDockDismissed = false;
                 const tabSamco = document.getElementById('tab-samco-web');
                 if (tabSamco) tabSamco.click();
             });
         }
-        if (dockCloseBtn && dock) {
-            dockCloseBtn.addEventListener('click', () => {
-                dock.classList.add('hidden');
-            });
+        if (dockCloseBtn) {
+            dockCloseBtn.addEventListener('click', closeSamcoSessionBar);
         }
 
         if (proxyBtn && iframe) {
@@ -11357,6 +11925,7 @@ window.initSamcoWebTab = function() {
 // WHATSAPP WEB EMBEDDED PORTAL TAB (https://web.whatsapp.com/) + FULLSCREEN + MINIMIZE
 // ==========================================
 window.initWhatsappWebTab = function() {
+    clearLegacyProxyCookies();
     const iframe = document.getElementById('wa-web-iframe');
     const proxyBtn = document.getElementById('wa-proxy-btn');
     const homeBtn = document.getElementById('wa-home-btn');
@@ -11403,6 +11972,7 @@ window.initWhatsappWebTab = function() {
     };
 
     // Enter Full Screen Fit immediately when WhatsApp Web tab is opened
+    window.__rfWaDockDismissed = false;
     syncFullscreenUi(true);
     if (dock) dock.classList.add('hidden');
     syncProxyUi();
@@ -11413,7 +11983,20 @@ window.initWhatsappWebTab = function() {
     if (!document.body.dataset.waTabWired) {
         document.body.dataset.waTabWired = '1';
 
+        const closeWaSessionBar = (e) => {
+            if (e) {
+                e.preventDefault();
+                e.stopPropagation();
+            }
+            window.__rfWaDockDismissed = true;
+            syncFullscreenUi(false);
+            if (wrap) wrap.classList.remove('wa-frame-expanded');
+            if (dock) dock.classList.add('hidden');
+            if (iframe) iframe.removeAttribute('src');
+        };
+
         const minimizeWaPortal = () => {
+            window.__rfWaDockDismissed = false;
             syncFullscreenUi(false);
             if (typeof window.__rfActivateLastTabFromWa === 'function') {
                 window.__rfActivateLastTabFromWa();
@@ -11421,7 +12004,7 @@ window.initWhatsappWebTab = function() {
                 const tabFallback = document.getElementById('tab-overview') || document.getElementById('tab-research');
                 if (tabFallback) tabFallback.click();
             }
-            if (dock && iframe && iframe.getAttribute('src')) {
+            if (dock && !window.__rfWaDockDismissed && iframe && iframe.getAttribute('src')) {
                 dock.classList.remove('hidden');
             }
         };
@@ -11434,14 +12017,13 @@ window.initWhatsappWebTab = function() {
         }
         if (dockMaxBtn) {
             dockMaxBtn.addEventListener('click', () => {
+                window.__rfWaDockDismissed = false;
                 const tabWa = document.getElementById('tab-whatsapp-web');
                 if (tabWa) tabWa.click();
             });
         }
-        if (dockCloseBtn && dock) {
-            dockCloseBtn.addEventListener('click', () => {
-                dock.classList.add('hidden');
-            });
+        if (dockCloseBtn) {
+            dockCloseBtn.addEventListener('click', closeWaSessionBar);
         }
 
         if (proxyBtn && iframe) {

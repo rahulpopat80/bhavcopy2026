@@ -643,7 +643,7 @@
                 const tfSel = document.getElementById('settings-tf-select');
                 const themeSel = document.getElementById('settings-theme-select');
                 const streamSel = document.getElementById('settings-stream-select');
-                if (tfSel) tfSel.value = localStorage.getItem('rf_default_tf') || '10m';
+                if (tfSel) tfSel.value = localStorage.getItem('rf_default_tf') || '5m';
                 if (themeSel) themeSel.value = getSavedTheme();
                 if (streamSel) streamSel.value = localStorage.getItem('rf_stream_pref') || 'ws';
                 settingsModal.classList.remove('hidden');

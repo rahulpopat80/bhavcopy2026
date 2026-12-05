@@ -1,10 +1,11 @@
 // FIX: Bumped cache version so updated app.js/index.html/style.css are served immediately
-const CACHE_NAME = 'rahul-finance-cache-v26-20261129';
+const CACHE_NAME = 'rahul-finance-cache-v29-20261205';
 const ASSETS_TO_CACHE = [
   './',
   './index.html',
   './app.js',
   './rf-tradingview-charts.js',
+  './rf-option-chain.js',
   './rf-terminal-ui.js',
   './rf-auth-admin.js',
   './rf-tanstack-grid.js',
@@ -66,6 +67,7 @@ self.addEventListener('fetch', (e) => {
     e.request.mode === 'navigate' ||
     url.endsWith('/app.js') ||
     url.endsWith('/rf-tradingview-charts.js') ||
+    url.endsWith('/rf-option-chain.js') ||
     url.endsWith('/rf-terminal-ui.js') ||
     url.endsWith('/rf-auth-admin.js') ||
     url.endsWith('/rf-tanstack-grid.js') ||
