@@ -219,10 +219,12 @@ async function fetchYahooFromHosts(targetSym, rangeStr, intervalStr, timeoutMs =
 
 async function fetchMcxCommodityPrice(commodity) {
     const todayIso = new Date(Date.now() + 19800000).toISOString().slice(0, 10);
-    const cachedExp = mcxExpiryCache[commodity]?.expiry || '';
-    const tryExpiry = async (exp) => {
+    const cachedEntry = mcxExpiryCache[commodity];
+    const cachedExp = cachedEntry?.expiry || '';
+    const cachedSym = cachedEntry?.fetchSym || commodity;
+    const tryExpiry = async (sym, exp) => {
         const r = await fetchWithTimeout(
-            `https://priceapi.moneycontrol.com/pricefeed/mcx/commodityfutures/${commodity}?expiry=${encodeURIComponent(exp)}`,
+            `https://priceapi.moneycontrol.com/pricefeed/mcx/commodityfutures/${sym}?expiry=${encodeURIComponent(exp)}`,
             { headers: { 'User-Agent': UA, Accept: 'application/json' } },
             1800
         );
@@ -230,33 +232,57 @@ async function fetchMcxCommodityPrice(commodity) {
         const j = await r.json();
         const price = toNum(j?.data?.lastPrice);
         if (j?.code === '200' && Number.isFinite(price) && price > 0) {
-            mcxExpiryCache[commodity] = { expiry: exp, ts: Date.now() };
+            mcxExpiryCache[commodity] = { expiry: exp, fetchSym: sym, ts: Date.now() };
             const prev = toNum(j.data.prevClose);
-            return { price, prevClose: Number.isFinite(prev) && prev > 0 ? prev : price };
+            return { price, prevClose: Number.isFinite(prev) && prev > 0 ? prev : price, expiry: exp };
         }
         return null;
     };
 
-    if (cachedExp && cachedExp >= todayIso && (Date.now() - (mcxExpiryCache[commodity]?.ts || 0)) < 21600000) {
-        const hit = await tryExpiry(cachedExp);
+    if (cachedExp && cachedExp >= todayIso && (Date.now() - (cachedEntry?.ts || 0)) < 21600000) {
+        const hit = await tryExpiry(cachedSym, cachedExp);
         if (hit) return hit;
     }
 
+    const symsToTry = commodity === 'SILVER'
+        ? ['SILVER', 'SILVERM']
+        : (commodity === 'GOLD' ? ['GOLD', 'GOLDM'] : [commodity]);
+
     const now = new Date();
-    const candidates = [];
-    for (let mOffset = 0; mOffset <= 5; mOffset++) {
+    const dateSet = new Set();
+    for (let mOffset = 0; mOffset <= 6; mOffset++) {
         const d = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + mOffset, 1));
         const yr = d.getUTCFullYear();
         const mo = String(d.getUTCMonth() + 1).padStart(2, '0');
-        for (const day of ['05', '04', '03', '06', '07', '02']) {
+        for (const day of ['05', '04', '03', '06', '07', '02', '01']) {
             const iso = `${yr}-${mo}-${day}`;
-            if (iso >= todayIso && iso !== cachedExp) candidates.push(iso);
+            if (iso >= todayIso) dateSet.add(iso);
+        }
+        const daysInMonth = new Date(Date.UTC(yr, d.getUTCMonth() + 1, 0)).getUTCDate();
+        let foundWeekdays = 0;
+        for (let dayNum = daysInMonth; dayNum >= 20 && foundWeekdays < 4; dayNum--) {
+            const wd = new Date(Date.UTC(yr, d.getUTCMonth(), dayNum)).getUTCDay();
+            if (wd !== 0 && wd !== 6) {
+                foundWeekdays++;
+                const iso = `${yr}-${mo}-${String(dayNum).padStart(2, '0')}`;
+                if (iso >= todayIso) dateSet.add(iso);
+            }
         }
     }
-    for (let i = 0; i < Math.min(candidates.length, 24); i += 6) {
-        const resArr = await Promise.allSettled(candidates.slice(i, i + 6).map(e => tryExpiry(e)));
-        const ok = resArr.find(x => x.status === 'fulfilled' && x.value);
-        if (ok) return ok.value;
+    const candidates = Array.from(dateSet).sort();
+    const pairs = [];
+    for (const exp of candidates) {
+        for (const sym of symsToTry) {
+            pairs.push({ sym, exp });
+        }
+    }
+    for (let i = 0; i < Math.min(pairs.length, 48); i += 12) {
+        const resArr = await Promise.allSettled(pairs.slice(i, i + 12).map(p => tryExpiry(p.sym, p.exp)));
+        const valid = resArr
+            .filter(x => x.status === 'fulfilled' && x.value)
+            .map(x => x.value)
+            .sort((a, b) => a.expiry.localeCompare(b.expiry));
+        if (valid.length > 0) return valid[0];
     }
     return null;
 }

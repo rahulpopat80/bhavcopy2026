@@ -395,8 +395,15 @@ async function fetchGrowwOptionChain(symbol, requestedExpiry, fullChain = false)
         throw new Error(`No option chain strikes returned for ${cleanSym}`);
     }
 
-    const expiries = optionChain?.expiryDetailsDto?.expiryDates || [];
-    const activeExpiry = optionChain?.expiryDetailsDto?.currentExpiry || requestedExpiry || expiries[0] || '-';
+    const rawExpiries = Array.isArray(optionChain?.expiryDetailsDto?.expiryDates)
+        ? optionChain.expiryDetailsDto.expiryDates.map(x => String(x).trim()).filter(Boolean)
+        : [];
+    const curExpiryDto = String(optionChain?.expiryDetailsDto?.currentExpiry || '').trim();
+    if (curExpiryDto && !rawExpiries.includes(curExpiryDto)) {
+        rawExpiries.unshift(curExpiryDto);
+    }
+    const expiries = Array.from(new Set(rawExpiries)).sort((a, b) => a.localeCompare(b));
+    const activeExpiry = curExpiryDto || requestedExpiry || expiries[0] || '-';
     const T = getDaysToExpiryYr(activeExpiry);
 
     const strikeMap = new Map();
@@ -658,6 +665,7 @@ async function fetchYahooOptionChain(symbol, requestedExpiry, fullChain = false)
             price: mcxItem.price,
             change: mcxItem.change,
             changePct: mcxItem.changePercent,
+            expiry: mcxItem.expiry || '',
             unit: isGold ? '10g' : '1kg'
         } : null,
         source: (isGold || isSilver) ? `${yahooSym} Live Options + MCX Live` : `${yahooSym} Live Options`,

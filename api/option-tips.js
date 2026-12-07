@@ -6,6 +6,8 @@
 // 4. Real public brokerage calls from 5paisa, Moneycontrol, Economic Times & Google News RSS
 //    covering the 12 Indian brokerages/advisories requested, enriched with live CMP.
 
+import { getLiveMarketSnapshot } from './live-market.js';
+
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36';
 
 export const BROKER_DIRECTORY = [
@@ -1074,22 +1076,35 @@ async function fetchIndexOptionTips(cfg) {
 // Layer C: Live GOLD & SILVER Tips (INR MCX /10g & /1kg + USD Spot /oz)
 // =========================================================================
 async function fetchMcxSpotQuote(symbol) {
+    try {
+        const snap = await getLiveMarketSnapshot();
+        const item = symbol === 'SILVER' ? snap?.silver : (symbol === 'GOLD' ? snap?.gold : null);
+        if (item && Number.isFinite(Number(item.price)) && Number(item.price) > 0 && item.expiry) {
+            return {
+                price: Number(item.price),
+                lastUpd: String(item.timestamp || ''),
+                expiry: String(item.expiry)
+            };
+        }
+    } catch {}
+
     const todayIso = new Date(Date.now() + 19800000).toISOString().slice(0, 10);
     const cached = mcxExpiryCache[symbol];
-    const tryExpiry = async (exp) => {
+    const tryExpiry = async (symVariant, exp) => {
         try {
-            const res = await fetchWithTimeout(`https://priceapi.moneycontrol.com/pricefeed/mcx/commodityfutures/${symbol}?expiry=${encodeURIComponent(exp)}`, {
+            const res = await fetchWithTimeout(`https://priceapi.moneycontrol.com/pricefeed/mcx/commodityfutures/${symVariant}?expiry=${encodeURIComponent(exp)}`, {
                 headers: { 'User-Agent': UA, Accept: 'application/json', 'Cache-Control': 'no-cache' }
             }, 1600);
             if (!res.ok) return null;
             const j = await res.json();
             const price = toNum(j?.data?.lastPrice);
             if (j?.code !== '200' || !Number.isFinite(price) || price <= 0) return null;
-            mcxExpiryCache[symbol] = { expiry: exp, ts: Date.now() };
+            const resolvedExp = j?.data?.EXPIRY || exp;
+            mcxExpiryCache[symbol] = { expiry: resolvedExp, symVariant, ts: Date.now() };
             return {
                 price,
                 lastUpd: String(j?.data?.lastupd || j?.data?.lastupdEpoch || ''),
-                expiry: j?.data?.EXPIRY || exp
+                expiry: resolvedExp
             };
         } catch {
             return null;
@@ -1097,25 +1112,47 @@ async function fetchMcxSpotQuote(symbol) {
     };
 
     if (cached?.expiry && cached.expiry >= todayIso && (Date.now() - (cached.ts || 0)) < 21600000) {
-        const hit = await tryExpiry(cached.expiry);
+        const hit = await tryExpiry(cached.symVariant || symbol, cached.expiry);
         if (hit) return hit;
     }
 
     const now = new Date();
-    const candidates = [];
-    for (let mOffset = 0; mOffset <= 5; mOffset++) {
+    const dateSet = new Set();
+    for (let mOffset = 0; mOffset <= 6; mOffset++) {
         const d = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + mOffset, 1));
         const yr = d.getUTCFullYear();
-        const mo = String(d.getUTCMonth() + 1).padStart(2, '0');
-        for (const day of ['05', '04', '03', '06', '07', '02']) {
+        const moNum = d.getUTCMonth() + 1;
+        const mo = String(moNum).padStart(2, '0');
+        for (const day of ['05', '04', '03', '06', '07', '02', '01']) {
             const iso = `${yr}-${mo}-${day}`;
-            if (iso >= todayIso && iso !== cached?.expiry) candidates.push(iso);
+            if (iso >= todayIso) dateSet.add(iso);
+        }
+        const daysInMonth = new Date(Date.UTC(yr, moNum, 0)).getUTCDate();
+        let foundWeekdays = 0;
+        for (let dayNum = daysInMonth; dayNum >= 20 && foundWeekdays < 4; dayNum--) {
+            const wd = new Date(Date.UTC(yr, moNum - 1, dayNum)).getUTCDay();
+            if (wd !== 0 && wd !== 6) {
+                foundWeekdays++;
+                const iso = `${yr}-${mo}-${String(dayNum).padStart(2, '0')}`;
+                if (iso >= todayIso) dateSet.add(iso);
+            }
         }
     }
-    for (let i = 0; i < Math.min(candidates.length, 24); i += 6) {
-        const resArr = await Promise.allSettled(candidates.slice(i, i + 6).map(e => tryExpiry(e)));
-        const ok = resArr.find(x => x.status === 'fulfilled' && x.value);
-        if (ok) return ok.value;
+    const candidates = Array.from(dateSet).sort((a, b) => a.localeCompare(b));
+    const variants = symbol === 'SILVER' ? ['SILVER', 'SILVERM'] : (symbol === 'GOLD' ? ['GOLD', 'GOLDM'] : [symbol]);
+    const pairs = [];
+    for (const exp of candidates) {
+        for (const v of variants) {
+            pairs.push({ v, exp });
+        }
+    }
+    for (let i = 0; i < Math.min(pairs.length, 48); i += 12) {
+        const resArr = await Promise.allSettled(pairs.slice(i, i + 12).map(p => tryExpiry(p.v, p.exp)));
+        const valid = resArr
+            .filter(x => x.status === 'fulfilled' && x.value)
+            .map(x => x.value)
+            .sort((a, b) => String(a.expiry).localeCompare(String(b.expiry)));
+        if (valid.length > 0) return valid[0];
     }
     return null;
 }
@@ -1249,6 +1286,7 @@ async function fetchCommodityGoldSilverTips() {
                 scriptName: labelInr,
                 segment: 'COMMODITY',
                 currency: 'INR',
+                expiry: mcxRaw?.expiry || undefined,
                 action,
                 entry: inrEntry,
                 cmp: roundTick(inrPrice, 2),

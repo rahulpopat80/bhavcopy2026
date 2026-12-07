@@ -287,7 +287,8 @@
             if (data.mcxInr && data.mcxInr.price) {
                 const mChg = Number(data.mcxInr.change || 0);
                 const mSign = mChg >= 0 ? '+' : '';
-                mcxBadgeEl.textContent = `MCX INR (${data.mcxInr.unit || ''}): ₹${formatPrice(data.mcxInr.price)} (${mSign}${formatPrice(mChg)})`;
+                const expTag = data.mcxInr.expiry ? ` • Exp ${data.mcxInr.expiry}` : '';
+                mcxBadgeEl.textContent = `MCX INR (${data.mcxInr.unit || ''}${expTag}): ₹${formatPrice(data.mcxInr.price)} (${mSign}${formatPrice(mChg)})`;
                 mcxBadgeEl.classList.remove('hidden');
             } else {
                 mcxBadgeEl.classList.add('hidden');

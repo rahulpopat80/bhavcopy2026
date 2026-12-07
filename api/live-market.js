@@ -247,19 +247,26 @@ function getUpcomingHkexExpiries(count = 4) {
     return list;
 }
 
-function getMcxCandidateExpiries(preferred) {
+function getMcxCandidateExpiries(preferredList = []) {
     const todayIso = getIstTodayIso();
     const candidates = [];
-    if (preferred && preferred >= todayIso) candidates.push(preferred);
+    const addCandidate = (iso) => {
+        if (iso && iso >= todayIso && !candidates.includes(iso)) candidates.push(iso);
+    };
+    (Array.isArray(preferredList) ? preferredList : [preferredList]).forEach(addCandidate);
+
     const now = new Date();
-    // Standard MCX bullion/silver expiry days (05, 04, 03, 06, 07, 02) across next 12 months
-    for (let mOffset = 0; mOffset <= 11; mOffset++) {
+    // Cover both early-month MCX contracts (01..07) and end-of-month MCX Mini/Micro contracts (e.g. 26 Feb, 30 Apr, 31 Dec)
+    for (let mOffset = 0; mOffset <= 9; mOffset++) {
         const d = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + mOffset, 1));
         const yr = d.getUTCFullYear();
-        const mo = String(d.getUTCMonth() + 1).padStart(2, '0');
-        for (const day of ['05', '04', '03', '06', '07', '02']) {
-            const iso = `${yr}-${mo}-${day}`;
-            if (iso >= todayIso && !candidates.includes(iso)) candidates.push(iso);
+        const moNum = d.getUTCMonth() + 1;
+        const mo = String(moNum).padStart(2, '0');
+        for (const day of ['05', '04', '03', '06', '07', '02', '01']) {
+            addCandidate(`${yr}-${mo}-${day}`);
+        }
+        for (let nth = 1; nth <= 4; nth++) {
+            addCandidate(getNthLastWeekdayIso(yr, moNum, nth));
         }
     }
     return candidates;
@@ -278,9 +285,11 @@ async function fetchSingleMcxExpiry(symbol, exp) {
         const chg = Number.isFinite(toNum(j.data.change)) ? toNum(j.data.change) : (Number.isFinite(prev) ? price - prev : 0);
         const pct = Number.isFinite(toNum(j.data.perChange)) ? toNum(j.data.perChange) : (prev > 0 ? (chg / prev) * 100 : 0);
         const expiryIso = String(j.data.EXPIRY || exp).trim();
+        const isMini = symbol.endsWith('M');
         return {
             id: expiryIso,
-            label: expiryIso,
+            label: isMini ? `${expiryIso} (Mini)` : expiryIso,
+            contractSymbol: symbol,
             price: round2(price),
             prevClose: round2(Number.isFinite(prev) && prev > 0 ? prev : price),
             change: round2(chg),
@@ -288,10 +297,10 @@ async function fetchSingleMcxExpiry(symbol, exp) {
             expiry: expiryIso,
             updatedTime: j.data.lastupdTime || '',
             lastUpdRaw: String(j.data.lastupd || j.data.lastupdEpoch || ''),
-            unit: symbol === 'GOLD' ? '₹/10g' : '₹/kg',
+            unit: symbol.startsWith('GOLD') ? '₹/10g' : '₹/kg',
             exchange: 'MCX',
             marketState: getExchangeScheduleState('MCX'),
-            source: 'MCX Live'
+            source: isMini ? 'MCX Mini Live' : 'MCX Live'
         };
     }
     return null;
@@ -305,39 +314,50 @@ async function fetchMcxAllContracts(symbol) {
         return cachedMulti.contracts;
     }
 
+    // Query both benchmark (GOLD/SILVER) and mini (GOLDM/SILVERM) so current running front expiries (e.g. SILVERM 2027-02-26, GOLDM 2027-01-05) are always included
+    const feedSymbols = symbol === 'SILVER'
+        ? ['SILVER', 'SILVERM']
+        : (symbol === 'GOLD' ? ['GOLD', 'GOLDM'] : [symbol]);
+
     const expState = mcxExpiryCache[symbol];
-    let activeList = Array.isArray(expState?.list)
-        ? expState.list.filter(e => e >= todayIso)
+    let activeItems = Array.isArray(expState?.items)
+        ? expState.items.filter(it => it && it.expiry >= todayIso)
         : [];
 
-    // Discover all active expiries once every 30 minutes
-    if (activeList.length === 0 || (now - (expState?.listTs || 0)) > 1800000) {
-        const candidates = getMcxCandidateExpiries(expState?.expiry);
-        const discovered = [];
-        for (let i = 0; i < candidates.length; i += 10) {
-            const batch = candidates.slice(i, i + 10);
-            const settled = await Promise.allSettled(batch.map(exp => fetchSingleMcxExpiry(symbol, exp)));
-            settled.forEach(res => {
+    // Discover all active expiries across benchmark + mini contracts once every 30 minutes
+    if (activeItems.length === 0 || (now - (expState?.listTs || 0)) > 1800000) {
+        const candidates = getMcxCandidateExpiries(expState?.list || []);
+        const probeTasks = [];
+        for (const symVariant of feedSymbols) {
+            for (const exp of candidates) {
+                probeTasks.push({ symVariant, exp });
+            }
+        }
+
+        const byExpiry = new Map();
+        for (let i = 0; i < probeTasks.length; i += 18) {
+            const batch = probeTasks.slice(i, i + 18);
+            const settled = await Promise.allSettled(batch.map(t => fetchSingleMcxExpiry(t.symVariant, t.exp)));
+            settled.forEach((res, idx) => {
                 if (res.status === 'fulfilled' && res.value) {
-                    discovered.push(res.value);
+                    const c = res.value;
+                    const symUsed = batch[idx].symVariant;
+                    const existing = byExpiry.get(c.expiry);
+                    // Prefer standard benchmark (GOLD / SILVER) if both standard and mini share the exact same expiry date
+                    if (!existing || symUsed === symbol) {
+                        byExpiry.set(c.expiry, c);
+                    }
                 }
             });
         }
-        discovered.sort((a, b) => a.expiry.localeCompare(b.expiry));
-        if (discovered.length > 0) {
-            const uniqueList = [];
-            const seen = new Set();
-            const contracts = [];
-            for (const c of discovered) {
-                if (!seen.has(c.expiry)) {
-                    seen.add(c.expiry);
-                    uniqueList.push(c.expiry);
-                    contracts.push(c);
-                }
-            }
+
+        const contracts = Array.from(byExpiry.values()).sort((a, b) => a.expiry.localeCompare(b.expiry));
+        if (contracts.length > 0) {
+            const items = contracts.map(c => ({ expiry: c.expiry, fetchSym: c.contractSymbol || symbol }));
             mcxExpiryCache[symbol] = {
-                expiry: uniqueList[0],
-                list: uniqueList,
+                expiry: contracts[0].expiry,
+                list: contracts.map(c => c.expiry),
+                items,
                 listTs: now,
                 ts: now
             };
@@ -346,8 +366,8 @@ async function fetchMcxAllContracts(symbol) {
         }
     }
 
-    if (activeList.length > 0) {
-        const settled = await Promise.allSettled(activeList.map(exp => fetchSingleMcxExpiry(symbol, exp)));
+    if (activeItems.length > 0) {
+        const settled = await Promise.allSettled(activeItems.map(it => fetchSingleMcxExpiry(it.fetchSym || symbol, it.expiry)));
         const contracts = settled
             .filter(r => r.status === 'fulfilled' && r.value)
             .map(r => r.value)
@@ -422,7 +442,8 @@ async function fetchGrowwIndexFutures(slug, exchange) {
     return cached?.data || { futures: [], expiryDates: [] };
 }
 
-function getUpcomingYahooFutureSymbols(root, deliveryMonths, suffix, count = 4) {
+function getUpcomingYahooFutureSymbols(root, deliveryMonths, suffix, count = 6) {
+    const todayIso = getIstTodayIso();
     const now = new Date();
     const curYear = now.getUTCFullYear();
     const curMonth = now.getUTCMonth() + 1;
@@ -432,12 +453,11 @@ function getUpcomingYahooFutureSymbols(root, deliveryMonths, suffix, count = 4) 
         const yr2 = String(y).slice(-2);
         for (const m of deliveryMonths) {
             if (yOff === 0 && m < curMonth) continue;
-            // COMEX Gold/Silver roll to the next active month prior to the delivery month's notice period
-            if (yOff === 0 && m === curMonth && (root === 'GC' || root === 'SI' || now.getUTCDate() > 20)) continue;
             const code = MONTH_TO_CODE[m];
             const isoDate = root === 'NQ'
                 ? getThirdFridayIso(y, m)
                 : getNthLastWeekdayIso(y, m, 3);
+            if (isoDate < todayIso) continue;
             out.push({
                 yahooSym: `${root}${code}${yr2}.${suffix}`,
                 tvCode: `${root}${code}${y}`,
@@ -452,6 +472,7 @@ function getUpcomingYahooFutureSymbols(root, deliveryMonths, suffix, count = 4) 
 
 function mergeFrontIntoYahooContracts(frontItem, futuresList, root, exchange, decimalsUnit) {
     const contracts = [];
+    const sortedFutures = [...(Array.isArray(futuresList) ? futuresList : [])].sort((a, b) => String(a.id).localeCompare(String(b.id)));
     if (frontItem && Number.isFinite(Number(frontItem.price)) && Number(frontItem.price) > 0) {
         const frontLabel = root === 'NQ' ? 'Spot (Auto)' : 'Front Month';
         contracts.push({
@@ -468,8 +489,11 @@ function mergeFrontIntoYahooContracts(frontItem, futuresList, root, exchange, de
         });
     }
 
-    for (const f of futuresList) {
-        if (root !== 'NQ' && contracts.length > 0 && Math.abs(f.price - contracts[0].price) < 0.0001 && Math.abs(f.prevClose - contracts[0].prevClose) < 0.0001) {
+    for (const f of sortedFutures) {
+        if (root !== 'NQ' && contracts.length > 0 && contracts[0].id === 'FRONT'
+            && Math.abs(f.price - contracts[0].price) < 0.0001
+            && Math.abs(f.prevClose - contracts[0].prevClose) < 0.0001
+            && sortedFutures[0]?.id === f.id) {
             contracts[0].label = f.label;
             contracts[0].id = f.id;
             continue;
@@ -479,14 +503,14 @@ function mergeFrontIntoYahooContracts(frontItem, futuresList, root, exchange, de
     return contracts;
 }
 
-async function fetchYahooFuturesList(cacheKey, root, deliveryMonths, suffix, exchange, decimalsUnit, extraPrefixLabel = '') {
+async function fetchYahooFuturesList(cacheKey, root, deliveryMonths, suffix, exchange, decimalsUnit, extraPrefixLabel = '', maxContracts = 6) {
     const now = Date.now();
     const cached = yahooFuturesContractsCache.get(cacheKey);
     if (cached && (now - cached.ts) < 420) {
         return cached.contracts;
     }
 
-    const specs = getUpcomingYahooFutureSymbols(root, deliveryMonths, suffix, 4);
+    const specs = getUpcomingYahooFutureSymbols(root, deliveryMonths, suffix, maxContracts);
     const settled = await Promise.allSettled(
         specs.map(async spec => {
             const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(spec.yahooSym)}?interval=1m&range=1d`;
@@ -1015,9 +1039,9 @@ export async function getLiveMarketSnapshot() {
             'NASDAQ:IXIC', 'DJ:DJI', 'SP:SPX', 'XETR:DAX',
             'TVC:NI225', 'HSI:HSI', 'SSE:000001', 'KRX:KOSPI'
         ], ['close', 'change', 'change_abs']),
-        fetchYahooFuturesList('comex_gold', 'GC', [2, 4, 6, 8, 10, 12], 'CMX', 'COMEX', '$/oz'),
-        fetchYahooFuturesList('comex_silver', 'SI', [3, 5, 7, 9, 12], 'CMX', 'COMEX', '$/oz'),
-        fetchYahooFuturesList('cme_nq', 'NQ', [3, 6, 9, 12], 'CME', 'NASDAQ', '', 'Fut')
+        fetchYahooFuturesList('comex_gold', 'GC', [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12], 'CMX', 'COMEX', '$/oz', '', 6),
+        fetchYahooFuturesList('comex_silver', 'SI', [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12], 'CMX', 'COMEX', '$/oz', '', 6),
+        fetchYahooFuturesList('cme_nq', 'NQ', [3, 6, 9, 12], 'CME', 'NASDAQ', '', 'Fut', 4)
     ]);
 
     const tvForex = tvForexRes.status === 'fulfilled' ? tvForexRes.value : new Map();
@@ -1180,11 +1204,14 @@ export async function getLiveMarketSnapshot() {
 
     const buildIndexWithFutures = (spotItem, futuresRes) => {
         if (!spotItem) return null;
+        const todayIso = getIstTodayIso();
         const deriv = futuresRes?.status === 'fulfilled' && futuresRes.value && typeof futuresRes.value === 'object'
             ? futuresRes.value
             : { futures: [], expiryDates: [] };
         const futList = Array.isArray(deriv.futures) ? deriv.futures : [];
-        const expDates = Array.isArray(deriv.expiryDates) ? deriv.expiryDates : [];
+        const expDates = (Array.isArray(deriv.expiryDates) ? deriv.expiryDates : [])
+            .filter(iso => String(iso) >= todayIso)
+            .sort((a, b) => String(a).localeCompare(String(b)));
         if (futList.length === 0 && expDates.length === 0) return spotItem;
 
         const futByIso = new Map();
@@ -1241,8 +1268,9 @@ export async function getLiveMarketSnapshot() {
     sensex = buildIndexWithFutures(sensex, sensexFutRes);
     banknifty = buildIndexWithFutures(banknifty, bankNiftyFutRes);
 
+    const todayIsoGift = getIstTodayIso();
     const niftyExpDates = (niftyFutRes?.status === 'fulfilled' && Array.isArray(niftyFutRes.value?.expiryDates))
-        ? niftyFutRes.value.expiryDates
+        ? niftyFutRes.value.expiryDates.filter(iso => String(iso) >= todayIsoGift).sort((a, b) => String(a).localeCompare(String(b)))
         : [];
     let giftNiftyFinal = giftnifty;
     if (giftNiftyFinal && niftyExpDates.length > 0) {
