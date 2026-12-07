@@ -32,8 +32,8 @@ const mcxParityState = {
 };
 
 const mcxExpiryCache = {
-    GOLD: { expiry: '2026-12-04', ts: 0 },
-    SILVER: { expiry: '2026-12-04', ts: 0 }
+    GOLD: { expiry: '', ts: 0 },
+    SILVER: { expiry: '', ts: 0 }
 };
 
 async function fetchWithTimeout(url, options = {}, timeoutMs = 2500) {
@@ -164,23 +164,40 @@ export function getExchangeScheduleState(exchangeCode) {
     return 'CLOSED';
 }
 
+function getIstTodayIso() {
+    return new Date(Date.now() + 19800000).toISOString().slice(0, 10);
+}
+
 function getMcxCandidateExpiries(preferred) {
+    const todayIso = getIstTodayIso();
     const candidates = [];
-    if (preferred) candidates.push(preferred);
+    if (preferred && preferred >= todayIso) candidates.push(preferred);
     const now = new Date();
-    for (let mOffset = 0; mOffset <= 3; mOffset++) {
+    // Pass 1: Standard MCX bullion/silver expiry days (05, 04, 03, 06, 07, 02) across next 6 months
+    for (let mOffset = 0; mOffset <= 5; mOffset++) {
         const d = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + mOffset, 1));
         const yr = d.getUTCFullYear();
         const mo = String(d.getUTCMonth() + 1).padStart(2, '0');
-        for (const day of ['05', '04', '03', '06', '15', '20', '28']) {
+        for (const day of ['05', '04', '03', '06', '07', '02']) {
             const iso = `${yr}-${mo}-${day}`;
-            if (!candidates.includes(iso)) candidates.push(iso);
+            if (iso >= todayIso && !candidates.includes(iso)) candidates.push(iso);
+        }
+    }
+    // Pass 2: Secondary mid/late-month MCX days fallback
+    for (let mOffset = 0; mOffset <= 4; mOffset++) {
+        const d = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + mOffset, 1));
+        const yr = d.getUTCFullYear();
+        const mo = String(d.getUTCMonth() + 1).padStart(2, '0');
+        for (const day of ['15', '20', '28', '14', '19']) {
+            const iso = `${yr}-${mo}-${day}`;
+            if (iso >= todayIso && !candidates.includes(iso)) candidates.push(iso);
         }
     }
     return candidates;
 }
 
 async function fetchMcxCommodity(symbol) {
+    const todayIso = getIstTodayIso();
     const cachedExp = mcxExpiryCache[symbol];
     const now = Date.now();
     const tryExpiry = async (exp) => {
@@ -210,14 +227,14 @@ async function fetchMcxCommodity(symbol) {
         return null;
     };
 
-    if (cachedExp?.expiry) {
+    if (cachedExp?.expiry && cachedExp.expiry >= todayIso && (now - cachedExp.ts) < 21600000) {
         const hit = await tryExpiry(cachedExp.expiry);
         if (hit) return hit;
     }
 
-    const candidates = getMcxCandidateExpiries(cachedExp?.expiry).slice(0, 12);
-    for (let i = 0; i < candidates.length; i += 4) {
-        const batch = candidates.slice(i, i + 4);
+    const candidates = getMcxCandidateExpiries(cachedExp?.expiry).slice(0, 24);
+    for (let i = 0; i < candidates.length; i += 6) {
+        const batch = candidates.slice(i, i + 6);
         const results = await Promise.allSettled(batch.map(exp => tryExpiry(exp)));
         const found = results.find(r => r.status === 'fulfilled' && r.value);
         if (found) return found.value;
@@ -251,7 +268,7 @@ async function fetchTradingViewScanner(market, tickers, columns = ['close', 'cha
     const cacheKey = `${market}:${tickers.length}`;
     const entry = tvScannerCache.get(cacheKey) || { map: new Map(), ts: 0, backoffUntil: 0 };
     const now = Date.now();
-    const minIntervalMs = market === 'global' ? 3000 : 1200;
+    const minIntervalMs = 3000;
     if (now < entry.backoffUntil) {
         return entry.map;
     }
@@ -340,6 +357,39 @@ async function fetchGrowwIndex(exchange, segment, symbol) {
         marketState: getExchangeScheduleState(exchange),
         source: exchange === 'BSE' ? 'BSE Feed' : 'NSE Feed'
     };
+}
+
+async function fetchBseOfficialSensex() {
+    try {
+        const r = await fetchWithTimeout('https://api.bseindia.com/RealTimeBseIndiaAPI/api/GetSensexData/w', {
+            headers: {
+                'User-Agent': UA,
+                Accept: 'application/json',
+                Referer: 'https://www.bseindia.com/',
+                Origin: 'https://www.bseindia.com'
+            }
+        }, 1600);
+        if (!r.ok) return null;
+        const j = await r.json();
+        const item = Array.isArray(j) ? j[0] : null;
+        if (!item) return null;
+        const price = toNum(item.ltp);
+        if (!Number.isFinite(price) || price <= 0) return null;
+        const prevClose = Number.isFinite(toNum(item.Prev_Close)) && toNum(item.Prev_Close) > 0 ? toNum(item.Prev_Close) : null;
+        const change = Number.isFinite(toNum(item.chg)) ? toNum(item.chg) : (prevClose ? price - prevClose : 0);
+        const changePercent = Number.isFinite(toNum(item.perchg)) ? toNum(item.perchg) : (prevClose ? (change / prevClose) * 100 : 0);
+        return {
+            price,
+            change,
+            changePercent,
+            prevClose,
+            exchange: 'BSE',
+            marketState: getExchangeScheduleState('BSE'),
+            source: 'BSE Official'
+        };
+    } catch {
+        return null;
+    }
 }
 
 async function fetchMcSensex() {
@@ -495,6 +545,9 @@ function triggerBackgroundExtraGlobal() {
     cachedExtraGlobal.inFlight = (async () => {
         try {
             const pairs = [
+                ['gc', 'GC=F'],
+                ['si', 'SI=F'],
+                ['usdinr', 'INR=X'],
                 ['twii', '^TWII'],
                 ['sse3', '000003.SS'],
                 ['nasdaq', '^IXIC'],
@@ -545,30 +598,8 @@ function applyMcxLiveParity(symKey, mcxItem, spotUsdItem, usdInrItem) {
             state.updatedAt = Date.now();
         }
 
-        // Only adjust between MCX ticks using live Spot*FX when MCX OR Spot FX is actively open;
-        // label transparently whether MCX itself is OPEN or CLOSED (indicative COMEX parity).
+        // Serve official live MCX futures price & change directly when MCX is open
         if (mcxState === 'OPEN') {
-            if (!mcxChanged && currentFactor && state.baseFactor && state.basePrice) {
-                const ratio = currentFactor / state.baseFactor;
-                if (Number.isFinite(ratio) && Math.abs(ratio - 1) < 0.05) {
-                    const livePrice = round2(state.basePrice * ratio);
-                    const prevClose = round2(state.prevClose || state.basePrice);
-                    const change = round2(livePrice - prevClose);
-                    const changePercent = prevClose > 0 ? round2((change / prevClose) * 100) : null;
-                    return {
-                        price: livePrice,
-                        prevClose,
-                        change,
-                        changePercent,
-                        expiry: mcxItem.expiry,
-                        updatedTime: mcxItem.updatedTime,
-                        unit,
-                        exchange: 'MCX',
-                        marketState: 'OPEN',
-                        source: 'MCX + Spot FX Live'
-                    };
-                }
-            }
             return {
                 price: round2(mcxItem.price),
                 prevClose: round2(mcxItem.prevClose),
@@ -583,30 +614,7 @@ function applyMcxLiveParity(symKey, mcxItem, spotUsdItem, usdInrItem) {
             };
         }
 
-        // MCX is closed: if global Spot Bullion + FX is still open, show indicative COMEX/Spot parity clearly labeled
-        if (fxState === 'OPEN' && currentFactor && state.baseFactor && state.basePrice) {
-            const ratio = currentFactor / state.baseFactor;
-            if (Number.isFinite(ratio) && Math.abs(ratio - 1) < 0.06) {
-                const livePrice = round2(state.basePrice * ratio);
-                const prevClose = round2(state.prevClose || state.basePrice);
-                const change = round2(livePrice - prevClose);
-                const changePercent = prevClose > 0 ? round2((change / prevClose) * 100) : null;
-                return {
-                    price: livePrice,
-                    prevClose,
-                    change,
-                    changePercent,
-                    expiry: mcxItem.expiry,
-                    updatedTime: mcxItem.updatedTime,
-                    mcxClose: round2(mcxItem.price),
-                    unit,
-                    exchange: 'MCX (Closed) · COMEX Parity',
-                    marketState: 'PARITY',
-                    source: 'COMEX Spot Parity'
-                };
-            }
-        }
-
+        // MCX is closed: show exact MCX last traded close
         return {
             price: round2(mcxItem.price),
             prevClose: round2(mcxItem.prevClose),
@@ -621,11 +629,33 @@ function applyMcxLiveParity(symKey, mcxItem, spotUsdItem, usdInrItem) {
         };
     }
 
-    // Fallback when MCX endpoint itself is unreachable
+    // Fallback ONLY if MCX endpoint temporarily drops AND we have a calibrated MCX anchor
+    if (state.basePrice && state.baseFactor && currentFactor) {
+        const ratio = currentFactor / state.baseFactor;
+        if (Number.isFinite(ratio) && Math.abs(ratio - 1) < 0.05) {
+            const livePrice = round2(state.basePrice * ratio);
+            const prevClose = round2(state.prevClose || state.basePrice);
+            const change = round2(livePrice - prevClose);
+            const changePercent = prevClose > 0 ? round2((change / prevClose) * 100) : null;
+            return {
+                price: livePrice,
+                prevClose,
+                change,
+                changePercent,
+                unit,
+                exchange: 'MCX (Parity)',
+                marketState: mcxState === 'OPEN' ? 'OPEN' : fxState,
+                source: 'MCX Calibrated Parity'
+            };
+        }
+    }
+
+    // Cold-start fallback if MCX was completely unreachable: apply India customs + GST parity (~1.092)
     if (spotUsdItem?.price > 0 && usdInrItem?.price > 0) {
         const gramsFactor = symKey === 'GOLD' ? (10 / 31.1034768) : (1000 / 31.1034768);
-        const price = round2(spotUsdItem.price * usdInrItem.price * gramsFactor);
-        const prev = round2((spotUsdItem.prevClose || spotUsdItem.price) * (usdInrItem.prevClose || usdInrItem.price) * gramsFactor);
+        const indiaDutyMultiplier = 1.092;
+        const price = round2(spotUsdItem.price * usdInrItem.price * gramsFactor * indiaDutyMultiplier);
+        const prev = round2((spotUsdItem.prevClose || spotUsdItem.price) * (usdInrItem.prevClose || usdInrItem.price) * gramsFactor * indiaDutyMultiplier);
         const change = round2(price - prev);
         const changePercent = prev > 0 ? round2((change / prev) * 100) : null;
         return {
@@ -634,9 +664,9 @@ function applyMcxLiveParity(symKey, mcxItem, spotUsdItem, usdInrItem) {
             change,
             changePercent,
             unit,
-            exchange: 'COMEX/FX Spot',
+            exchange: 'COMEX/INR Parity',
             marketState: fxState,
-            source: 'COMEX Spot Parity'
+            source: 'COMEX Landed Parity'
         };
     }
 
@@ -665,97 +695,71 @@ export async function getLiveMarketSnapshot() {
         growwNiftyRes,
         growwBankNiftyRes,
         growwSensexRes,
+        bseOfficialRes,
         mcSensexRes,
         mcGiftNiftyRes,
         mcxGoldRes,
         mcxSilverRes,
         tvForexRes,
-        tvCfdRes,
-        tvGlobalRes,
-        sqGoldRes,
-        sqSilverRes
+        tvFuturesRes,
+        tvGlobalRes
     ] = await Promise.allSettled([
         fetchGrowwIndex('NSE', 'CASH', 'NIFTY'),
         fetchGrowwIndex('NSE', 'CASH', 'BANKNIFTY'),
         fetchGrowwIndex('BSE', 'CASH', '1'),
+        fetchBseOfficialSensex(),
         fetchMcSensex(),
         fetchGiftNifty(),
         fetchMcxCommodity('GOLD'),
         fetchMcxCommodity('SILVER'),
-        fetchTradingViewScanner('forex', ['PEPPERSTONE:USDINR']),
-        fetchTradingViewScanner('cfd', ['TVC:GOLD', 'TVC:SILVER', 'OANDA:XAUUSD', 'OANDA:XAGUSD']),
+        fetchTradingViewScanner('forex', ['FX_IDC:USDINR']),
+        fetchTradingViewScanner('futures', ['COMEX:GC1!', 'COMEX:SI1!'], ['close', 'change', 'change_abs']),
         fetchTradingViewScanner('global', [
             'NSE:NIFTY', 'BSE:SENSEX', 'NSE:BANKNIFTY',
             'NASDAQ:IXIC', 'DJ:DJI', 'SP:SPX', 'XETR:DAX',
             'TVC:NI225', 'HSI:HSI', 'SSE:000001', 'KRX:KOSPI'
-        ], ['close', 'change', 'change_abs']),
-        fetchSwissquoteBbo('XAU/USD'),
-        fetchSwissquoteBbo('XAG/USD')
+        ], ['close', 'change', 'change_abs'])
     ]);
 
     const tvForex = tvForexRes.status === 'fulfilled' ? tvForexRes.value : new Map();
-    const tvCfd = tvCfdRes.status === 'fulfilled' ? tvCfdRes.value : new Map();
+    const tvFutures = tvFuturesRes.status === 'fulfilled' ? tvFuturesRes.value : new Map();
     const tvGlobal = tvGlobalRes.status === 'fulfilled' ? tvGlobalRes.value : new Map();
+    const bseOfficial = bseOfficialRes.status === 'fulfilled' ? bseOfficialRes.value : null;
     const mcSensexData = mcSensexRes.status === 'fulfilled' ? mcSensexRes.value : {};
     const giftnifty = mcGiftNiftyRes.status === 'fulfilled'
         ? (mcGiftNiftyRes.value || cachedPayload?.giftnifty || null)
         : (cachedPayload?.giftnifty || null);
     const fxMarketState = getExchangeScheduleState('FX_SPOT');
 
-    // 1. USD / INR (DOLLAR)
-    let usdInr = tvForex.get('PEPPERSTONE:USDINR')
-        ? { ...tvForex.get('PEPPERSTONE:USDINR'), symbol: 'INR=X', currency: 'INR', exchange: 'FX', marketState: fxMarketState, source: 'FX Interbank' }
+    // 1. USD / INR (DOLLAR) — Official FX_IDC Interbank Rate + Yahoo INR=X fallback
+    const fxRate = tvForex.get('FX_IDC:USDINR') || cachedExtraGlobal.usdinr || null;
+    let usdInr = fxRate
+        ? { ...fxRate, symbol: 'INR=X', currency: 'INR', exchange: 'FX', marketState: fxMarketState, source: tvForex.get('FX_IDC:USDINR') ? 'FX Interbank' : 'Yahoo FX' }
         : (cachedPayload?.usdInr || null);
 
-    // 2. GOLD ($ USD) & SILVER ($ USD) — sub-second TradingView Spot + Swissquote BBO
-    const tvGoldSpot = tvCfd.get('TVC:GOLD') || tvCfd.get('OANDA:XAUUSD') || null;
-    const tvSilverSpot = tvCfd.get('TVC:SILVER') || tvCfd.get('OANDA:XAGUSD') || null;
-    const sqGoldMid = sqGoldRes.status === 'fulfilled' ? sqGoldRes.value : null;
-    const sqSilverMid = sqSilverRes.status === 'fulfilled' ? sqSilverRes.value : null;
+    // 2. GOLD ($ USD) & SILVER ($ USD) — Official COMEX Futures (COMEX:GC1! / Yahoo GC=F, SI1! / SI=F)
+    const comexGc = tvFutures.get('COMEX:GC1!') || null;
+    const comexSi = tvFutures.get('COMEX:SI1!') || null;
 
     let goldUsd = null;
-    if (sqGoldMid && tvGoldSpot?.prevClose) {
-        const change = sqGoldMid - tvGoldSpot.prevClose;
-        goldUsd = {
-            price: sqGoldMid,
-            prevClose: tvGoldSpot.prevClose,
-            change,
-            changePercent: (change / tvGoldSpot.prevClose) * 100,
-            currency: 'USD',
-            symbol: 'GC=F',
-            unit: '$/oz',
-            exchange: 'SPOT',
-            marketState: fxMarketState,
-            source: 'Swissquote BBO'
-        };
-    } else if (tvGoldSpot) {
-        goldUsd = { ...tvGoldSpot, currency: 'USD', symbol: 'GC=F', unit: '$/oz', exchange: 'SPOT', marketState: fxMarketState, source: 'TradingView Spot' };
-    } else if (cachedPayload?.goldUsd) {
+    if (comexGc) {
+        goldUsd = { ...comexGc, currency: 'USD', symbol: 'GC=F', unit: '$/oz', exchange: 'COMEX', marketState: fxMarketState, source: 'COMEX Live' };
+    } else if (cachedExtraGlobal.gc) {
+        goldUsd = { ...cachedExtraGlobal.gc, currency: 'USD', symbol: 'GC=F', unit: '$/oz', exchange: 'COMEX', marketState: fxMarketState, source: 'COMEX Yahoo' };
+    } else if (cachedPayload?.goldUsd?.symbol === 'GC=F' && String(cachedPayload?.goldUsd?.source || '').includes('COMEX')) {
         goldUsd = cachedPayload.goldUsd;
     }
 
     let silverUsd = null;
-    if (sqSilverMid && tvSilverSpot?.prevClose) {
-        const change = sqSilverMid - tvSilverSpot.prevClose;
-        silverUsd = {
-            price: sqSilverMid,
-            prevClose: tvSilverSpot.prevClose,
-            change,
-            changePercent: (change / tvSilverSpot.prevClose) * 100,
-            currency: 'USD',
-            symbol: 'SI=F',
-            unit: '$/oz',
-            exchange: 'SPOT',
-            marketState: fxMarketState,
-            source: 'Swissquote BBO'
-        };
-    } else if (tvSilverSpot) {
-        silverUsd = { ...tvSilverSpot, currency: 'USD', symbol: 'SI=F', unit: '$/oz', exchange: 'SPOT', marketState: fxMarketState, source: 'TradingView Spot' };
-    } else if (cachedPayload?.silverUsd) {
+    if (comexSi) {
+        silverUsd = { ...comexSi, currency: 'USD', symbol: 'SI=F', unit: '$/oz', exchange: 'COMEX', marketState: fxMarketState, source: 'COMEX Live' };
+    } else if (cachedExtraGlobal.si) {
+        silverUsd = { ...cachedExtraGlobal.si, currency: 'USD', symbol: 'SI=F', unit: '$/oz', exchange: 'COMEX', marketState: fxMarketState, source: 'COMEX Yahoo' };
+    } else if (cachedPayload?.silverUsd?.symbol === 'SI=F' && String(cachedPayload?.silverUsd?.source || '').includes('COMEX')) {
         silverUsd = cachedPayload.silverUsd;
     }
 
-    // 3. NIFTY 50 & SENSEX
+    // 3. NIFTY 50 & SENSEX (Live NSE/BSE feeds with Official BSE/NSE fallbacks)
     let nifty = growwNiftyRes.status === 'fulfilled'
         ? growwNiftyRes.value
         : (tvGlobal.get('NSE:NIFTY')
@@ -764,7 +768,7 @@ export async function getLiveMarketSnapshot() {
 
     let sensex = growwSensexRes.status === 'fulfilled'
         ? growwSensexRes.value
-        : (mcSensexData.index || (tvGlobal.get('BSE:SENSEX') ? decorateWithExchange(tvGlobal.get('BSE:SENSEX'), 'BSE', 'TradingView BSE') : null));
+        : (bseOfficial || mcSensexData.index || (tvGlobal.get('BSE:SENSEX') ? decorateWithExchange(tvGlobal.get('BSE:SENSEX'), 'BSE', 'TradingView BSE') : null));
 
     // 4. NASDAQ, HANG SENG & BANK NIFTY (TradingView primary + Yahoo background/cold-start fallback)
     let nasdaq = tvGlobal.get('NASDAQ:IXIC')

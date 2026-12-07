@@ -144,8 +144,8 @@ function stabilizeTechAction(sigKey, rawAction, now, cooldownMs = TECH_FLIP_COOL
     return rawAction;
 }
 const mcxExpiryCache = {
-    GOLD: { expiry: '2026-12-04' },
-    SILVER: { expiry: '2026-12-04' }
+    GOLD: { expiry: '', ts: 0 },
+    SILVER: { expiry: '', ts: 0 }
 };
 const mcxParityState = {
     GOLD: { basePrice: null, lastUpd: '', baseFactor: null },
@@ -1074,23 +1074,50 @@ async function fetchIndexOptionTips(cfg) {
 // Layer C: Live GOLD & SILVER Tips (INR MCX /10g & /1kg + USD Spot /oz)
 // =========================================================================
 async function fetchMcxSpotQuote(symbol) {
-    const exp = mcxExpiryCache[symbol]?.expiry || '2026-12-04';
-    try {
-        const res = await fetchWithTimeout(`https://priceapi.moneycontrol.com/pricefeed/mcx/commodityfutures/${symbol}?expiry=${encodeURIComponent(exp)}`, {
-            headers: { 'User-Agent': UA, Accept: 'application/json', 'Cache-Control': 'no-cache' }
-        }, 1600);
-        if (!res.ok) return null;
-        const j = await res.json();
-        const price = toNum(j?.data?.lastPrice);
-        if (!Number.isFinite(price) || price <= 0) return null;
-        return {
-            price,
-            lastUpd: String(j?.data?.lastupd || j?.data?.lastupdEpoch || ''),
-            expiry: j?.data?.EXPIRY || exp
-        };
-    } catch {
-        return null;
+    const todayIso = new Date(Date.now() + 19800000).toISOString().slice(0, 10);
+    const cached = mcxExpiryCache[symbol];
+    const tryExpiry = async (exp) => {
+        try {
+            const res = await fetchWithTimeout(`https://priceapi.moneycontrol.com/pricefeed/mcx/commodityfutures/${symbol}?expiry=${encodeURIComponent(exp)}`, {
+                headers: { 'User-Agent': UA, Accept: 'application/json', 'Cache-Control': 'no-cache' }
+            }, 1600);
+            if (!res.ok) return null;
+            const j = await res.json();
+            const price = toNum(j?.data?.lastPrice);
+            if (j?.code !== '200' || !Number.isFinite(price) || price <= 0) return null;
+            mcxExpiryCache[symbol] = { expiry: exp, ts: Date.now() };
+            return {
+                price,
+                lastUpd: String(j?.data?.lastupd || j?.data?.lastupdEpoch || ''),
+                expiry: j?.data?.EXPIRY || exp
+            };
+        } catch {
+            return null;
+        }
+    };
+
+    if (cached?.expiry && cached.expiry >= todayIso && (Date.now() - (cached.ts || 0)) < 21600000) {
+        const hit = await tryExpiry(cached.expiry);
+        if (hit) return hit;
     }
+
+    const now = new Date();
+    const candidates = [];
+    for (let mOffset = 0; mOffset <= 5; mOffset++) {
+        const d = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + mOffset, 1));
+        const yr = d.getUTCFullYear();
+        const mo = String(d.getUTCMonth() + 1).padStart(2, '0');
+        for (const day of ['05', '04', '03', '06', '07', '02']) {
+            const iso = `${yr}-${mo}-${day}`;
+            if (iso >= todayIso && iso !== cached?.expiry) candidates.push(iso);
+        }
+    }
+    for (let i = 0; i < Math.min(candidates.length, 24); i += 6) {
+        const resArr = await Promise.allSettled(candidates.slice(i, i + 6).map(e => tryExpiry(e)));
+        const ok = resArr.find(x => x.status === 'fulfilled' && x.value);
+        if (ok) return ok.value;
+    }
+    return null;
 }
 
 async function fetchSwissquoteMid(pair) {
@@ -1124,7 +1151,7 @@ async function fetchCommodityGoldSilverTips() {
         fetchWithTimeout('https://scanner.tradingview.com/forex/scan', {
             method: 'POST',
             headers: { 'User-Agent': UA, 'Content-Type': 'application/json', Accept: 'application/json' },
-            body: JSON.stringify({ symbols: { tickers: ['PEPPERSTONE:USDINR'], query: { types: [] } }, columns: ['close', 'Bid', 'Ask'] })
+            body: JSON.stringify({ symbols: { tickers: ['FX_IDC:USDINR'], query: { types: [] } }, columns: ['close', 'Bid', 'Ask'] })
         }, 900),
         fetchSwissquoteMid('XAU/USD'),
         fetchSwissquoteMid('XAG/USD'),

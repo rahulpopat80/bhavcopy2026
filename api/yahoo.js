@@ -10,8 +10,8 @@ const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML,
 const tickMicroCache = new Map();
 const prevCloseMetaCache = new Map();
 const mcxExpiryCache = {
-    GOLD: { expiry: '2026-12-04', ts: 0 },
-    SILVER: { expiry: '2026-12-04', ts: 0 }
+    GOLD: { expiry: '', ts: 0 },
+    SILVER: { expiry: '', ts: 0 }
 };
 
 function toNum(val) {
@@ -214,7 +214,8 @@ async function fetchYahooFromHosts(targetSym, rangeStr, intervalStr, timeoutMs =
 }
 
 async function fetchMcxCommodityPrice(commodity) {
-    const cachedExp = mcxExpiryCache[commodity]?.expiry || '2026-12-04';
+    const todayIso = new Date(Date.now() + 19800000).toISOString().slice(0, 10);
+    const cachedExp = mcxExpiryCache[commodity]?.expiry || '';
     const tryExpiry = async (exp) => {
         const r = await fetchWithTimeout(
             `https://priceapi.moneycontrol.com/pricefeed/mcx/commodityfutures/${commodity}?expiry=${encodeURIComponent(exp)}`,
@@ -232,22 +233,24 @@ async function fetchMcxCommodityPrice(commodity) {
         return null;
     };
 
-    const hit = await tryExpiry(cachedExp);
-    if (hit) return hit;
+    if (cachedExp && cachedExp >= todayIso && (Date.now() - (mcxExpiryCache[commodity]?.ts || 0)) < 21600000) {
+        const hit = await tryExpiry(cachedExp);
+        if (hit) return hit;
+    }
 
     const now = new Date();
     const candidates = [];
-    for (let mOffset = 0; mOffset <= 3; mOffset++) {
+    for (let mOffset = 0; mOffset <= 5; mOffset++) {
         const d = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + mOffset, 1));
         const yr = d.getUTCFullYear();
         const mo = String(d.getUTCMonth() + 1).padStart(2, '0');
-        for (const day of ['04', '05', '03', '06']) {
+        for (const day of ['05', '04', '03', '06', '07', '02']) {
             const iso = `${yr}-${mo}-${day}`;
-            if (iso !== cachedExp) candidates.push(iso);
+            if (iso >= todayIso && iso !== cachedExp) candidates.push(iso);
         }
     }
-    for (let i = 0; i < Math.min(candidates.length, 8); i += 4) {
-        const resArr = await Promise.allSettled(candidates.slice(i, i + 4).map(e => tryExpiry(e)));
+    for (let i = 0; i < Math.min(candidates.length, 24); i += 6) {
+        const resArr = await Promise.allSettled(candidates.slice(i, i + 6).map(e => tryExpiry(e)));
         const ok = resArr.find(x => x.status === 'fulfilled' && x.value);
         if (ok) return ok.value;
     }
@@ -289,7 +292,7 @@ async function fetchTradingViewUsdInr() {
             method: 'POST',
             headers: { 'User-Agent': UA, 'Content-Type': 'application/json', Accept: 'application/json' },
             body: JSON.stringify({
-                symbols: { tickers: ['PEPPERSTONE:USDINR'], query: { types: [] } },
+                symbols: { tickers: ['FX_IDC:USDINR'], query: { types: [] } },
                 columns: ['close', 'change', 'change_abs', 'Bid', 'Ask']
             })
         }, 1200);
@@ -620,9 +623,30 @@ async function fetchFastTickForSymbol(nsSymbol) {
         }
     }
 
-    // 2. Swissquote sub-second USD Gold & Silver spot fast path (with Yahoo prevClose meta cache)
+    // 2. COMEX Gold & Silver USD fast path synchronized with live-market snapshot (GC=F / SI=F)
     if (nsSymbol === 'GC=F' || nsSymbol === 'SI=F') {
-        const inst = nsSymbol === 'GC=F' ? 'XAU/USD' : 'XAG/USD';
+        const isGold = nsSymbol === 'GC=F';
+        const snap = await getLiveMarketSnapshot().catch(() => null);
+        const item = isGold ? (snap?.goldUsd || snap?.gold?.usd) : (snap?.silverUsd || snap?.silver?.usd);
+        if (item && Number.isFinite(Number(item.price)) && Number(item.price) > 0) {
+            const p = Number(item.price);
+            const prev = Number(item.prevClose) || p;
+            const nowSec = Math.floor(Date.now() / 1000);
+            const payload = buildTickResponse(
+                nsSymbol,
+                isGold ? 'GOLD ($ USD COMEX)' : 'SILVER ($ USD COMEX)',
+                p,
+                prev,
+                nowSec,
+                0,
+                { time: nowSec, open: p, high: p, low: p, close: p, volume: 0 }
+            );
+            payload.marketState = item.marketState || null;
+            payload.source = item.source || null;
+            tickMicroCache.set(nsSymbol, { ts: Date.now(), payload });
+            return payload;
+        }
+        const inst = isGold ? 'XAU/USD' : 'XAG/USD';
         const [spotPrice, metaPrev] = await Promise.all([
             fetchSwissquoteSpot(inst),
             fetchYahooPrevCloseMeta(nsSymbol)
@@ -635,7 +659,7 @@ async function fetchFastTickForSymbol(nsSymbol) {
             const nowSec = Math.floor(Date.now() / 1000);
             const payload = buildTickResponse(
                 nsSymbol,
-                nsSymbol === 'GC=F' ? 'GOLD ($ USD)' : 'SILVER ($ USD)',
+                isGold ? 'GOLD ($ USD)' : 'SILVER ($ USD)',
                 spotPrice,
                 prevClose,
                 nowSec,
