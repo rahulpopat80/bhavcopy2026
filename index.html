@@ -1830,6 +1830,14 @@
                         <button type="button" class="cc-ind-gear-btn" data-ind-settings="supertrend" title="Supertrend Length / Factor / Colors"><i class="fa-solid fa-gear"></i></button>
                     </div>
 
+                    <div class="cc-ind-chip" data-ind="rahulSetup">
+                        <label class="cc-ind-chip-toggle">
+                            <input type="checkbox" id="cc-ind-rahulSetup" checked>
+                            <span id="cc-lbl-rahulSetup">Rahul's Indicator (5M Setup)</span>
+                        </label>
+                        <button type="button" class="cc-ind-gear-btn" data-ind-settings="rahulSetup" title="Rahul's 5M Setup Settings (Max Pts, Time Filter, Colors)"><i class="fa-solid fa-gear"></i></button>
+                    </div>
+
                     <div class="cc-ind-chip" data-ind="vwap">
                         <label class="cc-ind-chip-toggle">
                             <input type="checkbox" id="cc-ind-vwap" checked>
@@ -1888,6 +1896,7 @@
                         <div class="cc-ind-drawer-tabs" id="cc-ind-drawer-tabs">
                             <button type="button" class="cc-ind-dtab active" data-tab="emaCross">EMA Cross</button>
                             <button type="button" class="cc-ind-dtab" data-tab="supertrend">Supertrend</button>
+                            <button type="button" class="cc-ind-dtab" data-tab="rahulSetup">Rahul's 5M Setup</button>
                             <button type="button" class="cc-ind-dtab" data-tab="vwap">VWAP</button>
                             <button type="button" class="cc-ind-dtab" data-tab="bb">Bollinger Bands</button>
                             <button type="button" class="cc-ind-dtab" data-tab="vol">Volume</button>
@@ -1950,6 +1959,7 @@
                             <div class="cc-legend-bar" id="cc-legend-bar">
                                 <span><i class="fa-solid fa-minus" style="color:#22c55e;"></i> <span id="cc-leg-ema">EMA Cross (20/60)</span></span>
                                 <span><i class="fa-solid fa-arrow-trend-up" style="color:#22c55e;"></i> <span id="cc-leg-st">Supertrend (7,2) BUY/SELL</span></span>
+                                <span><i class="fa-solid fa-bullseye" style="color:#10b981;"></i> <span id="cc-leg-rahul">Rahul's 5M Stamps</span></span>
                                 <span><i class="fa-solid fa-minus" style="color:#facc15;"></i> <span id="cc-leg-vwap">VWAP (HLC3)</span></span>
                                 <span><i class="fa-solid fa-minus" style="color:#38bdf8;"></i> <span id="cc-leg-bb">BB (20,2 SMA)</span></span>
                                 <span><i class="fa-solid fa-layer-group" style="color:#eab308;"></i> Pivot Table</span>
@@ -2121,6 +2131,7 @@
                                 <tr><td><strong style="color:#38bdf8;">Bollinger Bands (20, 2, SMA)</strong><div style="font-size:0.72rem;color:#94a3b8;">Length 20 • Mult 2 • SMA/EMA</div></td><td><span class="cc-ind-type-pill">વોલેટિલિટી (Volatility)</span></td><td>ભાવની Upper/Basis/Lower બેન્ડ રેન્જ અને બ્રેકઆઉટ લેવલ.</td><td id="cc-ind-live-bb">--</td></tr>
                                 <tr><td><strong style="color:#a855f7;">Volume (વોલ્યુમ)</strong><div style="font-size:0.72rem;color:#94a3b8;">Volume + 20-Bar Avg</div></td><td><span class="cc-ind-type-pill">પુષ્ટિ (Confirmation)</span></td><td>કેન્ડલ મૂવ પાછળ ખરીદી/વેચવાલીની તાકાત.</td><td id="cc-ind-live-vol">--</td></tr>
                                 <tr><td><strong style="color:#eab308;">Pivot Table (P, R1–R3, S1–S3)</strong><div style="font-size:0.72rem;color:#94a3b8;">Standard / Fibonacci / Camarilla</div></td><td><span class="cc-ind-type-pill">સપોર્ટ અને રેઝિસ્ટન્સ</span></td><td>પાછલા સત્રના H/L/C આધારે ચોક્કસ Support અને Resistance સ્તર.</td><td id="cc-ind-live-pivot">--</td></tr>
+                                <tr><td><strong style="color:#10b981;">Rahul's Indicator (5M Setup)</strong><div style="font-size:0.72rem;color:#94a3b8;">Supertrend (7,2) + EMA Cross (20,60) + Breakout Stamp</div></td><td><span class="cc-ind-type-pill">Static Stamp Window</span></td><td>સવારે 9:30 થી 3:00 દરમિયાન કન્ફર્મ થયેલ બ્રેકઆઉટ પર ફિક્સ Entry, T1 (1:1), T2 (1:2) અને Stop-Loss સ્ટેમ્પ આપે છે.</td><td id="cc-ind-live-rahulSetup">--</td></tr>
                             </tbody>
                         </table>
                     </div>

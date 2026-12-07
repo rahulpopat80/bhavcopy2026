@@ -9,6 +9,7 @@
 
     const tvChartInstances = new Map();   // containerId -> stateObj
     const echartsInstances = new Map();   // containerId -> rec
+    const lockedRahulStampsCache = new Map(); // cacheKey -> Map<stampId, frozenStamp>
     const TRENDLINES_STORAGE_KEY = 'rf_chart_trendlines_v1';
 
     function isLightTheme() {
@@ -102,6 +103,14 @@
                 rColor: '#ef4444',
                 sColor: '#22c55e',
                 width: 1
+            },
+            rahulSetup: {
+                enabled: true,
+                maxCandlePts: 75,
+                startTimeMin: 570,
+                endTimeMin: 900,
+                buyColor: '#10b981',
+                sellColor: '#ef4444'
             }
         };
 
@@ -112,7 +121,8 @@
             vwap: { ...defaults.vwap, ...(src.vwap || {}) },
             bb: { ...defaults.bb, ...(src.bb || {}) },
             vol: { ...defaults.vol, ...(src.vol || {}) },
-            pivot: { ...defaults.pivot, ...(src.pivot || {}) }
+            pivot: { ...defaults.pivot, ...(src.pivot || {}) },
+            rahulSetup: { ...defaults.rahulSetup, ...(src.rahulSetup || {}) }
         };
 
         if (legacyInd && typeof legacyInd === 'object') {
@@ -122,6 +132,7 @@
             if (legacyInd.bb !== undefined) merged.bb.enabled = Boolean(legacyInd.bb);
             if (legacyInd.vol !== undefined) merged.vol.enabled = Boolean(legacyInd.vol);
             if (legacyInd.pivot !== undefined) merged.pivot.enabled = Boolean(legacyInd.pivot);
+            if (legacyInd.rahulSetup !== undefined) merged.rahulSetup.enabled = Boolean(legacyInd.rahulSetup);
         }
 
         // Clamp numeric inputs safely
@@ -149,6 +160,10 @@
         merged.pivot.type = ['Standard', 'Fibonacci', 'Camarilla'].includes(merged.pivot.type) ? merged.pivot.type : 'Standard';
         merged.pivot.timeframe = ['Auto', 'Daily', 'Weekly'].includes(merged.pivot.timeframe) ? merged.pivot.timeframe : 'Auto';
         merged.pivot.width = Math.max(1, Math.min(5, Number(merged.pivot.width) || 1));
+
+        merged.rahulSetup.maxCandlePts = Math.max(5, Math.min(5000, Number(merged.rahulSetup.maxCandlePts) || 75));
+        merged.rahulSetup.startTimeMin = Math.max(0, Math.min(1439, Math.round(Number(merged.rahulSetup.startTimeMin ?? 570))));
+        merged.rahulSetup.endTimeMin = Math.max(1, Math.min(1440, Math.round(Number(merged.rahulSetup.endTimeMin ?? 900))));
 
         return merged;
     }
@@ -381,6 +396,193 @@
         };
     }
 
+    const istHourMinFormatter = new Intl.DateTimeFormat('en-US', {
+        timeZone: 'Asia/Kolkata',
+        hour: '2-digit',
+        minute: '2-digit',
+        hour12: false
+    });
+
+    function getIstMinutesOfDay(unixSec) {
+        const d = new Date(Number(unixSec) * 1000);
+        if (!Number.isFinite(d.getTime())) return -1;
+        const parts = istHourMinFormatter.formatToParts(d);
+        let h = 0;
+        let m = 0;
+        for (let i = 0; i < parts.length; i++) {
+            if (parts[i].type === 'hour') h = Number(parts[i].value);
+            else if (parts[i].type === 'minute') m = Number(parts[i].value);
+        }
+        if (h === 24) h = 0;
+        return h * 60 + m;
+    }
+
+    /**
+     * RAHUL'S INDICATOR (5-Min Timeframe Strategy)
+     * Logic: Supertrend (7, 2) + EMA Cross (20, 60) + Confirmation Candle Breakout
+     * Output: Static Entry, Target (1:1, 1:2) & Stop-Loss Stamp Window on Chart
+     */
+    function calculateRahulsIndicator(candles, ema20Array, ema60Array, supertrendArray, opts = {}) {
+        const markers = [];      // Buy/Sell markers
+        const staticStamps = []; // Fixed Static Stamp Windows
+
+        if (!Array.isArray(candles) || candles.length < 3) {
+            return { markers, staticStamps };
+        }
+
+        // Normalize supertrendArray if caller passed { line, dir } instead of [{ time, value, direction }]
+        let stNormalized = supertrendArray;
+        if (supertrendArray && !Array.isArray(supertrendArray) && Array.isArray(supertrendArray.line) && Array.isArray(supertrendArray.dir)) {
+            stNormalized = candles.map((c, idx) => ({
+                time: c.time,
+                value: supertrendArray.line[idx],
+                direction: supertrendArray.dir[idx]
+            }));
+        }
+        if (!Array.isArray(stNormalized) || !Array.isArray(ema20Array) || !Array.isArray(ema60Array)) {
+            return { markers, staticStamps };
+        }
+
+        const maxCandlePts = Number.isFinite(Number(opts.maxCandlePts)) && Number(opts.maxCandlePts) > 0
+            ? Number(opts.maxCandlePts)
+            : 75;
+        const startMin = Number.isFinite(Number(opts.startTimeMin)) ? Number(opts.startTimeMin) : 570;
+        const endMin = Number.isFinite(Number(opts.endTimeMin)) ? Number(opts.endTimeMin) : 900;
+        const buyColor = opts.buyColor || '#10b981';
+        const sellColor = opts.sellColor || '#ef4444';
+        // When excludeLastBar is true (live stream), skip index candles.length - 1 so forming bar never fluctuates historical stamps
+        const loopEnd = opts.excludeLastBar ? candles.length - 1 : candles.length;
+
+        for (let i = 2; i < loopEnd; i++) {
+            const prevCandle = candles[i - 1];     // Signal Candle
+            const currCandle = candles[i];         // Confirmation Candle (must already be completed when excludeLastBar=true)
+
+            const prevST = stNormalized[i - 1];
+            const prevPrevST = stNormalized[i - 2];
+
+            const ema20 = ema20Array[i - 1];
+            const ema60 = ema60Array[i - 1];
+
+            if (!prevCandle || !currCandle || !prevST || !prevPrevST) continue;
+            if (!Number.isFinite(prevST.value) || !Number.isFinite(ema20) || !Number.isFinite(ema60)) continue;
+
+            // 1. Time Filter (09:30 AM [570] to 03:00 PM [900] IST)
+            const timeInMinutes = getIstMinutesOfDay(prevCandle.time);
+            const isMarketTimeValid = (timeInMinutes >= startMin && timeInMinutes <= endMin);
+            if (!isMarketTimeValid) continue;
+
+            // 2. Candle Size Filter (skip oversized spikes > maxCandlePts or zero-range)
+            const candleSize = prevCandle.high - prevCandle.low;
+            if (candleSize > maxCandlePts || candleSize <= 0) continue;
+
+            // A. CALL BUY (BULLISH) LOGIC
+            const isBullishFlip = (prevPrevST.direction === -1 && prevST.direction === 1);
+            const isEmaBullish = (ema20 > ema60);
+            const isClosedAboveST = (prevCandle.close > prevST.value);
+
+            if (isBullishFlip && isEmaBullish && isClosedAboveST) {
+                markers.push({
+                    time: prevCandle.time,
+                    position: 'belowBar',
+                    color: buyColor,
+                    shape: 'arrowUp',
+                    size: 2,
+                    text: 'BUY'
+                });
+
+                if (currCandle.high > prevCandle.high) {
+                    const entryPrice = Number(prevCandle.high.toFixed(2));
+                    const stopLoss = Number(prevST.value.toFixed(2));
+                    const risk = entryPrice - stopLoss;
+
+                    if (risk > 0) {
+                        const target1 = Number((entryPrice + risk).toFixed(2));
+                        const target2 = Number((entryPrice + (risk * 2)).toFixed(2));
+
+                        staticStamps.push({
+                            id: `STAMP_CALL_${currCandle.time}`,
+                            time: currCandle.time,
+                            signalTime: prevCandle.time,
+                            price: entryPrice,
+                            type: 'CALL BUY',
+                            color: buyColor,
+                            entry: entryPrice,
+                            sl: stopLoss,
+                            t1: target1,
+                            t2: target2,
+                            labelText: `🟢 CALL BUY\nEntry: ${entryPrice}\nT1: ${target1} | T2: ${target2}\nSL: ${stopLoss}`
+                        });
+                    }
+                }
+            }
+
+            // B. PUT BUY (BEARISH) LOGIC
+            const isBearishFlip = (prevPrevST.direction === 1 && prevST.direction === -1);
+            const isEmaBearish = (ema20 < ema60);
+            const isClosedBelowST = (prevCandle.close < prevST.value);
+
+            if (isBearishFlip && isEmaBearish && isClosedBelowST) {
+                markers.push({
+                    time: prevCandle.time,
+                    position: 'aboveBar',
+                    color: sellColor,
+                    shape: 'arrowDown',
+                    size: 2,
+                    text: 'SELL'
+                });
+
+                if (currCandle.low < prevCandle.low) {
+                    const entryPrice = Number(prevCandle.low.toFixed(2));
+                    const stopLoss = Number(prevST.value.toFixed(2));
+                    const risk = stopLoss - entryPrice;
+
+                    if (risk > 0) {
+                        const target1 = Number((entryPrice - risk).toFixed(2));
+                        const target2 = Number((entryPrice - (risk * 2)).toFixed(2));
+
+                        staticStamps.push({
+                            id: `STAMP_PUT_${currCandle.time}`,
+                            time: currCandle.time,
+                            signalTime: prevCandle.time,
+                            price: entryPrice,
+                            type: 'PUT BUY',
+                            color: sellColor,
+                            entry: entryPrice,
+                            sl: stopLoss,
+                            t1: target1,
+                            t2: target2,
+                            labelText: `🔴 PUT BUY\nEntry: ${entryPrice}\nT1: ${target1} | T2: ${target2}\nSL: ${stopLoss}`
+                        });
+                    }
+                }
+            }
+        }
+
+        return { markers, staticStamps };
+    }
+
+    function lockHistoricalRahulStamps(symbol, interval, rahulCfg, rawResult) {
+        const key = `${String(symbol || '^NSEI').toUpperCase()}|${String(interval || '5m')}|${rahulCfg.maxCandlePts}|${rahulCfg.startTimeMin}|${rahulCfg.endTimeMin}`;
+        let stampMap = lockedRahulStampsCache.get(key);
+        if (!stampMap) {
+            stampMap = new Map();
+            lockedRahulStampsCache.set(key, stampMap);
+        }
+
+        const lockedStamps = (rawResult?.staticStamps || []).map(st => {
+            const existing = stampMap.get(st.id);
+            if (existing) return existing; // Strictly immutable once locked on a closed breakout bar
+            const frozen = Object.freeze({ ...st });
+            stampMap.set(st.id, frozen);
+            return frozen;
+        });
+
+        return {
+            markers: rawResult?.markers || [],
+            staticStamps: lockedStamps
+        };
+    }
+
     function computeChartAnalysisAndSeries(candles, options = {}) {
         const cfg = getDefaultConfig(options.indicatorConfig, options.indicators);
         const closes = candles.map(c => c.close);
@@ -395,6 +597,29 @@
         const supertrend = typeof window.computeSupertrend === 'function'
             ? window.computeSupertrend(candles, cfg.supertrend.length, cfg.supertrend.factor)
             : localSupertrend(candles, cfg.supertrend.length, cfg.supertrend.factor);
+
+        // Rahul's Setup uses canonical EMA (20, 60) + Supertrend (7, 2) even if user customizes overlay visual lengths
+        const rahulEma20 = (cfg.emaCross.shortLength === 20)
+            ? emaShort
+            : (typeof window.computeEMAValues === 'function' ? window.computeEMAValues(closes, 20) : localEma(closes, 20));
+        const rahulEma60 = (cfg.emaCross.longLength === 60)
+            ? emaLong
+            : (typeof window.computeEMAValues === 'function' ? window.computeEMAValues(closes, 60) : localEma(closes, 60));
+        const rahulSTObj = (cfg.supertrend.length === 7 && Number(cfg.supertrend.factor) === 2)
+            ? supertrend
+            : (typeof window.computeSupertrend === 'function' ? window.computeSupertrend(candles, 7, 2) : localSupertrend(candles, 7, 2));
+        const rahulSTArray = candles.map((c, idx) => ({
+            time: c.time,
+            value: rahulSTObj.line?.[idx] ?? null,
+            direction: rahulSTObj.dir?.[idx] ?? 1
+        }));
+        const rawRahul = cfg.rahulSetup.enabled
+            ? calculateRahulsIndicator(candles, rahulEma20, rahulEma60, rahulSTArray, {
+                ...cfg.rahulSetup,
+                excludeLastBar: true
+            })
+            : { markers: [], staticStamps: [] };
+        const rahulSetup = lockHistoricalRahulStamps(options.symbol, options.interval, cfg.rahulSetup, rawRahul);
 
         const vwap = typeof window.computeSessionVWAP === 'function'
             ? window.computeSessionVWAP(candles, cfg.vwap.source)
@@ -444,6 +669,7 @@
             tradeSignal,
             pivotLevels: pivots,
             supertrendSignals: supertrend.signals || [],
+            rahulSetup,
             config: cfg,
             indicators: {
                 emaShort: emaShort[lastIdx] ?? null,
@@ -465,7 +691,7 @@
             }
         };
 
-        return { cfg, bb, emaShort, emaLong, supertrend, vwap, pivots, volAvg, patternAnalysis, tradeSignal, analysis };
+        return { cfg, bb, emaShort, emaLong, supertrend, rahulSetup, vwap, pivots, volAvg, patternAnalysis, tradeSignal, analysis };
     }
 
     function toLinePoints(candles, values) {
@@ -514,9 +740,201 @@
         }));
     }
 
+    function buildCombinedMarkers(computed, cfg) {
+        const stMarkers = buildSupertrendMarkers(computed.supertrend, cfg);
+        const rahulMarkers = (cfg.rahulSetup?.enabled && Array.isArray(computed.rahulSetup?.markers))
+            ? computed.rahulSetup.markers
+            : [];
+
+        if (rahulMarkers.length === 0) {
+            return stMarkers.slice().sort((a, b) => a.time - b.time);
+        }
+
+        // Deduplicate on exact same (time, text) preferring prominent Rahul 5M Setup signal when ST signal coincides
+        const map = new Map();
+        stMarkers.forEach(m => {
+            map.set(`${m.time}|${m.text}`, m);
+        });
+        rahulMarkers.forEach(m => {
+            const key = `${m.time}|${m.text}`;
+            if (map.has(key)) {
+                map.set(key, {
+                    ...m,
+                    size: 3,
+                    text: `${m.text} (5M)`
+                });
+            } else {
+                map.set(key, m);
+            }
+        });
+
+        return Array.from(map.values()).sort((a, b) => a.time - b.time);
+    }
+
+    function formatStampNum(val) {
+        const n = Number(val);
+        if (!Number.isFinite(n)) return '--';
+        return n.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    }
+
+    function createStampCardElement(stamp) {
+        const card = document.createElement('div');
+        const isCall = stamp.type === 'CALL BUY';
+        card.className = `rf-rahul-stamp-card ${isCall ? 'is-call' : 'is-put'}`;
+        card.style.borderColor = stamp.color || (isCall ? '#10b981' : '#ef4444');
+
+        const dot = document.createElement('span');
+        dot.className = 'rf-rahul-stamp-dot';
+        dot.style.backgroundColor = stamp.color || (isCall ? '#10b981' : '#ef4444');
+        card.appendChild(dot);
+
+        const head = document.createElement('div');
+        head.className = 'rf-rahul-stamp-head';
+        head.style.color = stamp.color || (isCall ? '#10b981' : '#ef4444');
+        head.textContent = isCall ? '🟢 CALL BUY' : '🔴 PUT BUY';
+        card.appendChild(head);
+
+        const r1 = document.createElement('div');
+        r1.className = 'rf-rahul-stamp-row';
+        r1.innerHTML = `<span>Entry:</span> <strong>${formatStampNum(stamp.entry)}</strong>`;
+        card.appendChild(r1);
+
+        const r2 = document.createElement('div');
+        r2.className = 'rf-rahul-stamp-row';
+        r2.innerHTML = `<span>T1:</span> <strong>${formatStampNum(stamp.t1)}</strong> <em>|</em> <span>T2:</span> <strong>${formatStampNum(stamp.t2)}</strong>`;
+        card.appendChild(r2);
+
+        const r3 = document.createElement('div');
+        r3.className = 'rf-rahul-stamp-row is-sl';
+        r3.innerHTML = `<span>SL:</span> <strong>${formatStampNum(stamp.sl)}</strong>`;
+        card.appendChild(r3);
+
+        return card;
+    }
+
+    function repositionRahulStamps(stateObj) {
+        if (!stateObj || !stateObj.stampLayer || !stateObj.chart || !stateObj.candleSeries) return;
+        const cards = stateObj.stampRecords;
+        if (!Array.isArray(cards) || cards.length === 0) return;
+
+        const containerW = Math.max(200, stateObj.container?.clientWidth || 720);
+        let paneW = containerW - 64;
+        let paneH = Math.max(160, (stateObj.container?.clientHeight || 480) - 32);
+        try {
+            if (typeof stateObj.chart.paneSize === 'function') {
+                const ps = stateObj.chart.paneSize(0);
+                if (ps && ps.width > 80 && ps.height > 80) {
+                    paneW = ps.width;
+                    paneH = ps.height;
+                }
+            }
+        } catch (_) {}
+
+        const ts = stateObj.chart.timeScale();
+        const cs = stateObj.candleSeries;
+        const placedBoxes = [];
+
+        for (let i = 0; i < cards.length; i++) {
+            const rec = cards[i];
+            const el = rec.el;
+            const st = rec.stamp;
+            let x = null;
+            let y = null;
+            try {
+                x = ts.timeToCoordinate(st.time);
+                y = cs.priceToCoordinate(st.price);
+            } catch (_) {
+                x = null;
+                y = null;
+            }
+
+            if (x === null || y === null || !Number.isFinite(x) || !Number.isFinite(y) || x < 4 || x > paneW - 4 || y < -20 || y > paneH + 20) {
+                el.style.display = 'none';
+                continue;
+            }
+
+            el.style.display = 'block';
+            const cardW = el.offsetWidth || 164;
+            const cardH = el.offsetHeight || 68;
+            const isCall = st.type === 'CALL BUY';
+
+            let left = Math.round(x - cardW / 2);
+            left = Math.max(6, Math.min(paneW - cardW - 6, left));
+
+            let top = isCall ? Math.round(y + 14) : Math.round(y - cardH - 14);
+            if (top + cardH > paneH - 6) top = Math.round(y - cardH - 14);
+            if (top < 6) top = Math.round(y + 14);
+            top = Math.max(6, Math.min(paneH - cardH - 6, top));
+
+            // Light collision avoidance if two static stamps happen very close horizontally
+            for (let p = 0; p < placedBoxes.length; p++) {
+                const b = placedBoxes[p];
+                const overlapsX = left < b.left + b.w + 4 && left + cardW + 4 > b.left;
+                const overlapsY = top < b.top + b.h + 4 && top + cardH + 4 > b.top;
+                if (overlapsX && overlapsY) {
+                    const altDown = b.top + b.h + 6;
+                    const altUp = b.top - cardH - 6;
+                    if (altDown + cardH <= paneH - 6) top = altDown;
+                    else if (altUp >= 6) top = altUp;
+                }
+            }
+
+            placedBoxes.push({ left, top, w: cardW, h: cardH });
+            el.style.transform = `translate3d(${left}px, ${top}px, 0)`;
+
+            // Position small anchor dot relative to card pointing back toward exact breakout (x, y)
+            const dot = el.querySelector('.rf-rahul-stamp-dot');
+            if (dot) {
+                const dx = Math.max(6, Math.min(cardW - 6, Math.round(x - left)));
+                const isCardBelow = top >= y;
+                dot.style.left = `${dx - 3}px`;
+                dot.style.top = isCardBelow ? '-4px' : `${cardH - 3}px`;
+            }
+        }
+    }
+
+    function scheduleStampReposition(stateObj) {
+        if (!stateObj) return;
+        if (stateObj.stampRaf) return;
+        stateObj.stampRaf = requestAnimationFrame(() => {
+            stateObj.stampRaf = 0;
+            repositionRahulStamps(stateObj);
+        });
+    }
+
+    function syncRahulStampsDom(stateObj, rahulSetup, enabled) {
+        if (!stateObj || !stateObj.stampLayer) return;
+        const stamps = (enabled && Array.isArray(rahulSetup?.staticStamps)) ? rahulSetup.staticStamps : [];
+        const sig = enabled
+            ? `${stamps.map(s => s.id).join(',')}|${stateObj.cfg?.rahulSetup?.buyColor || ''}|${stateObj.cfg?.rahulSetup?.sellColor || ''}`
+            : 'DISABLED';
+
+        // Do NOT mutate locked DOM nodes when 2x/sec ticks don't create any new completed breakout stamp
+        if (stateObj.lastStampSignature === sig) {
+            return;
+        }
+        stateObj.lastStampSignature = sig;
+        stateObj.stampLayer.innerHTML = '';
+        stateObj.stampRecords = [];
+
+        if (!enabled || stamps.length === 0) return;
+
+        // Keep up to latest 16 static breakout stamps rendered on chart cleanly
+        const visibleStamps = stamps.slice(-16);
+        const frag = document.createDocumentFragment();
+        visibleStamps.forEach(st => {
+            const el = createStampCardElement(st);
+            frag.appendChild(el);
+            stateObj.stampRecords.push({ stamp: st, el });
+        });
+        stateObj.stampLayer.appendChild(frag);
+        scheduleStampReposition(stateObj);
+    }
+
     function destroyTvChart(containerId) {
         const entry = tvChartInstances.get(containerId);
         if (!entry) return;
+        try { if (entry.stampRaf) cancelAnimationFrame(entry.stampRaf); } catch (_) {}
         try { entry.cancelResizeRaf?.(); } catch (_) {}
         try { entry.resizeObserver?.disconnect(); } catch (_) {}
         try { entry.chart?.remove(); } catch (_) {}
@@ -763,7 +1181,7 @@
             seriesMap.emaLong.setData(toLinePoints(candles, computed.emaLong));
         }
 
-        // 2. Supertrend (Default Length 7, Factor 2) + Large BUY/SELL Markers on Exact Candle
+        // 2. Supertrend (Default Length 7, Factor 2) + Large BUY/SELL Markers on Exact Candle + Rahul 5M Setup Markers
         let markersPlugin = null;
         if (cfg.supertrend.enabled) {
             seriesMap.stUp = chart.addSeries(LWC.LineSeries, {
@@ -781,13 +1199,12 @@
             const split = toSupertrendSplitData(candles, computed.supertrend);
             seriesMap.stUp.setData(split.upData);
             seriesMap.stDown.setData(split.downData);
-
-            try {
-                if (typeof LWC.createSeriesMarkers === 'function') {
-                    markersPlugin = LWC.createSeriesMarkers(candleSeries, buildSupertrendMarkers(computed.supertrend, cfg), { autoScale: true });
-                }
-            } catch (_) {}
         }
+        try {
+            if (typeof LWC.createSeriesMarkers === 'function') {
+                markersPlugin = LWC.createSeriesMarkers(candleSeries, buildCombinedMarkers(computed, cfg), { autoScale: true });
+            }
+        } catch (_) {}
 
         // 3. VWAP (Default Source: (H+L+C)/3)
         if (cfg.vwap.enabled) {
@@ -974,10 +1391,17 @@
                     lastObservedW = curW;
                     lastObservedH = curH;
                     try { chart.applyOptions({ width: curW, height: curH }); } catch (_) {}
+                    scheduleStampReposition(tvChartInstances.get(container.id));
                 }
             });
         });
         resizeObserver.observe(container);
+
+        // Static Stamp Window Overlay Layer (anchored inside chart pane 0)
+        const stampLayer = document.createElement('div');
+        stampLayer.className = 'rf-rahul-stamp-layer';
+        stampLayer.setAttribute('aria-hidden', 'true');
+        container.appendChild(stampLayer);
 
         const structureKey = buildStructureKey(options, cfg, showVol, pal.light);
         const stateObj = {
@@ -993,12 +1417,21 @@
             cancelResizeRaf,
             structureKey,
             applyPivotPriceLines,
+            stampLayer,
+            stampRecords: [],
+            stampRaf: 0,
+            lastStampSignature: '',
             trendLineSeries: [],
             drawMode: Boolean(options.trendLineDrawMode),
             drawStyle: options.trendLineStyle || { color: '#38bdf8', width: 2 },
             pendingPoint: null,
             isHovering: () => hovering
         };
+
+        try {
+            chart.timeScale().subscribeVisibleTimeRangeChange(() => scheduleStampReposition(stateObj));
+            chart.timeScale().subscribeVisibleLogicalRangeChange(() => scheduleStampReposition(stateObj));
+        } catch (_) {}
 
         // 7. Trend Line Interactive 2-Click Drawing Handler
         chart.subscribeClick((param) => {
@@ -1057,6 +1490,7 @@
         container.style.cursor = stateObj.drawMode ? 'crosshair' : '';
         tvChartInstances.set(container.id, stateObj);
         syncTrendLinesOnEntry(stateObj);
+        syncRahulStampsDom(stateObj, computed.rahulSetup, Boolean(cfg.rahulSetup?.enabled));
         return stateObj;
     }
 
@@ -1115,7 +1549,7 @@
                         existing.seriesMap.stDown.setData(split.downData);
                     }
                     if (existing.markersPlugin) {
-                        existing.markersPlugin.setMarkers(buildSupertrendMarkers(computed.supertrend, cfg));
+                        existing.markersPlugin.setMarkers(buildCombinedMarkers(computed, cfg));
                     }
                     if (existing.seriesMap.volume) {
                         const upFill = hexToRgba(cfg.vol.upColor, 0.58);
@@ -1145,7 +1579,7 @@
                     existing.seriesMap.stDown.setData(split.downData);
                 }
                 if (existing.markersPlugin) {
-                    existing.markersPlugin.setMarkers(buildSupertrendMarkers(computed.supertrend, cfg));
+                    existing.markersPlugin.setMarkers(buildCombinedMarkers(computed, cfg));
                 }
                 if (existing.seriesMap.volume) {
                     const upFill = hexToRgba(cfg.vol.upColor, 0.58);
@@ -1161,6 +1595,8 @@
             existing.options = { ...existing.options, ...options };
             existing.cfg = cfg;
             existing.applyPivotPriceLines(computed.pivots, cfg);
+            // Sync static breakout stamps (never recalculates/shifts previously locked stamps on 2x/sec ticks)
+            syncRahulStampsDom(existing, computed.rahulSetup, Boolean(cfg.rahulSetup?.enabled));
         }
 
         return computed.analysis;
@@ -1436,6 +1872,7 @@
         renderPortfolioAnalyticsCharts,
         refreshThemes,
         getDefaultConfig,
+        calculateRahulsIndicator,
         getTrendLinesForSymbol,
         setTrendLineDrawMode,
         setTrendLineStyle,

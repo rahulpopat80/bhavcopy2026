@@ -8236,6 +8236,7 @@ function createDefaultCandleIndicatorConfig() {
     return {
         emaCross: { enabled: true, shortLength: 20, longLength: 60, shortColor: '#22c55e', shortWidth: 2, longColor: '#ef4444', longWidth: 2 },
         supertrend: { enabled: true, length: 7, factor: 2, upColor: '#22c55e', downColor: '#ef4444', width: 2, showSignals: true },
+        rahulSetup: { enabled: true, maxCandlePts: 75, startTimeMin: 570, endTimeMin: 900, buyColor: '#10b981', sellColor: '#ef4444' },
         vwap: { enabled: true, source: 'hlc3', color: '#facc15', width: 2 },
         bb: { enabled: true, length: 20, mult: 2, maType: 'SMA', upperColor: '#38bdf8', upperWidth: 1.5, basisColor: '#f59e0b', basisWidth: 1.5, lowerColor: '#38bdf8', lowerWidth: 1.5 },
         vol: { enabled: true, upColor: '#22c55e', downColor: '#ef4444', heightPct: 16 },
@@ -8252,6 +8253,7 @@ function loadSavedCandleIndicatorConfig() {
         return {
             emaCross: { ...def.emaCross, ...(parsed.emaCross || {}) },
             supertrend: { ...def.supertrend, ...(parsed.supertrend || {}) },
+            rahulSetup: { ...def.rahulSetup, ...(parsed.rahulSetup || {}) },
             vwap: { ...def.vwap, ...(parsed.vwap || {}) },
             bb: { ...def.bb, ...(parsed.bb || {}) },
             vol: { ...def.vol, ...(parsed.vol || {}) },
@@ -8274,6 +8276,7 @@ const candleTabState = {
     indicators: {
         emaCross: Boolean(initialIndCfg.emaCross.enabled),
         supertrend: Boolean(initialIndCfg.supertrend.enabled),
+        rahulSetup: Boolean(initialIndCfg.rahulSetup.enabled),
         vwap: Boolean(initialIndCfg.vwap.enabled),
         bb: Boolean(initialIndCfg.bb.enabled),
         vol: Boolean(initialIndCfg.vol.enabled),
@@ -10412,6 +10415,18 @@ function applyCandleChartAnalysisUI(symbol, interval, candles, analysis) {
                 : '<span style="color:#f87171;font-weight:700;">Pivot (P) નીચે</span>';
             setHtml('cc-ind-live-pivot', `${pZone} • <strong>P: ${fmtCandlePrice(pv.P, symbol)}</strong><div style="font-size:0.72rem;color:#94a3b8;">R1:${pv.R1.toFixed(1)} | S1:${pv.S1.toFixed(1)} (${pv.type})</div>`);
         }
+
+        const rahulStamps = analysis?.rahulSetup?.staticStamps || [];
+        if (rahulStamps.length > 0) {
+            const lastStamp = rahulStamps[rahulStamps.length - 1];
+            const isCall = lastStamp.type === 'CALL BUY';
+            setHtml(
+                'cc-ind-live-rahulSetup',
+                `<span style="color:${isCall ? '#10b981' : '#ef4444'};font-weight:800;">${isCall ? '🟢 CALL BUY' : '🔴 PUT BUY'}</span> (${rahulStamps.length} Stamps)<div style="font-size:0.72rem;color:#94a3b8;">Entry: ${lastStamp.entry} | T1: ${lastStamp.t1} | T2: ${lastStamp.t2} | SL: ${lastStamp.sl}</div>`
+            );
+        } else {
+            setHtml('cc-ind-live-rahulSetup', '<span style="color:#94a3b8;">Active (9:30–15:00 IST • ≤75 pts filter)</span>');
+        }
     }
 
     if (detListEl) {
@@ -11394,6 +11409,7 @@ function syncCandleControlsFromState() {
     const indMap = {
         emaCross: 'cc-ind-emaCross',
         supertrend: 'cc-ind-supertrend',
+        rahulSetup: 'cc-ind-rahulSetup',
         vwap: 'cc-ind-vwap',
         bb: 'cc-bb-toggle',
         vol: 'cc-ind-vol',
@@ -11411,6 +11427,8 @@ function syncCandleControlsFromState() {
     if (lblEma) lblEma.textContent = `EMA Cross (${cfg.emaCross.shortLength}, ${cfg.emaCross.longLength})`;
     const lblSt = document.getElementById('cc-lbl-supertrend');
     if (lblSt) lblSt.textContent = `Supertrend (${cfg.supertrend.length}, ${cfg.supertrend.factor})`;
+    const lblRahul = document.getElementById('cc-lbl-rahulSetup');
+    if (lblRahul) lblRahul.textContent = `Rahul's Indicator (5M Setup • ≤${cfg.rahulSetup?.maxCandlePts || 75})`;
     const vwapNames = { hlc3: '(H+L+C)/3', hl2: '(H+L)/2', ohlc4: '(O+H+L+C)/4', close: 'Close' };
     const lblVwap = document.getElementById('cc-lbl-vwap');
     if (lblVwap) lblVwap.textContent = `VWAP ${vwapNames[cfg.vwap.source] || '(H+L+C)/3'}`;
@@ -11423,6 +11441,8 @@ function syncCandleControlsFromState() {
     if (legEma) legEma.textContent = `EMA Cross (${cfg.emaCross.shortLength}/${cfg.emaCross.longLength})`;
     const legSt = document.getElementById('cc-leg-st');
     if (legSt) legSt.textContent = `Supertrend (${cfg.supertrend.length},${cfg.supertrend.factor}) BUY/SELL`;
+    const legRahul = document.getElementById('cc-leg-rahul');
+    if (legRahul) legRahul.textContent = `Rahul's 5M Stamps (≤${cfg.rahulSetup?.maxCandlePts || 75} pts)`;
     const legVwap = document.getElementById('cc-leg-vwap');
     if (legVwap) legVwap.textContent = `VWAP (${String(cfg.vwap.source || 'hlc3').toUpperCase()})`;
     const legBb = document.getElementById('cc-leg-bb');
@@ -11558,6 +11578,25 @@ function renderIndicatorSettingsDrawerTab(tabKey) {
             <div class="cc-ind-field"><label>Support (S) Color</label><input type="color" data-cfg="pivot.sColor" value="${c.sColor}"></div>
             <div class="cc-ind-field"><label>Line Width</label><select data-cfg="pivot.width">${widthOptions(c.width)}</select></div>
         `;
+    } else if (tabKey === 'rahulSetup') {
+        const c = cfg.rahulSetup || { maxCandlePts: 75, startTimeMin: 570, endTimeMin: 900, buyColor: '#10b981', sellColor: '#ef4444' };
+        html = `
+            <div class="cc-ind-field"><label>Max Signal Candle (Pts)</label><input type="number" min="5" max="5000" data-cfg="rahulSetup.maxCandlePts" value="${c.maxCandlePts}"></div>
+            <div class="cc-ind-field"><label>Market Start (IST)</label><select data-cfg="rahulSetup.startTimeMin">
+                <option value="555" ${Number(c.startTimeMin) === 555 ? 'selected' : ''}>09:15 AM</option>
+                <option value="570" ${Number(c.startTimeMin) === 570 ? 'selected' : ''}>09:30 AM (Default)</option>
+                <option value="585" ${Number(c.startTimeMin) === 585 ? 'selected' : ''}>09:45 AM</option>
+                <option value="600" ${Number(c.startTimeMin) === 600 ? 'selected' : ''}>10:00 AM</option>
+            </select></div>
+            <div class="cc-ind-field"><label>Market End (IST)</label><select data-cfg="rahulSetup.endTimeMin">
+                <option value="870" ${Number(c.endTimeMin) === 870 ? 'selected' : ''}>02:30 PM</option>
+                <option value="900" ${Number(c.endTimeMin) === 900 ? 'selected' : ''}>03:00 PM (Default)</option>
+                <option value="915" ${Number(c.endTimeMin) === 915 ? 'selected' : ''}>03:15 PM</option>
+                <option value="930" ${Number(c.endTimeMin) === 930 ? 'selected' : ''}>03:30 PM</option>
+            </select></div>
+            <div class="cc-ind-field"><label>CALL BUY Stamp Color</label><input type="color" data-cfg="rahulSetup.buyColor" value="${c.buyColor}"></div>
+            <div class="cc-ind-field"><label>PUT BUY Stamp Color</label><input type="color" data-cfg="rahulSetup.sellColor" value="${c.sellColor}"></div>
+        `;
     }
 
     bodyEl.innerHTML = html;
@@ -11570,7 +11609,7 @@ function renderIndicatorSettingsDrawerTab(tabKey) {
             const prop = path[1];
             if (!candleTabState.indicatorConfig[group]) return;
             let val = inp.value;
-            if (inp.type === 'number' || prop.endsWith('Width') || prop === 'width' || prop === 'heightPct') {
+            if (inp.type === 'number' || prop.endsWith('Width') || prop === 'width' || prop === 'heightPct' || prop === 'startTimeMin' || prop === 'endTimeMin') {
                 val = Number(val);
                 if (!Number.isFinite(val)) return;
             } else if (val === 'true' || val === 'false') {
@@ -11638,6 +11677,7 @@ window.initCandleChartTab = function() {
     const indCheckboxes = [
         ['emaCross', 'cc-ind-emaCross'],
         ['supertrend', 'cc-ind-supertrend'],
+        ['rahulSetup', 'cc-ind-rahulSetup'],
         ['vwap', 'cc-ind-vwap'],
         ['bb', 'cc-bb-toggle'],
         ['vol', 'cc-ind-vol'],
