@@ -5,6 +5,7 @@ const publicDir = path.resolve('public');
 const staticFiles = [
   'index.html',
   'app.js',
+  'rf-option-chain.js',
   'rf-tanstack-grid.js',
   'rf-tradingview-charts.js',
   'rf-terminal-ui.js',
@@ -16,8 +17,11 @@ const staticFiles = [
   'logo.png',
 ];
 
-fs.rmSync(publicDir, { recursive: true, force: true });
 fs.mkdirSync(publicDir, { recursive: true });
+for (const entry of fs.readdirSync(publicDir)) {
+  if (entry === 'assets') continue;
+  fs.rmSync(path.join(publicDir, entry), { recursive: true, force: true });
+}
 
 for (const file of staticFiles) {
   const src = path.resolve(file);

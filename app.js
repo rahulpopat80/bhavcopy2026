@@ -7970,7 +7970,11 @@ function resolveHeaderSelectedContract(key, item) {
         const sig = contracts.map(c => `${c.id}|${c.label}`).join(';');
         if (select.dataset.contractsKey !== sig) {
             select.dataset.contractsKey = sig;
-            select.innerHTML = contracts.map(c => `<option value="${escapeHtml(String(c.id))}">${escapeHtml(String(c.label))}</option>`).join('');
+            const frag = document.createDocumentFragment();
+            contracts.forEach(c => {
+                frag.appendChild(new Option(String(c.label ?? c.id), String(c.id)));
+            });
+            select.replaceChildren(frag);
         }
         if (select.value !== String(matched.id)) {
             select.value = String(matched.id);

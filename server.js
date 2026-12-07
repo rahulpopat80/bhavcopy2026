@@ -150,17 +150,32 @@ app.get('/vendor/lucide.min.js', (req, res) => {
 app.use('/vendor/tanstack-table-core', express.static(path.join(__dirname, 'node_modules/@tanstack/table-core/dist')));
 app.use('/vendor/tanstack-store', express.static(path.join(__dirname, 'node_modules/@tanstack/store/dist')));
 
-// Serve static frontend files
+// Serve static frontend files cleanly with revalidation so browsers never run mismatched cached JS/HTML
 app.use(express.static(__dirname, {
   index: 'index.html',
+  setHeaders(res, filePath) {
+    if (/\.(html|js|css|json)$/i.test(filePath)) {
+      res.setHeader('Cache-Control', 'no-cache');
+    }
+  }
 }));
 
 app.get('/', (req, res) => {
+  res.setHeader('Cache-Control', 'no-cache');
   res.sendFile(path.join(__dirname, 'index.html'));
 });
 
 app.get('/admin', (req, res) => {
+  res.setHeader('Cache-Control', 'no-cache');
   res.sendFile(path.join(__dirname, 'index.html'));
+});
+
+// Prevent missing JS/CSS asset requests from ever returning HTML
+app.use((req, res, next) => {
+  if (/\.(js|mjs|css|map|png|ico|json)$/i.test(req.path)) {
+    return res.status(404).type('text/plain').send('Asset not found');
+  }
+  next();
 });
 
 const server = http.createServer(app);
