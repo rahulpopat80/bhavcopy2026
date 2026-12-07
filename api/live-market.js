@@ -32,9 +32,17 @@ const mcxParityState = {
 };
 
 const mcxExpiryCache = {
-    GOLD: { expiry: '', ts: 0 },
-    SILVER: { expiry: '', ts: 0 }
+    GOLD: { expiry: '', list: [], listTs: 0, ts: 0 },
+    SILVER: { expiry: '', list: [], listTs: 0, ts: 0 }
 };
+
+const mcxMultiCache = {
+    GOLD: { contracts: [], ts: 0 },
+    SILVER: { contracts: [], ts: 0 }
+};
+
+const growwFuturesCache = new Map(); // slug -> { list, ts }
+const yahooFuturesContractsCache = new Map(); // cacheKey -> { contracts, ts }
 
 async function fetchWithTimeout(url, options = {}, timeoutMs = 2500) {
     const controller = new AbortController();
@@ -168,13 +176,84 @@ function getIstTodayIso() {
     return new Date(Date.now() + 19800000).toISOString().slice(0, 10);
 }
 
+const MONTH_NAMES_SHORT = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+const MONTH_CODE_MAP = {
+    F: 1, G: 2, H: 3, J: 4, K: 5, M: 6, N: 7, Q: 8, U: 9, V: 10, X: 11, Z: 12
+};
+const MONTH_TO_CODE = {
+    1: 'F', 2: 'G', 3: 'H', 4: 'J', 5: 'K', 6: 'M', 7: 'N', 8: 'Q', 9: 'U', 10: 'V', 11: 'X', 12: 'Z'
+};
+
+function formatIsoExpiryLabel(iso) {
+    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(iso || '').trim());
+    if (!m) return String(iso || '');
+    const yr = m[1].slice(-2);
+    const mo = MONTH_NAMES_SHORT[Number(m[2]) - 1] || m[2];
+    return `${m[3]} ${mo} '${yr}`;
+}
+
+function parseGrowwExpiryMs(expStr) {
+    const clean = String(expStr || '').replace(/'/g, '').trim();
+    const parts = clean.split(/\s+/);
+    if (parts.length < 3) return Number.MAX_SAFE_INTEGER;
+    const day = Number(parts[0]);
+    const moIdx = MONTH_NAMES_SHORT.findIndex(m => m.toLowerCase() === parts[1].toLowerCase());
+    const yr = Number(parts[2].length === 2 ? `20${parts[2]}` : parts[2]);
+    if (!Number.isFinite(day) || moIdx < 0 || !Number.isFinite(yr)) return Number.MAX_SAFE_INTEGER;
+    return Date.UTC(yr, moIdx, day);
+}
+
+function growwExpiryToIso(expStr) {
+    const ms = parseGrowwExpiryMs(expStr);
+    if (!Number.isFinite(ms) || ms === Number.MAX_SAFE_INTEGER) return '';
+    return new Date(ms).toISOString().slice(0, 10);
+}
+
+function getThirdFridayIso(year, month1Based) {
+    const firstDow = new Date(Date.UTC(year, month1Based - 1, 1)).getUTCDay();
+    const firstFri = 1 + ((5 - firstDow + 7) % 7);
+    const thirdFri = firstFri + 14;
+    return `${year}-${String(month1Based).padStart(2, '0')}-${String(thirdFri).padStart(2, '0')}`;
+}
+
+function getNthLastWeekdayIso(year, month1Based, nthFromEnd) {
+    const lastDay = new Date(Date.UTC(year, month1Based, 0)).getUTCDate();
+    let count = 0;
+    for (let d = lastDay; d >= 1; d--) {
+        const dow = new Date(Date.UTC(year, month1Based - 1, d)).getUTCDay();
+        if (dow !== 0 && dow !== 6) {
+            count++;
+            if (count === nthFromEnd) {
+                return `${year}-${String(month1Based).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+            }
+        }
+    }
+    return `${year}-${String(month1Based).padStart(2, '0')}-${String(lastDay).padStart(2, '0')}`;
+}
+
+function getUpcomingHkexExpiries(count = 4) {
+    const todayIso = getIstTodayIso();
+    const now = new Date();
+    const curY = now.getUTCFullYear();
+    const curM = now.getUTCMonth() + 1;
+    const list = [];
+    for (let i = 0; i <= 6 && list.length < count; i++) {
+        const totalM = (curM - 1) + i;
+        const y = curY + Math.floor(totalM / 12);
+        const m = (totalM % 12) + 1;
+        const iso = getNthLastWeekdayIso(y, m, 2);
+        if (iso >= todayIso && !list.includes(iso)) list.push(iso);
+    }
+    return list;
+}
+
 function getMcxCandidateExpiries(preferred) {
     const todayIso = getIstTodayIso();
     const candidates = [];
     if (preferred && preferred >= todayIso) candidates.push(preferred);
     const now = new Date();
-    // Pass 1: Standard MCX bullion/silver expiry days (05, 04, 03, 06, 07, 02) across next 6 months
-    for (let mOffset = 0; mOffset <= 5; mOffset++) {
+    // Standard MCX bullion/silver expiry days (05, 04, 03, 06, 07, 02) across next 12 months
+    for (let mOffset = 0; mOffset <= 11; mOffset++) {
         const d = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + mOffset, 1));
         const yr = d.getUTCFullYear();
         const mo = String(d.getUTCMonth() + 1).padStart(2, '0');
@@ -183,63 +262,271 @@ function getMcxCandidateExpiries(preferred) {
             if (iso >= todayIso && !candidates.includes(iso)) candidates.push(iso);
         }
     }
-    // Pass 2: Secondary mid/late-month MCX days fallback
-    for (let mOffset = 0; mOffset <= 4; mOffset++) {
-        const d = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + mOffset, 1));
-        const yr = d.getUTCFullYear();
-        const mo = String(d.getUTCMonth() + 1).padStart(2, '0');
-        for (const day of ['15', '20', '28', '14', '19']) {
-            const iso = `${yr}-${mo}-${day}`;
-            if (iso >= todayIso && !candidates.includes(iso)) candidates.push(iso);
-        }
-    }
     return candidates;
 }
 
-async function fetchMcxCommodity(symbol) {
+async function fetchSingleMcxExpiry(symbol, exp) {
+    const url = `https://priceapi.moneycontrol.com/pricefeed/mcx/commodityfutures/${symbol}?expiry=${encodeURIComponent(exp)}`;
+    const r = await fetchWithTimeout(url, {
+        headers: { 'User-Agent': UA, Accept: 'application/json', 'Cache-Control': 'no-cache' }
+    }, 1800);
+    if (!r.ok) return null;
+    const j = await r.json();
+    if (j?.code === '200' && j?.data && toNum(j.data.lastPrice) > 0) {
+        const price = toNum(j.data.lastPrice);
+        const prev = toNum(j.data.prevClose);
+        const chg = Number.isFinite(toNum(j.data.change)) ? toNum(j.data.change) : (Number.isFinite(prev) ? price - prev : 0);
+        const pct = Number.isFinite(toNum(j.data.perChange)) ? toNum(j.data.perChange) : (prev > 0 ? (chg / prev) * 100 : 0);
+        const expiryIso = String(j.data.EXPIRY || exp).trim();
+        return {
+            id: expiryIso,
+            label: expiryIso,
+            price: round2(price),
+            prevClose: round2(Number.isFinite(prev) && prev > 0 ? prev : price),
+            change: round2(chg),
+            changePercent: round2(pct),
+            expiry: expiryIso,
+            updatedTime: j.data.lastupdTime || '',
+            lastUpdRaw: String(j.data.lastupd || j.data.lastupdEpoch || ''),
+            unit: symbol === 'GOLD' ? '₹/10g' : '₹/kg',
+            exchange: 'MCX',
+            marketState: getExchangeScheduleState('MCX'),
+            source: 'MCX Live'
+        };
+    }
+    return null;
+}
+
+async function fetchMcxAllContracts(symbol) {
     const todayIso = getIstTodayIso();
-    const cachedExp = mcxExpiryCache[symbol];
     const now = Date.now();
-    const tryExpiry = async (exp) => {
-        const url = `https://priceapi.moneycontrol.com/pricefeed/mcx/commodityfutures/${symbol}?expiry=${encodeURIComponent(exp)}`;
+    const cachedMulti = mcxMultiCache[symbol];
+    if (cachedMulti?.contracts?.length > 0 && (now - cachedMulti.ts) < 380) {
+        return cachedMulti.contracts;
+    }
+
+    const expState = mcxExpiryCache[symbol];
+    let activeList = Array.isArray(expState?.list)
+        ? expState.list.filter(e => e >= todayIso)
+        : [];
+
+    // Discover all active expiries once every 30 minutes
+    if (activeList.length === 0 || (now - (expState?.listTs || 0)) > 1800000) {
+        const candidates = getMcxCandidateExpiries(expState?.expiry);
+        const discovered = [];
+        for (let i = 0; i < candidates.length; i += 10) {
+            const batch = candidates.slice(i, i + 10);
+            const settled = await Promise.allSettled(batch.map(exp => fetchSingleMcxExpiry(symbol, exp)));
+            settled.forEach(res => {
+                if (res.status === 'fulfilled' && res.value) {
+                    discovered.push(res.value);
+                }
+            });
+        }
+        discovered.sort((a, b) => a.expiry.localeCompare(b.expiry));
+        if (discovered.length > 0) {
+            const uniqueList = [];
+            const seen = new Set();
+            const contracts = [];
+            for (const c of discovered) {
+                if (!seen.has(c.expiry)) {
+                    seen.add(c.expiry);
+                    uniqueList.push(c.expiry);
+                    contracts.push(c);
+                }
+            }
+            mcxExpiryCache[symbol] = {
+                expiry: uniqueList[0],
+                list: uniqueList,
+                listTs: now,
+                ts: now
+            };
+            mcxMultiCache[symbol] = { contracts, ts: now };
+            return contracts;
+        }
+    }
+
+    if (activeList.length > 0) {
+        const settled = await Promise.allSettled(activeList.map(exp => fetchSingleMcxExpiry(symbol, exp)));
+        const contracts = settled
+            .filter(r => r.status === 'fulfilled' && r.value)
+            .map(r => r.value)
+            .sort((a, b) => a.expiry.localeCompare(b.expiry));
+        if (contracts.length > 0) {
+            mcxMultiCache[symbol] = { contracts, ts: now };
+            return contracts;
+        }
+    }
+
+    return cachedMulti?.contracts || [];
+}
+
+async function fetchGrowwIndexFutures(slug, exchange) {
+    const now = Date.now();
+    const cached = growwFuturesCache.get(slug);
+    if (cached && (now - cached.ts) < 400) {
+        return cached.data;
+    }
+    try {
+        const url = `https://groww.in/v1/api/option_chain_service/v1/option_chain/derivatives/${encodeURIComponent(slug)}`;
         const r = await fetchWithTimeout(url, {
             headers: { 'User-Agent': UA, Accept: 'application/json', 'Cache-Control': 'no-cache' }
         }, 1800);
-        if (!r.ok) return null;
+        if (!r.ok) return cached?.data || { futures: [], expiryDates: [] };
         const j = await r.json();
-        if (j?.code === '200' && j?.data && toNum(j.data.lastPrice) > 0) {
-            const price = toNum(j.data.lastPrice);
-            const prev = toNum(j.data.prevClose);
-            const chg = Number.isFinite(toNum(j.data.change)) ? toNum(j.data.change) : (Number.isFinite(prev) ? price - prev : 0);
-            const pct = Number.isFinite(toNum(j.data.perChange)) ? toNum(j.data.perChange) : (prev > 0 ? (chg / prev) * 100 : 0);
-            mcxExpiryCache[symbol] = { expiry: exp, ts: now };
+        const rawFutures = Array.isArray(j?.futures) ? j.futures : [];
+        const expiryDates = Array.isArray(j?.optionChain?.expiryDetailsDto?.expiryDates)
+            ? j.optionChain.expiryDetailsDto.expiryDates.map(x => String(x).trim()).filter(Boolean)
+            : [];
+        const mState = getExchangeScheduleState(exchange);
+        const futures = rawFutures
+            .map(f => {
+                const lp = f?.livePrice || {};
+                const price = toNum(lp.ltp ?? lp.close);
+                if (!Number.isFinite(price) || price <= 0) return null;
+                const prev = toNum(lp.close);
+                const validPrev = Number.isFinite(prev) && prev > 0 ? prev : price;
+                const chg = Number.isFinite(toNum(lp.dayChange)) ? toNum(lp.dayChange) : (price - validPrev);
+                const pct = Number.isFinite(toNum(lp.dayChangePerc))
+                    ? toNum(lp.dayChangePerc)
+                    : (validPrev > 0 ? (chg / validPrev) * 100 : 0);
+                const expText = String(f.expiry || '').trim();
+                const isoExpiry = growwExpiryToIso(expText);
+                return {
+                    id: isoExpiry || String(f.contract || expText),
+                    contractCode: String(f.contract || ''),
+                    label: isoExpiry ? `${isoExpiry} (Fut)` : (expText ? `Fut ${expText}` : String(f.contract || 'Futures')),
+                    expiry: isoExpiry || expText,
+                    _sortMs: parseGrowwExpiryMs(expText),
+                    price: round2(price),
+                    prevClose: round2(validPrev),
+                    change: round2(chg),
+                    changePercent: round2(pct),
+                    exchange,
+                    marketState: mState,
+                    source: `${exchange} Futures`
+                };
+            })
+            .filter(Boolean)
+            .sort((a, b) => a._sortMs - b._sortMs)
+            .map(({ _sortMs, ...rest }) => rest);
+
+        if (futures.length > 0 || expiryDates.length > 0) {
+            const data = { futures, expiryDates };
+            growwFuturesCache.set(slug, { data, ts: now });
+            return data;
+        }
+    } catch {
+        // fallback to last known cached futures
+    }
+    return cached?.data || { futures: [], expiryDates: [] };
+}
+
+function getUpcomingYahooFutureSymbols(root, deliveryMonths, suffix, count = 4) {
+    const now = new Date();
+    const curYear = now.getUTCFullYear();
+    const curMonth = now.getUTCMonth() + 1;
+    const out = [];
+    for (let yOff = 0; yOff <= 2 && out.length < count; yOff++) {
+        const y = curYear + yOff;
+        const yr2 = String(y).slice(-2);
+        for (const m of deliveryMonths) {
+            if (yOff === 0 && m < curMonth) continue;
+            // COMEX Gold/Silver roll to the next active month prior to the delivery month's notice period
+            if (yOff === 0 && m === curMonth && (root === 'GC' || root === 'SI' || now.getUTCDate() > 20)) continue;
+            const code = MONTH_TO_CODE[m];
+            const isoDate = root === 'NQ'
+                ? getThirdFridayIso(y, m)
+                : getNthLastWeekdayIso(y, m, 3);
+            out.push({
+                yahooSym: `${root}${code}${yr2}.${suffix}`,
+                tvCode: `${root}${code}${y}`,
+                id: isoDate,
+                label: isoDate
+            });
+            if (out.length >= count) break;
+        }
+    }
+    return out;
+}
+
+function mergeFrontIntoYahooContracts(frontItem, futuresList, root, exchange, decimalsUnit) {
+    const contracts = [];
+    if (frontItem && Number.isFinite(Number(frontItem.price)) && Number(frontItem.price) > 0) {
+        const frontLabel = root === 'NQ' ? 'Spot (Auto)' : 'Front Month';
+        contracts.push({
+            id: 'FRONT',
+            label: frontLabel,
+            price: Number(frontItem.price),
+            prevClose: Number(frontItem.prevClose || frontItem.price),
+            change: Number(frontItem.change || 0),
+            changePercent: Number(frontItem.changePercent || 0),
+            exchange: frontItem.exchange || exchange,
+            marketState: frontItem.marketState || getExchangeScheduleState(exchange),
+            unit: decimalsUnit,
+            source: frontItem.source || exchange
+        });
+    }
+
+    for (const f of futuresList) {
+        if (root !== 'NQ' && contracts.length > 0 && Math.abs(f.price - contracts[0].price) < 0.0001 && Math.abs(f.prevClose - contracts[0].prevClose) < 0.0001) {
+            contracts[0].label = f.label;
+            contracts[0].id = f.id;
+            continue;
+        }
+        contracts.push(f);
+    }
+    return contracts;
+}
+
+async function fetchYahooFuturesList(cacheKey, root, deliveryMonths, suffix, exchange, decimalsUnit, extraPrefixLabel = '') {
+    const now = Date.now();
+    const cached = yahooFuturesContractsCache.get(cacheKey);
+    if (cached && (now - cached.ts) < 420) {
+        return cached.contracts;
+    }
+
+    const specs = getUpcomingYahooFutureSymbols(root, deliveryMonths, suffix, 4);
+    const settled = await Promise.allSettled(
+        specs.map(async spec => {
+            const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(spec.yahooSym)}?interval=1m&range=1d`;
+            const r = await fetchWithTimeout(url, {
+                headers: { 'User-Agent': UA, Accept: 'application/json' }
+            }, 1500);
+            if (!r.ok) return null;
+            const j = await r.json();
+            const meta = j?.chart?.result?.[0]?.meta;
+            const price = Number(meta?.regularMarketPrice);
+            if (!Number.isFinite(price) || price <= 0) return null;
+            const prev = Number(meta.previousClose !== undefined ? meta.previousClose : meta.chartPreviousClose);
+            const validPrev = Number.isFinite(prev) && prev > 0 ? prev : price;
+            const chg = price - validPrev;
+            const pct = validPrev > 0 ? (chg / validPrev) * 100 : 0;
+            const mState = getExchangeScheduleState(exchange);
             return {
+                id: spec.id,
+                label: extraPrefixLabel ? `${spec.label} ${extraPrefixLabel}` : spec.label,
                 price,
-                prevClose: Number.isFinite(prev) && prev > 0 ? prev : price,
+                prevClose: validPrev,
                 change: chg,
                 changePercent: pct,
-                expiry: j.data.EXPIRY || exp,
-                updatedTime: j.data.lastupdTime || '',
-                lastUpdRaw: String(j.data.lastupd || j.data.lastupdEpoch || ''),
-                source: 'MCX Live'
+                exchange,
+                marketState: mState,
+                unit: decimalsUnit,
+                source: `${exchange} Futures`
             };
-        }
-        return null;
-    };
+        })
+    );
 
-    if (cachedExp?.expiry && cachedExp.expiry >= todayIso && (now - cachedExp.ts) < 21600000) {
-        const hit = await tryExpiry(cachedExp.expiry);
-        if (hit) return hit;
-    }
+    const futuresList = settled
+        .filter(r => r.status === 'fulfilled' && r.value)
+        .map(r => r.value);
 
-    const candidates = getMcxCandidateExpiries(cachedExp?.expiry).slice(0, 24);
-    for (let i = 0; i < candidates.length; i += 6) {
-        const batch = candidates.slice(i, i + 6);
-        const results = await Promise.allSettled(batch.map(exp => tryExpiry(exp)));
-        const found = results.find(r => r.status === 'fulfilled' && r.value);
-        if (found) return found.value;
+    if (futuresList.length > 0) {
+        yahooFuturesContractsCache.set(cacheKey, { contracts: futuresList, ts: now });
+        return futuresList;
     }
-    return null;
+    return cached?.contracts || futuresList;
 }
 
 async function fetchYahooChart(symbol) {
@@ -284,8 +571,8 @@ async function fetchTradingViewScanner(market, tickers, columns = ['close', 'cha
             columns
         })
     }, 1500);
-    if (r.status === 429) {
-        entry.backoffUntil = now + 20000;
+    if (r.status === 429 || r.status === 403) {
+        entry.backoffUntil = now + 30000;
         tvScannerCache.set(cacheKey, entry);
         return entry.map;
     }
@@ -695,30 +982,42 @@ export async function getLiveMarketSnapshot() {
         growwNiftyRes,
         growwBankNiftyRes,
         growwSensexRes,
+        niftyFutRes,
+        bankNiftyFutRes,
+        sensexFutRes,
         bseOfficialRes,
         mcSensexRes,
         mcGiftNiftyRes,
-        mcxGoldRes,
-        mcxSilverRes,
+        mcxGoldAllRes,
+        mcxSilverAllRes,
         tvForexRes,
         tvFuturesRes,
-        tvGlobalRes
+        tvGlobalRes,
+        comexGoldFutRes,
+        comexSilverFutRes,
+        nqFutRes
     ] = await Promise.allSettled([
         fetchGrowwIndex('NSE', 'CASH', 'NIFTY'),
         fetchGrowwIndex('NSE', 'CASH', 'BANKNIFTY'),
         fetchGrowwIndex('BSE', 'CASH', '1'),
+        fetchGrowwIndexFutures('nifty', 'NSE'),
+        fetchGrowwIndexFutures('nifty-bank', 'NSE'),
+        fetchGrowwIndexFutures('sp-bse-sensex', 'BSE'),
         fetchBseOfficialSensex(),
         fetchMcSensex(),
         fetchGiftNifty(),
-        fetchMcxCommodity('GOLD'),
-        fetchMcxCommodity('SILVER'),
+        fetchMcxAllContracts('GOLD'),
+        fetchMcxAllContracts('SILVER'),
         fetchTradingViewScanner('forex', ['FX_IDC:USDINR']),
         fetchTradingViewScanner('futures', ['COMEX:GC1!', 'COMEX:SI1!'], ['close', 'change', 'change_abs']),
         fetchTradingViewScanner('global', [
             'NSE:NIFTY', 'BSE:SENSEX', 'NSE:BANKNIFTY',
             'NASDAQ:IXIC', 'DJ:DJI', 'SP:SPX', 'XETR:DAX',
             'TVC:NI225', 'HSI:HSI', 'SSE:000001', 'KRX:KOSPI'
-        ], ['close', 'change', 'change_abs'])
+        ], ['close', 'change', 'change_abs']),
+        fetchYahooFuturesList('comex_gold', 'GC', [2, 4, 6, 8, 10, 12], 'CMX', 'COMEX', '$/oz'),
+        fetchYahooFuturesList('comex_silver', 'SI', [3, 5, 7, 9, 12], 'CMX', 'COMEX', '$/oz'),
+        fetchYahooFuturesList('cme_nq', 'NQ', [3, 6, 9, 12], 'CME', 'NASDAQ', '', 'Fut')
     ]);
 
     const tvForex = tvForexRes.status === 'fulfilled' ? tvForexRes.value : new Map();
@@ -828,20 +1127,191 @@ export async function getLiveMarketSnapshot() {
         await Promise.allSettled(fallbacks);
     }
 
-    // 5. GOLD /10g (INR) & SILVER /1kg (INR)
-    const mcxGold = mcxGoldRes.status === 'fulfilled' ? mcxGoldRes.value : null;
-    const mcxSilver = mcxSilverRes.status === 'fulfilled' ? mcxSilverRes.value : null;
+    // 5. GOLD /10g (INR) & SILVER /1kg (INR) + Multi-Expiry Contracts
+    const mcxGoldContracts = mcxGoldAllRes.status === 'fulfilled' ? mcxGoldAllRes.value : [];
+    const mcxSilverContracts = mcxSilverAllRes.status === 'fulfilled' ? mcxSilverAllRes.value : [];
+    const mcxGold = mcxGoldContracts[0] || null;
+    const mcxSilver = mcxSilverContracts[0] || null;
 
     let gold = applyMcxLiveParity('GOLD', mcxGold, goldUsd, usdInr);
     let silver = applyMcxLiveParity('SILVER', mcxSilver, silverUsd, usdInr);
 
-    if (gold && goldUsd) gold = { ...gold, usd: goldUsd };
-    if (silver && silverUsd) silver = { ...silver, usd: silverUsd };
+    // Build COMEX Gold/Silver & NASDAQ Futures contracts cleanly from parallel fetches
+    const comexGoldContracts = mergeFrontIntoYahooContracts(
+        goldUsd,
+        comexGoldFutRes.status === 'fulfilled' ? comexGoldFutRes.value : [],
+        'GC', 'COMEX', '$/oz'
+    );
+    const comexSilverContracts = mergeFrontIntoYahooContracts(
+        silverUsd,
+        comexSilverFutRes.status === 'fulfilled' ? comexSilverFutRes.value : [],
+        'SI', 'COMEX', '$/oz'
+    );
+    const nqContracts = mergeFrontIntoYahooContracts(
+        nasdaq,
+        nqFutRes.status === 'fulfilled' ? nqFutRes.value : [],
+        'NQ', 'NASDAQ', ''
+    );
+
+    if (goldUsd && comexGoldContracts.length > 0) {
+        goldUsd = { ...goldUsd, contracts: comexGoldContracts };
+    }
+    if (silverUsd && comexSilverContracts.length > 0) {
+        silverUsd = { ...silverUsd, contracts: comexSilverContracts };
+    }
+    if (nasdaq && nqContracts.length > 0) {
+        nasdaq = { ...nasdaq, contracts: nqContracts };
+    }
+
+    if (gold) {
+        gold = {
+            ...gold,
+            ...(mcxGoldContracts.length > 0 ? { contracts: mcxGoldContracts } : {}),
+            ...(goldUsd ? { usd: goldUsd } : {})
+        };
+    }
+    if (silver) {
+        silver = {
+            ...silver,
+            ...(mcxSilverContracts.length > 0 ? { contracts: mcxSilverContracts } : {}),
+            ...(silverUsd ? { usd: silverUsd } : {})
+        };
+    }
+
+    const buildIndexWithFutures = (spotItem, futuresRes) => {
+        if (!spotItem) return null;
+        const deriv = futuresRes?.status === 'fulfilled' && futuresRes.value && typeof futuresRes.value === 'object'
+            ? futuresRes.value
+            : { futures: [], expiryDates: [] };
+        const futList = Array.isArray(deriv.futures) ? deriv.futures : [];
+        const expDates = Array.isArray(deriv.expiryDates) ? deriv.expiryDates : [];
+        if (futList.length === 0 && expDates.length === 0) return spotItem;
+
+        const futByIso = new Map();
+        futList.forEach(f => {
+            const key = f.expiry || f.id;
+            if (key) futByIso.set(key, f);
+        });
+
+        const contracts = [
+            {
+                id: 'SPOT',
+                label: 'Spot (Auto)',
+                price: spotItem.price,
+                prevClose: spotItem.prevClose,
+                change: spotItem.change,
+                changePercent: spotItem.changePercent,
+                exchange: spotItem.exchange,
+                marketState: spotItem.marketState,
+                source: spotItem.source
+            }
+        ];
+
+        const seenDates = new Set();
+        expDates.forEach(iso => {
+            seenDates.add(iso);
+            const fut = futByIso.get(iso);
+            if (fut) {
+                contracts.push(fut);
+            } else {
+                contracts.push({
+                    id: iso,
+                    label: iso,
+                    expiry: iso,
+                    price: spotItem.price,
+                    prevClose: spotItem.prevClose,
+                    change: spotItem.change,
+                    changePercent: spotItem.changePercent,
+                    exchange: spotItem.exchange,
+                    marketState: spotItem.marketState,
+                    source: spotItem.source
+                });
+            }
+        });
+
+        futList.forEach(f => {
+            const key = f.expiry || f.id;
+            if (!seenDates.has(key)) contracts.push(f);
+        });
+
+        return { ...spotItem, contracts };
+    };
+
+    nifty = buildIndexWithFutures(nifty, niftyFutRes);
+    sensex = buildIndexWithFutures(sensex, sensexFutRes);
+    banknifty = buildIndexWithFutures(banknifty, bankNiftyFutRes);
+
+    const niftyExpDates = (niftyFutRes?.status === 'fulfilled' && Array.isArray(niftyFutRes.value?.expiryDates))
+        ? niftyFutRes.value.expiryDates
+        : [];
+    let giftNiftyFinal = giftnifty;
+    if (giftNiftyFinal && niftyExpDates.length > 0) {
+        giftNiftyFinal = {
+            ...giftNiftyFinal,
+            contracts: [
+                {
+                    id: 'SPOT',
+                    label: 'Spot (Auto)',
+                    price: giftNiftyFinal.price,
+                    prevClose: giftNiftyFinal.prevClose,
+                    change: giftNiftyFinal.change,
+                    changePercent: giftNiftyFinal.changePercent,
+                    exchange: giftNiftyFinal.exchange,
+                    marketState: giftNiftyFinal.marketState,
+                    source: giftNiftyFinal.source
+                },
+                ...niftyExpDates.map(iso => ({
+                    id: iso,
+                    label: iso,
+                    expiry: iso,
+                    price: giftNiftyFinal.price,
+                    prevClose: giftNiftyFinal.prevClose,
+                    change: giftNiftyFinal.change,
+                    changePercent: giftNiftyFinal.changePercent,
+                    exchange: giftNiftyFinal.exchange,
+                    marketState: giftNiftyFinal.marketState,
+                    source: giftNiftyFinal.source
+                }))
+            ]
+        };
+    }
+
+    const hkexExps = getUpcomingHkexExpiries(4);
+    if (hangseng && hkexExps.length > 0) {
+        hangseng = {
+            ...hangseng,
+            contracts: [
+                {
+                    id: 'SPOT',
+                    label: 'Spot (Auto)',
+                    price: hangseng.price,
+                    prevClose: hangseng.prevClose,
+                    change: hangseng.change,
+                    changePercent: hangseng.changePercent,
+                    exchange: hangseng.exchange,
+                    marketState: hangseng.marketState,
+                    source: hangseng.source
+                },
+                ...hkexExps.map(iso => ({
+                    id: iso,
+                    label: iso,
+                    expiry: iso,
+                    price: hangseng.price,
+                    prevClose: hangseng.prevClose,
+                    change: hangseng.change,
+                    changePercent: hangseng.changePercent,
+                    exchange: hangseng.exchange,
+                    marketState: hangseng.marketState,
+                    source: hangseng.source
+                }))
+            ]
+        };
+    }
 
     // 6. All Global Indices Live Map
     const globalIndices = {
         '^NSEBANK': banknifty,
-        'GIFTNIFTY': giftnifty,
+        'GIFTNIFTY': giftNiftyFinal,
         '^DJI': decorateWithExchange(tvGlobal.get('DJ:DJI') || cachedExtraGlobal.dji, 'US', 'NYSE/US Feed'),
         '^GSPC': decorateWithExchange(tvGlobal.get('SP:SPX') || cachedExtraGlobal.gspc, 'US', 'US Feed'),
         '^IXIC': nasdaq,
@@ -858,7 +1328,7 @@ export async function getLiveMarketSnapshot() {
         nifty,
         sensex,
         banknifty,
-        giftnifty,
+        giftnifty: giftNiftyFinal,
         gold,
         silver,
         goldUsd,

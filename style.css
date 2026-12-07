@@ -614,6 +614,35 @@ body.sidebar-collapsed .rf-signout-icon-btn {
     text-overflow: ellipsis;
 }
 
+.index-expiry-row {
+    margin-top: auto;
+    padding-top: 0.3rem;
+    width: 100%;
+    min-width: 0;
+}
+
+.index-expiry-select {
+    width: 100%;
+    max-width: 100%;
+    padding: 0.32rem 0.52rem;
+    font-size: 0.78rem;
+    font-weight: 500;
+    font-family: inherit;
+    color: var(--text-primary);
+    background: var(--bg-input);
+    border: 1px solid var(--card-border);
+    border-radius: 8px;
+    cursor: pointer;
+    outline: none;
+    transition: border-color 0.15s ease, background 0.15s ease;
+    text-overflow: ellipsis;
+}
+
+.index-expiry-select:hover,
+.index-expiry-select:focus {
+    border-color: var(--accent-color);
+}
+
 /* Workspace Stage */
 .workspace-stage {
     flex: 1 1 auto;

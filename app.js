@@ -7753,8 +7753,9 @@ function renderOptionChainPanel(oc) {
     if (expEl) expEl.textContent = oc.expiry || '--';
     if (srcEl) srcEl.textContent = oc.source || '--';
 
-    // Sync top header NIFTY / SENSEX widget cleanly on 1s updates
-    if (oc.symbol === 'NIFTY' && Number(oc.spotPrice) > 0) {
+    // Sync top header NIFTY / SENSEX widget cleanly only when viewing Spot
+    const headerSel = window.__rfHeaderSelectedExpiries || {};
+    if (oc.symbol === 'NIFTY' && Number(oc.spotPrice) > 0 && (!headerSel.nifty || headerSel.nifty === 'SPOT')) {
         const nVal = document.getElementById('nifty-val');
         const nChg = document.getElementById('nifty-chg');
         if (nVal) nVal.textContent = Number(oc.spotPrice).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -7763,7 +7764,7 @@ function renderOptionChainPanel(oc) {
             nChg.textContent = `${sign}${Number(oc.spotChange).toFixed(2)} (${sign}${Number(oc.spotChangePct).toFixed(2)}%)`;
             nChg.style.color = oc.spotChange >= 0 ? 'var(--success-color)' : 'var(--danger-color)';
         }
-    } else if (oc.symbol === 'SENSEX' && Number(oc.spotPrice) > 0) {
+    } else if (oc.symbol === 'SENSEX' && Number(oc.spotPrice) > 0 && (!headerSel.sensex || headerSel.sensex === 'SPOT')) {
         const sVal = document.getElementById('sensex-val');
         const sChg = document.getElementById('sensex-chg');
         if (sVal) sVal.textContent = Number(oc.spotPrice).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -7874,52 +7875,175 @@ function updateRibbonStateBadge(stateId, item) {
     }
 }
 
+const HEADER_EXPIRY_STORAGE_KEY = 'rf_header_expiries';
+let lastLiveMarketPayload = null;
+window.__rfHeaderSelectedExpiries = (() => {
+    try {
+        const raw = localStorage.getItem(HEADER_EXPIRY_STORAGE_KEY);
+        const parsed = raw ? JSON.parse(raw) : {};
+        return (parsed && typeof parsed === 'object') ? parsed : {};
+    } catch (_) {
+        return {};
+    }
+})();
+
+function saveHeaderSelectedExpiries() {
+    try {
+        localStorage.setItem(HEADER_EXPIRY_STORAGE_KEY, JSON.stringify(window.__rfHeaderSelectedExpiries || {}));
+    } catch (_) {}
+}
+
+const HEADER_KEY_TO_OC_SYMBOL = {
+    nifty: 'NIFTY',
+    sensex: 'SENSEX',
+    banknifty: 'BANKNIFTY',
+    giftnifty: 'GIFTNIFTY',
+    gold: 'GOLD',
+    silver: 'SILVER',
+    goldUsd: 'GOLD',
+    silverUsd: 'SILVER',
+    nasdaq: 'NASDAQ',
+    hangseng: 'HANGSENG'
+};
+
+function syncMatchingOptionChainExpiry(key, value) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(String(value || ''))) return;
+    const ocSym = HEADER_KEY_TO_OC_SYMBOL[key];
+    if (!ocSym) return;
+    const cpSym = document.getElementById('cp-symbol-select')?.value;
+    const cpExp = document.getElementById('cp-expiry-select');
+    if (cpSym === ocSym && cpExp && Array.from(cpExp.options).some(o => o.value === value)) {
+        cpExp.value = value;
+        if (typeof window.fetchCallPutAndMmiData === 'function') window.fetchCallPutAndMmiData(true);
+    }
+    const ocSymEl = document.getElementById('oc-symbol-select');
+    const ocExp = document.getElementById('oc-expiry-select');
+    if (ocSymEl?.value === ocSym && ocExp && Array.from(ocExp.options).some(o => o.value === value)) {
+        ocExp.value = value;
+        if (window.RfOptionChain?.refresh) window.RfOptionChain.refresh(true);
+    }
+}
+
+function wireHeaderExpirySelectors() {
+    if (document.body.dataset.headerExpiryWired) return;
+    document.body.dataset.headerExpiryWired = '1';
+    document.addEventListener('change', (e) => {
+        const sel = e.target.closest('.index-expiry-select[data-expiry-key]');
+        if (!sel) return;
+        const key = sel.dataset.expiryKey;
+        if (!key) return;
+        window.__rfHeaderSelectedExpiries[key] = sel.value;
+        saveHeaderSelectedExpiries();
+        if (lastLiveMarketPayload && typeof window.applyLiveMarketPayload === 'function') {
+            window.applyLiveMarketPayload(lastLiveMarketPayload);
+        }
+        syncMatchingOptionChainExpiry(key, sel.value);
+    });
+    ['mousedown', 'click', 'dblclick', 'touchstart'].forEach(evtName => {
+        document.addEventListener(evtName, (e) => {
+            if (e.target.closest('.index-expiry-select')) {
+                e.stopPropagation();
+            }
+        }, true);
+    });
+}
+
+function resolveHeaderSelectedContract(key, item) {
+    if (!item) return null;
+    const select = document.getElementById(`${key}-expiry-select`);
+    const contracts = Array.isArray(item.contracts) ? item.contracts : [];
+    if (contracts.length === 0) {
+        if (select) {
+            const row = select.closest('.index-expiry-row');
+            if (row) row.classList.add('hidden');
+        }
+        return item;
+    }
+
+    const savedId = window.__rfHeaderSelectedExpiries?.[key];
+    let matched = contracts.find(c => String(c.id) === String(savedId));
+    if (!matched) matched = contracts[0];
+
+    if (select) {
+        const row = select.closest('.index-expiry-row');
+        if (row) row.classList.remove('hidden');
+        const sig = contracts.map(c => `${c.id}|${c.label}`).join(';');
+        if (select.dataset.contractsKey !== sig) {
+            select.dataset.contractsKey = sig;
+            select.innerHTML = contracts.map(c => `<option value="${escapeHtml(String(c.id))}">${escapeHtml(String(c.label))}</option>`).join('');
+        }
+        if (select.value !== String(matched.id)) {
+            select.value = String(matched.id);
+        }
+    }
+
+    return {
+        ...item,
+        ...matched,
+        contracts
+    };
+}
+
 window.applyLiveMarketPayload = function(d) {
     if (!d) return;
-    const gUsd = d.goldUsd || d.gold?.usd;
-    const sUsd = d.silverUsd || d.silver?.usd;
-    const bankNifty = d.banknifty || d.globalIndices?.['^NSEBANK'];
-    const giftNifty = d.giftnifty || d.globalIndices?.['GIFTNIFTY'];
+    lastLiveMarketPayload = d;
+    wireHeaderExpirySelectors();
 
-    // 1. Update global header ribbon cards every ~500ms (11 instruments including Bank Nifty, Gift Nifty, NASDAQ, Hang Seng)
-    updateTickerPair('nifty-val', 'nifty-chg', d.nifty, { decimals: 2 });
-    updateTickerPair('sensex-val', 'sensex-chg', d.sensex, { decimals: 2 });
-    updateTickerPair('banknifty-val', 'banknifty-chg', bankNifty, { decimals: 2 });
-    updateTickerPair('giftnifty-val', 'giftnifty-chg', giftNifty, { decimals: 2 });
-    updateTickerPair('gold-val', 'gold-chg', d.gold, { decimals: 2, prefix: '\u20b9' });
-    updateTickerPair('silver-val', 'silver-chg', d.silver, { decimals: 2, prefix: '\u20b9' });
-    updateTickerPair('gold-usd-val', 'gold-usd-chg', gUsd, { decimals: 2, prefix: '$' });
-    updateTickerPair('silver-usd-val', 'silver-usd-chg', sUsd, { decimals: 3, prefix: '$' });
+    const gUsdRaw = d.goldUsd || d.gold?.usd;
+    const sUsdRaw = d.silverUsd || d.silver?.usd;
+    const bankNiftyRaw = d.banknifty || d.globalIndices?.['^NSEBANK'];
+    const giftNiftyRaw = d.giftnifty || d.globalIndices?.['GIFTNIFTY'];
+
+    const activeNifty = resolveHeaderSelectedContract('nifty', d.nifty);
+    const activeSensex = resolveHeaderSelectedContract('sensex', d.sensex);
+    const activeBankNifty = resolveHeaderSelectedContract('banknifty', bankNiftyRaw);
+    const activeGiftNifty = resolveHeaderSelectedContract('giftnifty', giftNiftyRaw);
+    const activeGold = resolveHeaderSelectedContract('gold', d.gold);
+    const activeSilver = resolveHeaderSelectedContract('silver', d.silver);
+    const activeGoldUsd = resolveHeaderSelectedContract('goldUsd', gUsdRaw);
+    const activeSilverUsd = resolveHeaderSelectedContract('silverUsd', sUsdRaw);
+    const activeNasdaq = resolveHeaderSelectedContract('nasdaq', d.nasdaq);
+    const activeHangSeng = resolveHeaderSelectedContract('hangseng', d.hangseng);
+
+    // 1. Update global header ribbon cards every ~500ms (with selected expiry contract prices)
+    updateTickerPair('nifty-val', 'nifty-chg', activeNifty, { decimals: 2 });
+    updateTickerPair('sensex-val', 'sensex-chg', activeSensex, { decimals: 2 });
+    updateTickerPair('banknifty-val', 'banknifty-chg', activeBankNifty, { decimals: 2 });
+    updateTickerPair('giftnifty-val', 'giftnifty-chg', activeGiftNifty, { decimals: 2 });
+    updateTickerPair('gold-val', 'gold-chg', activeGold, { decimals: 2, prefix: '\u20b9' });
+    updateTickerPair('silver-val', 'silver-chg', activeSilver, { decimals: 2, prefix: '\u20b9' });
+    updateTickerPair('gold-usd-val', 'gold-usd-chg', activeGoldUsd, { decimals: 2, prefix: '$' });
+    updateTickerPair('silver-usd-val', 'silver-usd-chg', activeSilverUsd, { decimals: 3, prefix: '$' });
     updateTickerPair('usdinr-val', 'usdinr-chg', d.usdInr, { decimals: 3, prefix: '\u20b9' });
-    updateTickerPair('nasdaq-val', 'nasdaq-chg', d.nasdaq, { decimals: 2 });
-    updateTickerPair('hangseng-val', 'hangseng-chg', d.hangseng, { decimals: 2 });
+    updateTickerPair('nasdaq-val', 'nasdaq-chg', activeNasdaq, { decimals: 2 });
+    updateTickerPair('hangseng-val', 'hangseng-chg', activeHangSeng, { decimals: 2 });
 
-    updateRibbonStateBadge('nifty-state', d.nifty);
-    updateRibbonStateBadge('sensex-state', d.sensex);
-    updateRibbonStateBadge('banknifty-state', bankNifty);
-    updateRibbonStateBadge('giftnifty-state', giftNifty);
-    updateRibbonStateBadge('gold-state', d.gold);
-    updateRibbonStateBadge('silver-state', d.silver);
-    updateRibbonStateBadge('gold-usd-state', gUsd);
-    updateRibbonStateBadge('silver-usd-state', sUsd);
+    updateRibbonStateBadge('nifty-state', activeNifty);
+    updateRibbonStateBadge('sensex-state', activeSensex);
+    updateRibbonStateBadge('banknifty-state', activeBankNifty);
+    updateRibbonStateBadge('giftnifty-state', activeGiftNifty);
+    updateRibbonStateBadge('gold-state', activeGold);
+    updateRibbonStateBadge('silver-state', activeSilver);
+    updateRibbonStateBadge('gold-usd-state', activeGoldUsd);
+    updateRibbonStateBadge('silver-usd-state', activeSilverUsd);
     updateRibbonStateBadge('usdinr-state', d.usdInr);
-    updateRibbonStateBadge('nasdaq-state', d.nasdaq);
-    updateRibbonStateBadge('hangseng-state', d.hangseng);
+    updateRibbonStateBadge('nasdaq-state', activeNasdaq);
+    updateRibbonStateBadge('hangseng-state', activeHangSeng);
 
     // 1B. Push live WebSocket tick immediately into active Candle Chart (normal tab, fullscreen, or new-tab fullscreen)
     if (typeof updateActiveBenchmarkCandleFromStream === 'function') {
-        updateActiveBenchmarkCandleFromStream(d, { gUsd, sUsd, bankNifty, giftNifty });
+        updateActiveBenchmarkCandleFromStream(d, { gUsd: gUsdRaw, sUsd: sUsdRaw, bankNifty: bankNiftyRaw, giftNifty: giftNiftyRaw });
     }
 
     // 2. Update Call Put tab live strip (including separate INR & USD Gold/Silver cards, NASDAQ & HANG SENG)
-    updateTickerPair('cp-live-nifty-val', 'cp-live-nifty-chg', d.nifty, { decimals: 2 });
-    updateTickerPair('cp-live-sensex-val', 'cp-live-sensex-chg', d.sensex, { decimals: 2 });
-    updateTickerPair('cp-live-gold-val', 'cp-live-gold-chg', d.gold, { decimals: 2, prefix: '\u20b9' });
-    updateTickerPair('cp-live-silver-val', 'cp-live-silver-chg', d.silver, { decimals: 2, prefix: '\u20b9' });
-    updateTickerPair('cp-live-gold-usd-val', 'cp-live-gold-usd-chg', gUsd, { decimals: 2, prefix: '$' });
-    updateTickerPair('cp-live-silver-usd-val', 'cp-live-silver-usd-chg', sUsd, { decimals: 3, prefix: '$' });
-    updateTickerPair('cp-live-nasdaq-val', 'cp-live-nasdaq-chg', d.nasdaq, { decimals: 2 });
-    updateTickerPair('cp-live-hangseng-val', 'cp-live-hangseng-chg', d.hangseng, { decimals: 2 });
+    updateTickerPair('cp-live-nifty-val', 'cp-live-nifty-chg', activeNifty, { decimals: 2 });
+    updateTickerPair('cp-live-sensex-val', 'cp-live-sensex-chg', activeSensex, { decimals: 2 });
+    updateTickerPair('cp-live-gold-val', 'cp-live-gold-chg', activeGold, { decimals: 2, prefix: '\u20b9' });
+    updateTickerPair('cp-live-silver-val', 'cp-live-silver-chg', activeSilver, { decimals: 2, prefix: '\u20b9' });
+    updateTickerPair('cp-live-gold-usd-val', 'cp-live-gold-usd-chg', activeGoldUsd, { decimals: 2, prefix: '$' });
+    updateTickerPair('cp-live-silver-usd-val', 'cp-live-silver-usd-chg', activeSilverUsd, { decimals: 3, prefix: '$' });
+    updateTickerPair('cp-live-nasdaq-val', 'cp-live-nasdaq-chg', activeNasdaq, { decimals: 2 });
+    updateTickerPair('cp-live-hangseng-val', 'cp-live-hangseng-chg', activeHangSeng, { decimals: 2 });
 
     // 2B. If Global Indices tab is active and globalIndices arrived, stream live 500ms updates into Global Indices rows
     if (d.globalIndices && isTabActive('tab-global-indices') && typeof globalIndicesConfig !== 'undefined' && typeof renderGlobalIndicesRows === 'function') {
@@ -7951,10 +8075,10 @@ window.applyLiveMarketPayload = function(d) {
         const el = document.getElementById(id);
         if (el && text) el.textContent = text;
     };
-    if (d.gold?.source) setElText('cp-live-gold-src', d.gold.source);
-    if (d.silver?.source) setElText('cp-live-silver-src', d.silver.source);
-    if (gUsd?.source) setElText('cp-live-gold-usd-src', gUsd.source);
-    if (sUsd?.source) setElText('cp-live-silver-usd-src', sUsd.source);
+    if (activeGold?.source) setElText('cp-live-gold-src', activeGold.source);
+    if (activeSilver?.source) setElText('cp-live-silver-src', activeSilver.source);
+    if (activeGoldUsd?.source) setElText('cp-live-gold-usd-src', activeGoldUsd.source);
+    if (activeSilverUsd?.source) setElText('cp-live-silver-usd-src', activeSilverUsd.source);
 
     // 3. Update SENSEX 30 & NSE Market Advance/Decline (nseindia.com/market-data/decline)
     const sBreadth = d.breadth?.sensex30;
@@ -8245,9 +8369,11 @@ window.openSymbolInCandleChart = function(symbol) {
 };
 
 function wireLivePositionChartDblClick() {
+    wireHeaderExpirySelectors();
     if (document.body.dataset.livePosDblClickWired) return;
     document.body.dataset.livePosDblClickWired = '1';
     document.addEventListener('dblclick', (e) => {
+        if (e.target.closest('.index-expiry-select, .index-expiry-row')) return;
         const trigger = e.target.closest('.live-chart-trigger[data-chart-symbol]');
         if (!trigger) return;
         const sym = trigger.dataset.chartSymbol;
