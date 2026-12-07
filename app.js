@@ -76,8 +76,8 @@ let state = {
 };
 window.state = state;
 
-// Live tick TTL: 450ms (~2x/sec real-time refresh across all stocks & indices), 15s backoff on failed symbols
-const PRICE_CACHE_TTL_MS = 450;
+// Live tick TTL: 400ms (2x/sec real-time refresh across all stocks & indices), 15s backoff on failed symbols
+const PRICE_CACHE_TTL_MS = 400;
 const FAILED_SYMBOL_TTL_MS = 15 * 1000;
 const FETCH_TIMEOUT_MS = 6000;
 const yahooResponseCache = new Map();     // ticker -> { data, timestamp }
@@ -283,7 +283,7 @@ function startDashboardAfterLogin() {
         window.RfTerminalUI.connectMarketStream();
     }
 
-    // Live 2x/sec (~500ms) feed fallback for NIFTY 50, SENSEX, GOLD/10g (INR & USD), SILVER/1kg (INR & USD), NASDAQ, HANG SENG & Advance/Decline
+    // Live 2x/sec (500ms) feed fallback for NIFTY 50, SENSEX, GOLD/10g (INR & USD), SILVER/1kg (INR & USD), NASDAQ, HANG SENG & Advance/Decline
     if (typeof fetchLiveMarket1s === 'function') {
         fetchLiveMarket1s();
     }
@@ -295,10 +295,10 @@ function startDashboardAfterLogin() {
         }, 500);
     }
 
-    // Fetch segment indices (Large/Mid/Small Cap leader) every 15s without overwriting 2x/s header prices
+    // Fetch segment indices (Large/Mid/Small Cap leader) every 2s via live NSE/Groww
     fetchMarketIndices();
     if (!marketIndicesTimer) {
-        marketIndicesTimer = setInterval(fetchMarketIndices, 15000);
+        marketIndicesTimer = setInterval(fetchMarketIndices, 2000);
     }
 
     // Central 2x/sec (500ms) live price updater for ALL active stock/index tabs (guarded by in-flight flag)
@@ -388,7 +388,7 @@ function startDashboardAfterLogin() {
         }, 500);
     }
 
-    // 2x/sec live updater for કોલ પુટ (Call Put) Option Chain & Tickertape Market Mood Index
+    // 2x/sec (500ms) live updater for કોલ પુટ (Call Put) Option Chain & Tickertape Market Mood Index
     if (!callPutTimer) {
         callPutTimer = setInterval(() => {
             if (!isTabActive('tab-call-put')) return;
@@ -408,7 +408,7 @@ function startDashboardAfterLogin() {
         }, 500);
     }
 
-    // Live 2x/sec (~500ms) candle updater for active Candle Chart tab or open Research/Price modals
+    // Live 2x/sec (500ms) candle updater for active Candle Chart tab or open Research/Price modals
     if (!candle1sTimer) {
         candle1sTimer = setInterval(() => {
             if (typeof refreshVisibleCandles1s === 'function') {
@@ -7728,11 +7728,16 @@ function renderOptionChainPanel(oc) {
     const expEl = document.getElementById('cp-active-expiry');
     const srcEl = document.getElementById('cp-feed-source');
 
+    const isUsd = String(oc.currency || 'INR').toUpperCase() === 'USD';
+    const curSym = isUsd ? '$' : '₹';
+    const numLocale = isUsd ? 'en-US' : 'en-IN';
+
     if (spotEl) {
-        spotEl.textContent = Number(oc.spotPrice).toLocaleString('en-IN', {
+        const formattedSpot = Number(oc.spotPrice).toLocaleString(numLocale, {
             minimumFractionDigits: 2,
             maximumFractionDigits: 2
         });
+        spotEl.textContent = isUsd ? `$${formattedSpot}` : formattedSpot;
     }
     if (spotChgEl) {
         if (oc.spotChange !== null && oc.spotChange !== undefined && oc.spotChangePct !== null) {
@@ -7744,7 +7749,7 @@ function renderOptionChainPanel(oc) {
             spotChgEl.style.color = '#94a3b8';
         }
     }
-    if (atmEl) atmEl.textContent = Number(oc.atmStrike).toLocaleString('en-IN');
+    if (atmEl) atmEl.textContent = `${isUsd ? '$' : ''}${Number(oc.atmStrike).toLocaleString(numLocale)}`;
     if (expEl) expEl.textContent = oc.expiry || '--';
     if (srcEl) srcEl.textContent = oc.source || '--';
 
@@ -7814,11 +7819,11 @@ function renderOptionChainPanel(oc) {
                     <td style="text-align:center; font-weight:700; color:${r.isAtm ? '#22d3ee' : '#cbd5e1'};">${r.levelLabel}</td>
                     <td class="${ceBg}">${zonePill(r.callMoneyness)}</td>
                     <td class="${ceBg}" style="text-align:right; color:#cbd5e1;">${formatCpCompact(r.ceOi)}</td>
-                    <td class="${ceBg}" style="text-align:right; font-weight:600; color:#93c5fd;">₹${Number(r.ceLtp).toFixed(2)}</td>
+                    <td class="${ceBg}" style="text-align:right; font-weight:600; color:#93c5fd;">${curSym}${Number(r.ceLtp).toFixed(2)}</td>
                     <td class="${ceBg}" style="text-align:right; font-weight:700; color:#ffffff;">${formatCpExact(r.ceVolume)}</td>
-                    <td style="text-align:center; font-weight:700; color:${r.isAtm ? '#22d3ee' : '#f8fafc'}; background:#162033;">${Number(r.strike).toLocaleString('en-IN')}</td>
+                    <td style="text-align:center; font-weight:700; color:${r.isAtm ? '#22d3ee' : '#f8fafc'}; background:#162033;">${isUsd ? '$' : ''}${Number(r.strike).toLocaleString(numLocale)}</td>
                     <td class="${peBg}" style="text-align:right; font-weight:700; color:#ffffff;">${formatCpExact(r.peVolume)}</td>
-                    <td class="${peBg}" style="text-align:right; font-weight:600; color:#d8b4fe;">₹${Number(r.peLtp).toFixed(2)}</td>
+                    <td class="${peBg}" style="text-align:right; font-weight:600; color:#d8b4fe;">${curSym}${Number(r.peLtp).toFixed(2)}</td>
                     <td class="${peBg}" style="text-align:right; color:#cbd5e1;">${formatCpCompact(r.peOi)}</td>
                     <td class="${peBg}">${zonePill(r.putMoneyness)}</td>
                 </tr>
@@ -7996,11 +8001,13 @@ window.fetchLiveMarket1s = async function(force = false) {
     }
 };
 
+let cpRequestSeq = 0;
 window.fetchCallPutAndMmiData = async function(isManual = false) {
     if (isManual && typeof fetchLiveMarket1s === 'function') {
         fetchLiveMarket1s();
     }
-    if (isCallPutFetchInFlight) return;
+    if (isCallPutFetchInFlight && !isManual) return;
+    const mySeq = ++cpRequestSeq;
     isCallPutFetchInFlight = true;
 
     const symSelect = document.getElementById('cp-symbol-select');
@@ -8018,10 +8025,12 @@ window.fetchCallPutAndMmiData = async function(isManual = false) {
             fetchWithTimeout('/api/mmi', { cache: 'no-store' }, 4500)
         ]);
 
+        if (mySeq !== cpRequestSeq) return;
         const errors = [];
 
         if (ocSettled.status === 'fulfilled' && ocSettled.value.ok) {
             const ocJson = await ocSettled.value.json();
+            if (mySeq !== cpRequestSeq) return;
             renderOptionChainPanel(ocJson);
         } else {
             errors.push(`Option Chain (${symbol}) unavailable`);
@@ -8029,6 +8038,7 @@ window.fetchCallPutAndMmiData = async function(isManual = false) {
 
         if (mmiSettled.status === 'fulfilled' && mmiSettled.value.ok) {
             const mmiJson = await mmiSettled.value.json();
+            if (mySeq !== cpRequestSeq) return;
             renderMmiPanel(mmiJson);
         } else {
             errors.push('Market Mood Index (tickertape.in) unavailable');
@@ -8045,16 +8055,18 @@ window.fetchCallPutAndMmiData = async function(isManual = false) {
 
         if (updatedEl) {
             const nowStr = new Date().toLocaleTimeString('en-IN', { hour12: false });
-            updatedEl.textContent = `1s Live • ${nowStr}`;
+            updatedEl.textContent = `2x/s Live • ${nowStr}`;
         }
 
         if (isManual && errors.length === 0 && typeof showNotification === 'function') {
             showNotification(`${symbol} કોલ-પુટ અને MMI અપડેટ થઈ ગયું`, 'success');
         }
     } catch (err) {
-        console.warn('[Call Put 1s Update]', err.message);
+        console.warn('[Call Put 2x/s Update]', err.message);
     } finally {
-        isCallPutFetchInFlight = false;
+        if (mySeq === cpRequestSeq) {
+            isCallPutFetchInFlight = false;
+        }
     }
 };
 
@@ -10322,7 +10334,7 @@ window.renderModalCandleChart = async function(modalKey, symbol, canvasId, fallb
         const last = series.candles[series.candles.length - 1];
         if (readoutEl && last) {
             const nowStr = new Date().toLocaleTimeString('en-IN', { hour12: false });
-            readoutEl.textContent = `${st.companyName} (${symbol}) • ${st.interval.toUpperCase()} • 1s Live ${nowStr} | O:${last.open.toFixed(2)} H:${last.high.toFixed(2)} L:${last.low.toFixed(2)} C:${last.close.toFixed(2)}`;
+            readoutEl.textContent = `${st.companyName} (${symbol}) • ${st.interval.toUpperCase()} • 2x/s Live ${nowStr} | O:${last.open.toFixed(2)} H:${last.high.toFixed(2)} L:${last.low.toFixed(2)} C:${last.close.toFixed(2)}`;
         }
     } catch (err) {
         if (Array.isArray(fallbackCandles) && fallbackCandles.length > 0) {
@@ -10733,7 +10745,7 @@ window.refreshVisibleCandles1s = async function() {
                 if (readoutEl && (!canvas || !canvas.__ccIsHovering || !canvas.__ccIsHovering())) {
                     const last = job.state.candles[job.state.candles.length - 1];
                     if (last) {
-                        readoutEl.textContent = `${symKey} (${job.state.interval.toUpperCase()}) • 1s Live ${nowStr} | O:${last.open.toFixed(2)} H:${last.high.toFixed(2)} L:${last.low.toFixed(2)} C:${last.close.toFixed(2)}`;
+                        readoutEl.textContent = `${symKey} (${job.state.interval.toUpperCase()}) • 2x/s Live ${nowStr} | O:${last.open.toFixed(2)} H:${last.high.toFixed(2)} L:${last.low.toFixed(2)} C:${last.close.toFixed(2)}`;
                     }
                 }
                 // Sync modal live price badge in real time every second
@@ -12289,7 +12301,7 @@ window.fetchOptionTipsData = async function(force = false, immediate = false) {
                 second: '2-digit',
                 hour12: false
             });
-            timeEl.textContent = `1s Live · ${nowStr} IST`;
+            timeEl.textContent = `2x/s Live · ${nowStr} IST`;
         }
 
         renderOptionTipsSummary(data);
@@ -12306,7 +12318,7 @@ window.fetchOptionTipsData = async function(force = false, immediate = false) {
         });
     } catch (err) {
         const timeEl = document.getElementById('ot-live-time');
-        if (timeEl) timeEl.textContent = 'Retrying 1s...';
+        if (timeEl) timeEl.textContent = 'Retrying 2x/s...';
         if (optionTipsState.tips.length === 0) {
             const tbody = document.getElementById('option-tips-tbody');
             if (tbody) {

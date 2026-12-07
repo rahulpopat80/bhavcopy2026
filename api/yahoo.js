@@ -9,6 +9,7 @@ import { getLiveMarketSnapshot } from './live-market.js';
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36';
 const tickMicroCache = new Map();
 const prevCloseMetaCache = new Map();
+let nseIndicesCache = { map: null, ts: 0 };
 const mcxExpiryCache = {
     GOLD: { expiry: '', ts: 0 },
     SILVER: { expiry: '', ts: 0 }
@@ -24,6 +25,9 @@ function normalizeUpstreamSymbol(rawSym) {
     if (s === 'NIFTY' || s === 'NIFTY 50' || s === 'NIFTY50') return '^NSEI';
     if (s === 'SENSEX' || s === 'BSE SENSEX' || s === 'BSESN') return '^BSESN';
     if (s === 'BANKNIFTY' || s === 'BANK NIFTY' || s === 'NIFTY BANK') return '^NSEBANK';
+    if (s === 'FINNIFTY' || s === 'FIN NIFTY' || s === 'NIFTY FIN SERVICE') return 'FINNIFTY';
+    if (s === 'MIDCPNIFTY' || s === 'MIDCP NIFTY' || s === 'NIFTY MID SELECT') return 'MIDCPNIFTY';
+    if (s === 'BANKEX' || s === 'BSE BANKEX') return 'BANKEX';
     if (s === 'GIFTNIFTY' || s === 'GIFT NIFTY' || s === 'GIFT_NIFTY' || s === 'IN;GSX' || s === 'SGXNIFTY') return 'GIFTNIFTY';
     if (s === '^CRSMID' || s === 'NIFTY MIDCAP 100' || s === 'NIFTY MID 100') return 'NIFTY_MIDCAP_100.NS';
     if (s === 'GOLD_INR' || s === 'GOLD INR' || s === 'MCX GOLD' || s === 'GOLD /10G' || s === 'GOLD / 10G' || s === 'GOLD (₹)') return 'GOLD_INR';
@@ -724,7 +728,10 @@ async function fetchFastTickForSymbol(nsSymbol) {
         '^NSEI': { ex: 'NSE', seg: 'CASH', sym: 'NIFTY', name: 'NIFTY 50', snapKey: 'nifty' },
         '^BSESN': { ex: 'BSE', seg: 'CASH', sym: '1', name: 'SENSEX', snapKey: 'sensex' },
         '^NSEBANK': { ex: 'NSE', seg: 'CASH', sym: 'BANKNIFTY', name: 'BANK NIFTY', snapKey: 'banknifty' },
-        '^CNX100': { ex: 'NSE', seg: 'CASH', sym: 'NIFTY100', name: 'NIFTY 100', snapKey: null }
+        '^CNX100': { ex: 'NSE', seg: 'CASH', sym: 'NIFTY100', name: 'NIFTY 100', snapKey: null },
+        'FINNIFTY': { ex: 'NSE', seg: 'CASH', sym: 'FINNIFTY', name: 'FIN NIFTY', snapKey: null },
+        'MIDCPNIFTY': { ex: 'NSE', seg: 'CASH', sym: 'MIDCPNIFTY', name: 'MIDCAP NIFTY', snapKey: null },
+        'BANKEX': { ex: 'BSE', seg: 'CASH', sym: '14', name: 'BSE BANKEX', snapKey: null }
     };
     const growwCfg = growwMap[nsSymbol];
     if (growwCfg) {
@@ -773,6 +780,44 @@ async function fetchFastTickForSymbol(nsSymbol) {
                 return fastPayload;
             }
         }
+    }
+
+    // 3b. Official NSE allIndices live fast path for Midcap 100 & Smallcap 100
+    if (nsSymbol === 'NIFTY_MIDCAP_100.NS' || nsSymbol === '^CNXSC') {
+        try {
+            const now = Date.now();
+            if (!nseIndicesCache.map || (now - nseIndicesCache.ts) > 1500) {
+                const nRes = await fetchWithTimeout('https://www.nseindia.com/api/allIndices', {
+                    headers: { 'User-Agent': UA, Accept: 'application/json', Referer: 'https://www.nseindia.com/market-data/live-market-indices' }
+                }, 1600);
+                if (nRes.ok) {
+                    const nj = await nRes.json();
+                    const m = new Map();
+                    for (const row of (nj?.data || [])) {
+                        if (row?.index) m.set(String(row.index).toUpperCase(), row);
+                    }
+                    if (m.size > 0) nseIndicesCache = { map: m, ts: now };
+                }
+            }
+            const targetKey = nsSymbol === 'NIFTY_MIDCAP_100.NS' ? 'NIFTY MIDCAP 100' : 'NIFTY SMALLCAP 100';
+            const row = nseIndicesCache.map?.get(targetKey);
+            const p = Number(row?.last);
+            const prev = Number(row?.previousClose);
+            if (Number.isFinite(p) && p > 0) {
+                const nowSec = Math.floor(Date.now() / 1000);
+                const fastPayload = buildTickResponse(
+                    nsSymbol,
+                    targetKey,
+                    p,
+                    Number.isFinite(prev) && prev > 0 ? prev : p,
+                    nowSec,
+                    0,
+                    { time: nowSec, open: p, high: p, low: p, close: p, volume: 0 }
+                );
+                tickMicroCache.set(nsSymbol, { ts: Date.now(), payload: fastPayload });
+                return fastPayload;
+            }
+        } catch (_) {}
     }
 
     // 4. Groww live NSE/BSE cash equity fast path (RELIANCE.NS, 500325.BO, etc.)
@@ -928,10 +973,11 @@ export default async function handler(req, res) {
         const upstreamTarget = nsSymbol === 'GOLD_INR' ? 'GC=F' : (nsSymbol === 'SILVER_INR' ? 'SI=F' : nsSymbol);
         const upstreamRange = rawRange ? String(rawRange).trim() : defaultRange;
 
-        const [response, mcxRes, liveFxRes] = await Promise.all([
+        const [response, mcxRes, liveFxRes, fastTickRes] = await Promise.all([
             fetchYahooFromHosts(upstreamTarget, upstreamRange, upstreamInterval, 6000),
             isInrMetal ? fetchMcxCommodityPrice(nsSymbol === 'GOLD_INR' ? 'GOLD' : 'SILVER').catch(() => null) : Promise.resolve(null),
-            isInrMetal ? fetchTradingViewUsdInr().catch(() => null) : Promise.resolve(null)
+            isInrMetal ? fetchTradingViewUsdInr().catch(() => null) : Promise.resolve(null),
+            !isInrMetal ? fetchFastTickForSymbol(nsSymbol).catch(() => null) : Promise.resolve(null)
         ]);
 
         if (!response.ok) {
@@ -943,9 +989,18 @@ export default async function handler(req, res) {
         if (firstResult) {
             let candles = extractCleanCandles(firstResult, requestedInterval, upstreamTarget);
             const meta = firstResult.meta || {};
-            let livePrice = Number.isFinite(Number(meta.regularMarketPrice))
-                ? Number(meta.regularMarketPrice)
-                : (candles.length > 0 ? candles[candles.length - 1].close : null);
+            let livePrice = Number.isFinite(Number(fastTickRes?.livePrice)) && Number(fastTickRes.livePrice) > 0
+                ? Number(fastTickRes.livePrice)
+                : (Number.isFinite(Number(meta.regularMarketPrice))
+                    ? Number(meta.regularMarketPrice)
+                    : (candles.length > 0 ? candles[candles.length - 1].close : null));
+
+            if (!isInrMetal && Number.isFinite(livePrice) && livePrice > 0 && candles.length > 0) {
+                const lastC = candles[candles.length - 1];
+                lastC.close = livePrice;
+                lastC.high = Math.max(lastC.high, livePrice);
+                lastC.low = Math.min(lastC.low, livePrice);
+            }
 
             if (isInrMetal && candles.length > 0) {
                 const comexRef = livePrice || candles[candles.length - 1].close;
@@ -975,12 +1030,15 @@ export default async function handler(req, res) {
             data.resolvedSymbol = nsSymbol;
             data.companyName = isInrMetal
                 ? (nsSymbol === 'GOLD_INR' ? 'GOLD MCX / 10g (INR ₹)' : 'SILVER MCX / 1kg (INR ₹)')
-                : (nsSymbol === 'INR=X' ? 'USD / INR ($ - ₹)' : String(meta.longName || meta.shortName || '').trim());
+                : (nsSymbol === 'INR=X' ? 'USD / INR ($ - ₹)' : String(fastTickRes?.companyName || meta.longName || meta.shortName || '').trim());
             data.visibleStartTime = computeVisibleStartTime(candles, requestedInterval);
             data.livePrice = livePrice;
+            const fastPrev = Number(fastTickRes?.prevClose);
             const metaPrev = Number(meta.previousClose !== undefined ? meta.previousClose : meta.chartPreviousClose);
-            data.prevClose = Number.isFinite(metaPrev) && metaPrev > 0 ? metaPrev : (candles.length > 1 ? candles[candles.length - 2].close : livePrice);
-            data.liveTime = Number(meta.regularMarketTime) || (candles.length > 0 ? candles[candles.length - 1].time : null);
+            data.prevClose = Number.isFinite(fastPrev) && fastPrev > 0
+                ? fastPrev
+                : (Number.isFinite(metaPrev) && metaPrev > 0 ? metaPrev : (candles.length > 1 ? candles[candles.length - 2].close : livePrice));
+            data.liveTime = Number(fastTickRes?.liveTime) || Number(meta.regularMarketTime) || (candles.length > 0 ? candles[candles.length - 1].time : null);
         }
         return res.status(200).json(data);
     } catch (error) {

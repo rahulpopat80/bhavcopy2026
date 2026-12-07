@@ -1,5 +1,5 @@
 // FIX: Bumped cache version so updated app.js/index.html/style.css are served immediately
-const CACHE_NAME = 'rahul-finance-cache-v29-20261205';
+const CACHE_NAME = 'rahul-finance-cache-v31-20261207';
 const ASSETS_TO_CACHE = [
   './',
   './index.html',

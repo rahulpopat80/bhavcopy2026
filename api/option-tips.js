@@ -108,11 +108,11 @@ export const BROKER_DIRECTORY = [
 ];
 
 const BROKER_FEEDS_TTL_MS = 3 * 60 * 1000;
-const NSE_ALL_TTL_MS = 800;
+const NSE_ALL_TTL_MS = 400;
 const NSE_TECH_TTL_MS = 10 * 1000;
-const CORE_LIVE_TTL_MS = 750;
+const CORE_LIVE_TTL_MS = 350;
 const SPOT_CANDLES_TTL_MS = 10 * 1000;
-const QUOTE_TTL_MS = 850;
+const QUOTE_TTL_MS = 400;
 const ANCHOR_TTL_MS = 4 * 60 * 60 * 1000;
 const EXIT_RETENTION_MS = 6 * 60 * 60 * 1000;
 const MAX_RECENT_EXITS = 30;

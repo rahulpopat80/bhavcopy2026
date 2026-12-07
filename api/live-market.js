@@ -1,11 +1,11 @@
 // Vercel Serverless Function: /api/live-market.js
 // Unified ultra-fast live feed (150ms micro-cache) for 2x/second (500ms) polling:
-// - NIFTY 50, SENSEX (Groww + TradingView + Moneycontrol)
-// - GOLD / 10g (INR) & SILVER / 1kg (INR) (MCX Live + real-time FX/Bullion parity delta between MCX ticks)
-// - GOLD ($ USD) & SILVER ($ USD) (Swissquote BBO + TradingView TVC/OANDA Spot)
-// - DOLLAR ($ - ₹ USD/INR) (TradingView PEPPERSTONE:USDINR + Yahoo fallback)
-// - NASDAQ (^IXIC) & HANG SENG (^HSI) + full Global Indices (TradingView global/scan)
-// - Market Advance & Decline (NSE breadth runs strictly in non-blocking background every 15s)
+// - NIFTY 50, SENSEX, BANK NIFTY (Groww + NSE/BSE + Moneycontrol)
+// - GOLD / 10g (INR) & SILVER / 1kg (INR) (MCX Live + real-time FX/Bullion parity fallback)
+// - GOLD ($ USD) & SILVER ($ USD) (COMEX GC1!/SI1! + Yahoo GC=F/SI=F)
+// - DOLLAR ($ - ₹ USD/INR) (FX_IDC:USDINR + Yahoo INR=X)
+// - NASDAQ (^IXIC), HANG SENG (^HSI), GIFT NIFTY (NSEIX) + Global Indices
+// - Market Advance & Decline (NSE breadth runs strictly in non-blocking background every 2.5s)
 
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36';
 
@@ -268,7 +268,7 @@ async function fetchTradingViewScanner(market, tickers, columns = ['close', 'cha
     const cacheKey = `${market}:${tickers.length}`;
     const entry = tvScannerCache.get(cacheKey) || { map: new Map(), ts: 0, backoffUntil: 0 };
     const now = Date.now();
-    const minIntervalMs = 3000;
+    const minIntervalMs = 450;
     if (now < entry.backoffUntil) {
         return entry.map;
     }
@@ -429,7 +429,7 @@ async function fetchMcSensex() {
 let cachedGiftNifty = { data: null, ts: 0 };
 async function fetchGiftNifty() {
     const now = Date.now();
-    if (cachedGiftNifty.data && (now - cachedGiftNifty.ts) < 900) {
+    if (cachedGiftNifty.data && (now - cachedGiftNifty.ts) < 350) {
         return cachedGiftNifty.data;
     }
     try {
@@ -469,10 +469,10 @@ async function fetchGiftNifty() {
     }
 }
 
-// Non-blocking background fetcher for NSE Advance/Decline (never stalls 500ms live stream)
+// Non-blocking background fetcher for NSE Advance/Decline & Official NSE indices (never stalls 500ms live stream)
 function triggerBackgroundNseBreadth() {
     const now = Date.now();
-    if (cachedBreadth.inFlight || (now - cachedBreadth.ts) < 15000) return;
+    if (cachedBreadth.inFlight || (now - cachedBreadth.ts) < 2500) return;
 
     cachedBreadth.inFlight = (async () => {
         try {
@@ -540,7 +540,7 @@ function triggerBackgroundNseBreadth() {
 // Background fetcher for Global Indices (covers Yahoo fallback when TradingView global/scan rate-limits)
 function triggerBackgroundExtraGlobal() {
     const now = Date.now();
-    if (cachedExtraGlobal.inFlight || (now - cachedExtraGlobal.ts) < 3500) return;
+    if (cachedExtraGlobal.inFlight || (now - cachedExtraGlobal.ts) < 1500) return;
 
     cachedExtraGlobal.inFlight = (async () => {
         try {
@@ -684,7 +684,7 @@ function decorateWithExchange(item, exchangeCode, fallbackSource = '') {
 }
 
 export async function getLiveMarketSnapshot() {
-    if (cachedPayload && (Date.now() - cachedAt) < 120) {
+    if (cachedPayload && (Date.now() - cachedAt) < 150) {
         return cachedPayload;
     }
 
@@ -759,12 +759,12 @@ export async function getLiveMarketSnapshot() {
         silverUsd = cachedPayload.silverUsd;
     }
 
-    // 3. NIFTY 50 & SENSEX (Live NSE/BSE feeds with Official BSE/NSE fallbacks)
+    // 3. NIFTY 50 & SENSEX (Groww real-time primary, Official NSE / BSE / Moneycontrol fallbacks before delayed feeds)
     let nifty = growwNiftyRes.status === 'fulfilled'
         ? growwNiftyRes.value
-        : (tvGlobal.get('NSE:NIFTY')
-            ? decorateWithExchange(tvGlobal.get('NSE:NIFTY'), 'NSE', 'TradingView NSE')
-            : (cachedBreadth.nifty50Index ? decorateWithExchange(cachedBreadth.nifty50Index, 'NSE', 'NSE Feed') : null));
+        : (cachedBreadth.nifty50Index
+            ? decorateWithExchange(cachedBreadth.nifty50Index, 'NSE', 'NSE Feed')
+            : (tvGlobal.get('NSE:NIFTY') ? decorateWithExchange(tvGlobal.get('NSE:NIFTY'), 'NSE', 'TradingView NSE') : null));
 
     let sensex = growwSensexRes.status === 'fulfilled'
         ? growwSensexRes.value

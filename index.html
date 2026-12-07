@@ -91,7 +91,7 @@
                         <i data-lucide="candlestick-chart" class="rf-icon"></i>
                         <span>Candle Chart</span>
                     </button>
-                    <button class="nav-btn" id="tab-option-tips" data-workspace-title="OPTION TIPS — 1s Live">
+                    <button class="nav-btn" id="tab-option-tips" data-workspace-title="OPTION TIPS — 2x/s Live">
                         <i data-lucide="zap" class="rf-icon"></i>
                         <span>OPTION TIPS</span>
                     </button>
@@ -1234,23 +1234,29 @@
                             <i class="fa-solid fa-layer-group"></i> કોલ પુટ (Call / Put) – 5 સ્તર ITM &amp; OTM વોલ્યુમ
                         </h2>
                         <p class="card-desc" style="margin-bottom: 0; margin-top: 0.25rem;">
-                            ચાલુ Market ATM Strike થી ઉપર-નીચે 5-5 સ્તરના Call (CE) અને Put (PE) વોલ્યુમનો અલગ સરવાળો + Tickertape Market Mood Index (દર 1 સેકન્ડે લાઇવ અપડેટ).
+                            ચાલુ Market ATM Strike થી ઉપર-નીચે 5-5 સ્તરના Call (CE) અને Put (PE) વોલ્યુમનો અલગ સરવાળો + Tickertape Market Mood Index (દર 1 સેકન્ડે 2 વાર લાઇવ અપડેટ).
                         </p>
                     </div>
                     <div class="cp-controls">
                         <select id="cp-symbol-select" class="cp-select" aria-label="Select Index">
                             <option value="NIFTY">NIFTY 50</option>
-                            <option value="BANKNIFTY">BANKNIFTY</option>
-                            <option value="FINNIFTY">FINNIFTY</option>
-                            <option value="MIDCPNIFTY">MIDCPNIFTY</option>
+                            <option value="BANKNIFTY">BANK NIFTY</option>
                             <option value="SENSEX">SENSEX</option>
+                            <option value="GIFTNIFTY">GIFT NIFTY</option>
+                            <option value="FINNIFTY">FIN NIFTY</option>
+                            <option value="MIDCPNIFTY">MIDCP NIFTY</option>
+                            <option value="BANKEX">BANKEX</option>
+                            <option value="GOLD">GOLD (COMEX/GLD)</option>
+                            <option value="SILVER">SILVER (COMEX/SLV)</option>
+                            <option value="NASDAQ">NASDAQ 100</option>
+                            <option value="HANGSENG">HANG SENG</option>
                         </select>
                         <select id="cp-expiry-select" class="cp-select" aria-label="Select Expiry">
                             <option value="">ચાલુ Expiry (Auto)</option>
                         </select>
                         <span id="cp-live-badge" class="cp-live-pill">
                             <span class="cp-live-dot"></span>
-                            <span id="cp-last-updated">1s Live...</span>
+                            <span id="cp-last-updated">2x/s Live...</span>
                         </span>
                         <button type="button" id="cp-refresh-btn" class="btn btn-secondary cp-refresh-btn">
                             <i class="fa-solid fa-rotate"></i> Refresh
@@ -1479,7 +1485,7 @@
                             <i class="fa-solid fa-table-cells"></i> ઓપ્શન ચેઇન પ્રો (Option Chain Pro) – 2x/s Live
                         </h2>
                         <p class="card-desc" style="margin-bottom: 0; margin-top: 0.25rem;">
-                            બધી સ્ક્રિપ્ટ, Nifty, Sensex, Bank Nifty, Gift Nifty, Gold, Silver, બધા F&amp;O શેરો &amp; કસ્ટમ શેર સર્ચ સાથે Expiry મુજબ દર સેકન્ડે 2 વાર લાઇવ ઓપ્શન ચેઇન.
+                            બધી સ્ક્રિપ્ટ, Nifty, Sensex, Bank Nifty, Gift Nifty, FinNifty, MidcpNifty, Bankex, NASDAQ, Hang Seng, Gold, Silver &amp; બધા F&amp;O શેરો સાથે Expiry મુજબ દર 1 સેકન્ડે 2 વાર લાઇવ ઓપ્શન ચેઇન.
                         </p>
                     </div>
                     <div class="cp-controls">
@@ -1493,6 +1499,8 @@
                             <option value="FINNIFTY">FIN NIFTY</option>
                             <option value="MIDCPNIFTY">MIDCP NIFTY</option>
                             <option value="BANKEX">BANKEX</option>
+                            <option value="NASDAQ">NASDAQ 100</option>
+                            <option value="HANGSENG">HANG SENG</option>
                         </select>
                         <select id="oc-expiry-select" class="cp-select" aria-label="Select Expiry Date">
                             <option value="">ચાલુ Expiry (Auto)</option>
@@ -1523,6 +1531,8 @@
                         <button type="button" class="oc-quick-btn" data-oc-sym="FINNIFTY">FIN NIFTY</button>
                         <button type="button" class="oc-quick-btn" data-oc-sym="MIDCPNIFTY">MIDCP NIFTY</button>
                         <button type="button" class="oc-quick-btn" data-oc-sym="BANKEX">BANKEX</button>
+                        <button type="button" class="oc-quick-btn" data-oc-sym="NASDAQ">NASDAQ</button>
+                        <button type="button" class="oc-quick-btn" data-oc-sym="HANGSENG">HANG SENG</button>
                     </div>
                     <div class="oc-custom-search-wrap">
                         <input type="text" id="oc-custom-search" list="oc-scripts-datalist" placeholder="કસ્ટમ શેર / સ્ક્રિપ્ટ સર્ચ કરો (દા.ત. RELIANCE, TCS, TATA)..." autocomplete="off" />
@@ -1609,7 +1619,7 @@
                 <div class="ot-header-row">
                     <div class="ot-title-wrap">
                         <h2 class="ot-heading">
-                            <i class="fa-solid fa-bolt"></i> OPTION TIPS &mdash; 1s Live Call / Put &amp; Brokerage Calls
+                            <i class="fa-solid fa-bolt"></i> OPTION TIPS &mdash; 2x/s Live Call / Put &amp; Brokerage Calls
                         </h2>
                         <p class="ot-subtitle">
                             New Calls Appear on Top (Auto-Sort Off) &bull; Issued Date &amp; Time (IST) &bull; Live Exit Alerts &bull; 100 Entries View &bull; NIFTY, BANK NIFTY, SENSEX, Gold/Silver (₹/$), All NSE &amp; 12 Brokerages
@@ -1618,7 +1628,7 @@
                     <div class="ot-status-actions">
                         <span class="ot-live-indicator" id="ot-live-badge">
                             <span class="live-dot-green"></span>
-                            <span id="ot-live-time">1s Live</span>
+                            <span id="ot-live-time">2x/s Live</span>
                         </span>
                         <button type="button" id="ot-refresh-btn" class="ot-refresh-btn" title="Refresh Option &amp; Brokerage Tips">
                             <i class="fa-solid fa-rotate"></i> Refresh

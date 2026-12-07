@@ -24,7 +24,9 @@ const CORE_INDICES = [
     { symbol: 'GIFTNIFTY', name: 'GIFT NIFTY (NSEIX)', category: 'INDEX' },
     { symbol: 'FINNIFTY', name: 'FINNIFTY Index', category: 'INDEX' },
     { symbol: 'MIDCPNIFTY', name: 'MIDCAP NIFTY Index', category: 'INDEX' },
-    { symbol: 'BANKEX', name: 'BSE BANKEX Index', category: 'INDEX' }
+    { symbol: 'BANKEX', name: 'BSE BANKEX Index', category: 'INDEX' },
+    { symbol: 'NASDAQ', name: 'NASDAQ 100 Options (^NDX)', category: 'INDEX' },
+    { symbol: 'HANGSENG', name: 'HANG SENG Proxy Options (EWH)', category: 'INDEX' }
 ];
 
 const CORE_COMMODITIES = [
@@ -306,7 +308,7 @@ async function fetchGrowwOptionChain(symbol, requestedExpiry, fullChain = false)
         if (cleanSym === 'SENSEX') {
             spotUrl = 'https://groww.in/v1/api/stocks_data/v1/tr_live_indices/exchange/BSE/segment/CASH/1/latest';
         } else if (cleanSym === 'BANKEX') {
-            spotUrl = 'https://groww.in/v1/api/stocks_data/v1/tr_live_indices/exchange/BSE/segment/CASH/12/latest';
+            spotUrl = 'https://groww.in/v1/api/stocks_data/v1/tr_live_indices/exchange/BSE/segment/CASH/14/latest';
         } else {
             spotUrl = `https://groww.in/v1/api/stocks_data/v1/tr_live_indices/exchange/NSE/segment/CASH/${cleanSym}/latest`;
         }
@@ -319,13 +321,15 @@ async function fetchGrowwOptionChain(symbol, requestedExpiry, fullChain = false)
     }
 
     const expiryQuery = requestedExpiry ? `?expiry=${encodeURIComponent(requestedExpiry)}` : '';
-    const ocUrl = `https://groww.in/v1/api/option_chain_service/v1/option_chain/${encodeURIComponent(slug)}${expiryQuery}`;
+    const ocUrl = `https://groww.in/v1/api/option_chain_service/v1/option_chain/derivatives/${encodeURIComponent(slug)}${expiryQuery}`;
+    const legacyOcUrl = `https://groww.in/v1/api/option_chain_service/v1/option_chain/${encodeURIComponent(slug)}${expiryQuery}`;
     const headers = { 'User-Agent': UA, 'Accept': 'application/json' };
 
-    const [ocRes, spotRes] = await Promise.allSettled([
-        fetchWithTimeout(ocUrl, { headers }),
+    const [ocResRaw, spotRes] = await Promise.allSettled([
+        fetchWithTimeout(ocUrl, { headers }).then(async r => (r.ok ? r : fetchWithTimeout(legacyOcUrl, { headers }))),
         spotUrl ? fetchWithTimeout(spotUrl, { headers }) : Promise.reject(new Error('No spot URL'))
     ]);
+    const ocRes = ocResRaw;
 
     let spotPrice = null;
     let spotChange = null;
@@ -361,6 +365,11 @@ async function fetchGrowwOptionChain(symbol, requestedExpiry, fullChain = false)
     }
 
     const ocJson = await ocRes.value.json();
+    if (!spotPrice && ocJson?.livePrice) {
+        spotPrice = toNum(ocJson.livePrice.ltp ?? ocJson.livePrice.value ?? ocJson.livePrice.close);
+        if (spotChange === null && ocJson.livePrice.dayChange !== undefined) spotChange = Number(ocJson.livePrice.dayChange);
+        if (spotChangePct === null && ocJson.livePrice.dayChangePerc !== undefined) spotChangePct = Number(ocJson.livePrice.dayChangePerc);
+    }
     const optionChain = ocJson?.optionChain;
     const rawList = optionChain?.optionChains || [];
     if (rawList.length === 0) {
@@ -541,10 +550,20 @@ async function getYahooCrumbSession(force = false) {
     return yahooSession;
 }
 
-async function fetchCommodityOptionChain(symbol, requestedExpiry, fullChain = false) {
+async function fetchYahooOptionChain(symbol, requestedExpiry, fullChain = false) {
     const isGold = symbol === 'GOLD';
-    const yahooSym = isGold ? 'GLD' : 'SLV';
-    const displayName = isGold ? 'GOLD Options (GLD ETF + MCX ₹/10g)' : 'SILVER Options (SLV ETF + MCX ₹/1kg)';
+    const isSilver = symbol === 'SILVER';
+    const isNasdaq = symbol === 'NASDAQ';
+    const isHangSeng = symbol === 'HANGSENG';
+
+    const yahooSym = isGold ? 'GLD' : (isSilver ? 'SLV' : (isNasdaq ? '^NDX' : (isHangSeng ? 'EWH' : symbol)));
+    const displayName = isGold
+        ? 'GOLD Options (GLD ETF $ + MCX ₹/10g)'
+        : (isSilver
+            ? 'SILVER Options (SLV ETF $ + MCX ₹/1kg)'
+            : (isNasdaq
+                ? 'NASDAQ-100 Options (^NDX Live)'
+                : 'HANG SENG Hong Kong Options (EWH ETF $)'));
 
     const fetchWithCrumb = async (forceRefreshSession = false) => {
         const sess = await getYahooCrumbSession(forceRefreshSession);
@@ -559,7 +578,7 @@ async function fetchCommodityOptionChain(symbol, requestedExpiry, fullChain = fa
                 }
             }
         }
-        const url = `https://query2.finance.yahoo.com/v7/finance/options/${yahooSym}?crumb=${encodeURIComponent(sess.crumb)}${dateParam}`;
+        const url = `https://query2.finance.yahoo.com/v7/finance/options/${encodeURIComponent(yahooSym)}?crumb=${encodeURIComponent(sess.crumb)}${dateParam}`;
         return fetchWithTimeout(url, {
             headers: { 'User-Agent': UA, 'Cookie': sess.cookie, 'Accept': 'application/json' }
         }, 5000);
@@ -567,12 +586,12 @@ async function fetchCommodityOptionChain(symbol, requestedExpiry, fullChain = fa
 
     const [yResSettled, mcxSnapSettled] = await Promise.allSettled([
         fetchWithCrumb(false).then(async r => (r.status === 401 || r.status === 403) ? fetchWithCrumb(true) : r),
-        getLiveMarketSnapshot()
+        (isGold || isSilver) ? getLiveMarketSnapshot() : Promise.resolve(null)
     ]);
 
     if (yResSettled.status !== 'fulfilled' || !yResSettled.value.ok) {
         const status = yResSettled.status === 'fulfilled' ? yResSettled.value.status : 'timeout';
-        throw new Error(`Commodity options feed error (${status}) for ${symbol}`);
+        throw new Error(`Options feed error (${status}) for ${symbol}`);
     }
 
     const json = await yResSettled.value.json();
@@ -628,7 +647,7 @@ async function fetchCommodityOptionChain(symbol, requestedExpiry, fullChain = fa
     const { atmStrike, summary, rows } = buildOptionSummaryAndRows(sortedRows, spotPrice, fullChain);
 
     const mcxSnap = mcxSnapSettled.status === 'fulfilled' ? mcxSnapSettled.value : null;
-    const mcxItem = mcxSnap ? (isGold ? mcxSnap.gold : mcxSnap.silver) : null;
+    const mcxItem = (isGold || isSilver) && mcxSnap ? (isGold ? mcxSnap.gold : mcxSnap.silver) : null;
 
     return {
         symbol,
@@ -638,10 +657,10 @@ async function fetchCommodityOptionChain(symbol, requestedExpiry, fullChain = fa
         mcxInr: mcxItem && mcxItem.price ? {
             price: mcxItem.price,
             change: mcxItem.change,
-            changePct: mcxItem.changePct,
+            changePct: mcxItem.changePercent,
             unit: isGold ? '10g' : '1kg'
         } : null,
-        source: `${yahooSym} Live Options + MCX Live`,
+        source: (isGold || isSilver) ? `${yahooSym} Live Options + MCX Live` : `${yahooSym} Live Options`,
         spotPrice: spotPrice || atmStrike,
         spotChange,
         spotChangePct,
@@ -770,22 +789,24 @@ export default async function handler(req, res) {
     const symbolAlias = rawSymbol === '^NSEI' || rawSymbol === 'NIFTY50' ? 'NIFTY'
         : (rawSymbol === '^NSEBANK' ? 'BANKNIFTY'
             : (rawSymbol === '^BSESN' ? 'SENSEX'
-                : (rawSymbol === 'GOLD_INR' || rawSymbol === 'GC=F' ? 'GOLD'
-                    : (rawSymbol === 'SILVER_INR' || rawSymbol === 'SI=F' ? 'SILVER' : (rawSymbol || 'NIFTY')))));
+                : (rawSymbol === '^IXIC' || rawSymbol === '^NDX' || rawSymbol === 'NDX' ? 'NASDAQ'
+                    : (rawSymbol === '^HSI' || rawSymbol === 'HSI' ? 'HANGSENG'
+                        : (rawSymbol === 'GOLD_INR' || rawSymbol === 'GC=F' ? 'GOLD'
+                            : (rawSymbol === 'SILVER_INR' || rawSymbol === 'SI=F' ? 'SILVER' : (rawSymbol || 'NIFTY')))))));
 
     const expiry = req.query?.expiry ? String(req.query.expiry).trim() : '';
     const fullChain = req.query?.full === '1' || req.query?.full === 'true';
     const cacheKey = `${symbolAlias}:${expiry}:${fullChain ? 'full' : 'win'}`;
 
     const cached = chainCache.get(cacheKey);
-    if (cached && (Date.now() - cached.ts) < 400) {
+    if (cached && (Date.now() - cached.ts) < 350) {
         return res.status(200).json(cached.data);
     }
 
     try {
         let data;
-        if (symbolAlias === 'GOLD' || symbolAlias === 'SILVER') {
-            data = await fetchCommodityOptionChain(symbolAlias, expiry, fullChain);
+        if (symbolAlias === 'GOLD' || symbolAlias === 'SILVER' || symbolAlias === 'NASDAQ' || symbolAlias === 'HANGSENG') {
+            data = await fetchYahooOptionChain(symbolAlias, expiry, fullChain);
         } else if (symbolAlias === 'GIFTNIFTY') {
             data = await fetchGiftNiftyOptionChain(expiry, fullChain);
         } else if (symbolAlias === 'SENSEX') {

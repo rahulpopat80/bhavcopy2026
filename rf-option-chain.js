@@ -15,6 +15,7 @@
     let ocSearchDebounceTimer = null;
     let ocPendingScrollAtm = true;
     let ocFetchInFlight = false;
+    let ocRequestSeq = 0;
 
     function escapeHtml(str) {
         return String(str ?? '')
@@ -150,6 +151,7 @@
         ocActiveSymbol = clean;
         ocPendingScrollAtm = true;
         ocPrevPrices.clear();
+        ocFetchInFlight = false;
 
         const symbolEl = document.getElementById('oc-symbol-select');
         const expiryEl = document.getElementById('oc-expiry-select');
@@ -164,22 +166,26 @@
     }
 
     async function fetchOptionChainData(forceSymbol, forceExpiry) {
-        if (ocFetchInFlight && forceSymbol === undefined && forceExpiry === undefined) return;
+        const isExplicitChange = forceSymbol !== undefined || forceExpiry !== undefined;
+        if (ocFetchInFlight && !isExplicitChange) return;
         const symbolEl = document.getElementById('oc-symbol-select');
         const expiryEl = document.getElementById('oc-expiry-select');
         const symbol = forceSymbol || ocActiveSymbol || (symbolEl ? symbolEl.value : 'NIFTY');
         const expiry = forceExpiry !== undefined ? forceExpiry : (expiryEl ? expiryEl.value : '');
 
+        const mySeq = ++ocRequestSeq;
         ocFetchInFlight = true;
         try {
             const url = `/api/option-chain?symbol=${encodeURIComponent(symbol)}&expiry=${encodeURIComponent(expiry)}&full=1`;
-            const res = await fetch(url);
+            const res = await fetch(url, { cache: 'no-store' });
             const data = await res.json();
             if (!res.ok) {
                 throw new Error(data?.error || `HTTP ${res.status}`);
             }
+            if (mySeq !== ocRequestSeq) return;
             renderOptionChain(data);
         } catch (err) {
+            if (mySeq !== ocRequestSeq) return;
             console.warn('[Option Chain Pro] Fetch error:', err.message);
             const banner = document.getElementById('oc-status-msg');
             if (banner) {
@@ -187,7 +193,9 @@
                 banner.classList.remove('hidden');
             }
         } finally {
-            ocFetchInFlight = false;
+            if (mySeq === ocRequestSeq) {
+                ocFetchInFlight = false;
+            }
         }
     }
 
@@ -397,7 +405,7 @@
 
     function startOcPolling() {
         if (ocPollingTimer) clearInterval(ocPollingTimer);
-        // 2x per second = every 500ms
+        // 2x per 1 second = every 500ms
         ocPollingTimer = setInterval(() => {
             if (!isOcAutoRefresh) return;
             const tabContent = document.getElementById('option-chain-tab-content');
