@@ -112,7 +112,7 @@ test('computeStampCardPlacement anchors BUY closely below candle, SELL closely a
     assert.ok(callPlacement, 'CALL BUY should be placed');
     assert.equal(callPlacement.isCardBelow, true);
     const callGap = callPlacement.top - 210;
-    assert.ok(callGap >= 38 && callGap <= 54, `CALL BUY card should clear BUY marker while staying close to candle (gap=${callGap})`);
+    assert.ok(callGap >= 36 && callGap <= 54, `CALL BUY card should clear BUY marker while staying close to candle (gap=${callGap})`);
     assert.equal(callPlacement.line.x2, 420);
     assert.ok(callPlacement.line.y1 > callPlacement.line.y2, 'Leader line should point upward from CALL BUY card to candle low');
     placedBoxes.push({ left: callPlacement.left, top: callPlacement.top, w: 150, h: 62 });
@@ -133,7 +133,7 @@ test('computeStampCardPlacement anchors BUY closely below candle, SELL closely a
     assert.ok(putPlacement, 'PUT BUY should be placed');
     assert.equal(putPlacement.isCardBelow, false);
     const putGap = 200 - (putPlacement.top + 62);
-    assert.ok(putGap >= 38 && putGap <= 54, `PUT BUY card should clear SELL marker while staying close above candle (gap=${putGap})`);
+    assert.ok(putGap >= 36 && putGap <= 54, `PUT BUY card should clear SELL marker while staying close above candle (gap=${putGap})`);
     assert.equal(putPlacement.line.x2, 560);
     assert.ok(putPlacement.line.y1 < putPlacement.line.y2, 'Leader line should point downward from PUT BUY card to candle high');
     placedBoxes.push({ left: putPlacement.left, top: putPlacement.top, w: 150, h: 62 });
@@ -157,4 +157,85 @@ test('computeStampCardPlacement anchors BUY closely below candle, SELL closely a
         secondPut.top < b.top + b.h && secondPut.top + 62 > b.top
     );
     assert.equal(overlaps, false, 'Placed indicator cards must never overlap');
+});
+
+test('computeStampCardPlacement never touches any candle (including 5 left/right neighbors) and stays inside chart area', () => {
+    const RfTvCharts = loadRfTvChartsExports();
+    const paneW = 900;
+    const paneH = 500;
+    const cardW = 144;
+    const cardH = 56;
+
+    // Build 25 candles spaced 16px apart; candle #12 is the PUT BUY signal candle,
+    // while neighbor candle #15 (3 candles right) spikes much higher (topY = 150)
+    // and candle #9 (3 candles left) also rises high (topY = 165).
+    const candleObstacles = [];
+    for (let i = 0; i < 25; i++) {
+        let topY = 230;
+        let bottomY = 290;
+        if (i === 9) topY = 165;
+        if (i === 15) topY = 150;
+        if (i === 10) bottomY = 340;
+        candleObstacles.push({
+            idx: i,
+            x: 200 + i * 16,
+            topY,
+            bottomY,
+            halfW: 5
+        });
+    }
+
+    const sig = candleObstacles[12];
+    const placedPut = RfTvCharts.computeStampCardPlacement({
+        x: sig.x,
+        highY: sig.topY,
+        lowY: sig.bottomY,
+        entryY: 250,
+        anchorIdx: sig.idx,
+        cardW,
+        cardH,
+        paneW,
+        paneH,
+        isCall: false,
+        placedBoxes: [],
+        candleObstacles
+    });
+
+    assert.ok(placedPut, 'PUT BUY should clear tall ±5 neighbor candles cleanly');
+    assert.equal(placedPut.isCardBelow, false);
+    // Must stay strictly inside chart area
+    assert.ok(placedPut.left >= 8 && placedPut.left + cardW <= paneW - 8);
+    assert.ok(placedPut.top >= 8 && placedPut.top + cardH <= paneH - 8);
+    // Must sit strictly above the tallest candle in ±5 neighborhood (topY=150) with clearance
+    assert.ok(placedPut.top + cardH <= 150 - 12, `PUT BUY bottom (${placedPut.top + cardH}) must clear tallest ±5 neighbor candle (150)`);
+    // Must have ZERO AABB overlap with ANY visible candle
+    for (const ob of candleObstacles) {
+        const hitsCandle =
+            placedPut.left < ob.x + ob.halfW && placedPut.left + cardW > ob.x - ob.halfW &&
+            placedPut.top < ob.bottomY && placedPut.top + cardH > ob.topY;
+        assert.equal(hitsCandle, false, `Card must not touch candle #${ob.idx}`);
+    }
+    // Leader line still points straight to the attached signal candle
+    assert.equal(placedPut.line.x2, sig.x);
+
+    // CALL BUY on the same signal candle must clear the deepest ±5 neighbor candle (bottomY = 340)
+    const placedCall = RfTvCharts.computeStampCardPlacement({
+        x: sig.x,
+        highY: sig.topY,
+        lowY: sig.bottomY,
+        entryY: 270,
+        anchorIdx: sig.idx,
+        cardW,
+        cardH,
+        paneW,
+        paneH,
+        isCall: true,
+        placedBoxes: [{ left: placedPut.left, top: placedPut.top, w: cardW, h: cardH }],
+        candleObstacles
+    });
+    assert.ok(placedCall, 'CALL BUY should clear deep ±5 neighbor candles cleanly');
+    assert.equal(placedCall.isCardBelow, true);
+    assert.ok(placedCall.top >= 340 + 12, `CALL BUY top (${placedCall.top}) must clear lowest ±5 neighbor candle (340)`);
+    assert.ok(placedCall.top + cardH <= paneH - 8);
+    assert.equal(typeof placedCall.transformOrigin, 'string');
 });

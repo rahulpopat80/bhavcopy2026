@@ -926,130 +926,200 @@
         const isCall = stamp.type === 'CALL BUY';
         const accent = stamp.color || (isCall ? '#10b981' : '#ef4444');
         card.className = `rf-rahul-stamp-card ${isCall ? 'is-call' : 'is-put'}`;
-        card.style.borderColor = accent;
+        card.dataset.stampId = String(stamp.id || '');
         card.style.setProperty('--rf-stamp-accent', accent);
+
+        const inner = document.createElement('div');
+        inner.className = 'rf-rahul-stamp-inner';
+        inner.style.borderColor = accent;
 
         const head = document.createElement('div');
         head.className = 'rf-rahul-stamp-head';
         head.innerHTML = `<span class="rf-rahul-stamp-arrow">${isCall ? '▲' : '▼'}</span><span class="rf-rahul-stamp-title">${isCall ? 'CALL BUY' : 'PUT BUY'}</span>${stamp.is5mSetup ? '<span class="rf-rahul-stamp-star">★ 5M</span>' : ''}`;
-        card.appendChild(head);
+        inner.appendChild(head);
 
         const r1 = document.createElement('div');
         r1.className = 'rf-rahul-stamp-row is-entry';
         r1.innerHTML = `<span>Entry</span><strong>${formatStampNum(stamp.entry, symbol)}</strong>`;
-        card.appendChild(r1);
+        inner.appendChild(r1);
 
         const r2 = document.createElement('div');
         r2.className = 'rf-rahul-stamp-row is-targets';
         r2.innerHTML = `<span>T1</span><strong>${formatStampNum(stamp.t1, symbol)}</strong><em>|</em><span>T2</span><strong>${formatStampNum(stamp.t2, symbol)}</strong>`;
-        card.appendChild(r2);
+        inner.appendChild(r2);
 
         const r3 = document.createElement('div');
         r3.className = 'rf-rahul-stamp-row is-sl';
         r3.innerHTML = `<span>SL</span><strong>${formatStampNum(stamp.sl, symbol)}</strong>`;
-        card.appendChild(r3);
+        inner.appendChild(r3);
 
+        card.appendChild(inner);
         return card;
     }
 
     /**
      * Pure placement solver for indicator callout cards & directional leader lines.
-     * Anchors BUY cards closely below candles and SELL cards closely above candles
-     * (flipping side automatically near chart edges) with collision avoidance.
+     * Strictly guarantees:
+     *  1. Cards stay 100% inside the chart pane area (never cross pane edges).
+     *  2. Cards sit cleanly above or below candles and NEVER touch or overlap ANY
+     *     visible candle — with enforced clearance around the ±5 left/right neighbor
+     *     candles and every candle beneath the card's horizontal footprint.
+     *  3. Cards never overlap each other and always keep a thin directional leader
+     *     line pointing straight to their attached candle.
      */
     function computeStampCardPlacement({
         x,
         highY,
         lowY,
         entryY,
+        anchorIdx = -1,
         cardW,
         cardH,
         paneW,
         paneH,
         isCall,
-        placedBoxes
+        placedBoxes = [],
+        candleObstacles = []
     }) {
-        const marginX = 6;
-        const marginY = 6;
-        const baseGap = 46; // Cleanly clears the BUY/SELL marker arrow & text while staying closely connected to the candle
-        const maxVerticalReach = Math.max(155, Math.round(paneH * 0.40));
+        const marginX = 8;
+        const marginY = 8;
+        const markerClearGap = 40;   // Clears the BUY/SELL arrow & text at the signal candle
+        const candlePadX = 6;        // Horizontal breathing clearance around candles
+        const candlePadY = 12;       // Vertical clearance so cards never graze candle wicks
+        const neighborRadius = 5;    // Enforce 5 candles left & 5 candles right clearance
+
+        if (paneW < cardW + marginX * 2 || paneH < cardH + marginY * 2) {
+            return null;
+        }
 
         const anchorHighY = Number.isFinite(highY) ? highY : entryY;
         const anchorLowY = Number.isFinite(lowY) ? lowY : entryY;
         const clampX = (cx) => Math.max(marginX, Math.min(paneW - cardW - marginX, Math.round(cx)));
-        const clampY = (cy) => Math.max(marginY, Math.min(paneH - cardH - marginY, Math.round(cy)));
 
-        const overlapsAny = (cx, cy) => placedBoxes.some(b =>
-            cx < b.left + b.w + 6 && cx + cardW + 6 > b.left &&
-            cy < b.top + b.h + 6 && cy + cardH + 6 > b.top
-        );
+        const obstacles = Array.isArray(candleObstacles) ? candleObstacles : [];
 
-        const baseLeft = clampX(x - cardW / 2);
-
-        // Preferred side: CALL BUY closely BELOW candle (arrow points up); PUT BUY closely ABOVE candle (arrow points down)
-        const belowTop = Math.round(anchorLowY + baseGap);
-        const aboveTop = Math.round(anchorHighY - baseGap - cardH);
-
-        const preferredBelow = isCall;
-        const canFitBelow = belowTop + cardH <= paneH - marginY;
-        const canFitAbove = aboveTop >= marginY;
-
-        const candidates = [];
-        const pushSideSlots = (sideIsBelow, xOffsets) => {
-            const baseT = sideIsBelow ? belowTop : aboveTop;
-            const stepDir = sideIsBelow ? 1 : -1;
-            const tiers = [0, cardH + 8, (cardH + 8) * 2];
-            for (let tIdx = 0; tIdx < tiers.length; tIdx++) {
-                const rawTop = baseT + stepDir * tiers[tIdx];
-                if (rawTop < marginY || rawTop + cardH > paneH - marginY) continue;
-                const targetAnchorY = sideIsBelow ? anchorLowY : anchorHighY;
-                const cardEdgeY = sideIsBelow ? rawTop : (rawTop + cardH);
-                if (Math.abs(cardEdgeY - targetAnchorY) > maxVerticalReach) continue;
-                for (let xIdx = 0; xIdx < xOffsets.length; xIdx++) {
-                    const tryLeft = clampX(baseLeft + xOffsets[xIdx]);
-                    candidates.push({ left: tryLeft, top: rawTop, isCardBelow: sideIsBelow });
+        // Compute the vertical high/low envelope of the ±5 neighbor candles around the attached candle
+        let neighborMinHighY = anchorHighY;
+        let neighborMaxLowY = anchorLowY;
+        if (obstacles.length > 0 && Number.isFinite(anchorIdx) && anchorIdx >= 0) {
+            for (let i = 0; i < obstacles.length; i++) {
+                const ob = obstacles[i];
+                if (Math.abs(ob.idx - anchorIdx) <= neighborRadius) {
+                    if (ob.topY < neighborMinHighY) neighborMinHighY = ob.topY;
+                    if (ob.bottomY > neighborMaxLowY) neighborMaxLowY = ob.bottomY;
                 }
             }
+        }
+
+        const overlapsPlacedCard = (cx, cy) => placedBoxes.some(b =>
+            cx < b.left + b.w + 7 && cx + cardW + 7 > b.left &&
+            cy < b.top + b.h + 7 && cy + cardH + 7 > b.top
+        );
+
+        // Strict AABB check against EVERY visible candle (body + wicks) plus ±5 neighbor halo
+        const collidesWithCandles = (cx, cy) => {
+            const boxRight = cx + cardW;
+            const boxBottom = cy + cardH;
+            for (let i = 0; i < obstacles.length; i++) {
+                const ob = obstacles[i];
+                const isNeighbor = Number.isFinite(anchorIdx) && anchorIdx >= 0 && Math.abs(ob.idx - anchorIdx) <= neighborRadius;
+                const padX = isNeighbor ? (candlePadX + 2) : candlePadX;
+                const padY = isNeighbor ? (candlePadY + 2) : candlePadY;
+                const obLeft = ob.x - (ob.halfW || 4) - padX;
+                const obRight = ob.x + (ob.halfW || 4) + padX;
+                if (cx < obRight && boxRight > obLeft) {
+                    const obTop = ob.topY - padY;
+                    const obBottom = ob.bottomY + padY;
+                    if (cy < obBottom && boxBottom > obTop) {
+                        return true;
+                    }
+                }
+            }
+            return false;
         };
 
-        const xOffsets = [0, -28, 28, -56, 56];
-        if (preferredBelow) {
-            if (canFitBelow) pushSideSlots(true, xOffsets);
-            if (canFitAbove) pushSideSlots(false, xOffsets);
-            if (!canFitBelow && !canFitAbove) {
-                const fallbackTop = clampY(anchorLowY >= paneH * 0.5 ? aboveTop : belowTop);
-                candidates.push({ left: baseLeft, top: fallbackTop, isCardBelow: fallbackTop >= entryY });
+        // Compute tightest clean Y above or below all candles beneath a candidate left position
+        const getFootprintEnvelope = (tryLeft) => {
+            let minTop = neighborMinHighY;
+            let maxBot = neighborMaxLowY;
+            const spanLeft = tryLeft - candlePadX;
+            const spanRight = tryLeft + cardW + candlePadX;
+            for (let i = 0; i < obstacles.length; i++) {
+                const ob = obstacles[i];
+                const hw = ob.halfW || 4;
+                if (ob.x + hw >= spanLeft && ob.x - hw <= spanRight) {
+                    if (ob.topY < minTop) minTop = ob.topY;
+                    if (ob.bottomY > maxBot) maxBot = ob.bottomY;
+                }
             }
-        } else {
-            if (canFitAbove) pushSideSlots(false, xOffsets);
-            if (canFitBelow) pushSideSlots(true, xOffsets);
-            if (!canFitAbove && !canFitBelow) {
-                const fallbackTop = clampY(anchorHighY <= paneH * 0.5 ? belowTop : aboveTop);
-                candidates.push({ left: baseLeft, top: fallbackTop, isCardBelow: fallbackTop >= entryY });
-            }
-        }
+            return { minTop, maxBot };
+        };
 
-        let chosen = null;
-        for (let i = 0; i < candidates.length; i++) {
-            const cand = candidates[i];
-            if (!overlapsAny(cand.left, cand.top)) {
-                chosen = cand;
-                break;
+        const baseLeft = clampX(x - cardW / 2);
+        const preferredBelow = isCall;
+        const primaryOffsets = [0, -24, 24, -48, 48, -76, 76];
+        const wideOffsets = [-108, 108, -144, 144];
+        const tierSteps = [0, 14, 28, cardH + 8, cardH + 24, (cardH + 8) * 2];
+
+        const tryFindOnSide = (sideIsBelow, xOffsets) => {
+            const seen = new Set();
+            // Prefer lowest vertical tier first across small horizontal offsets so cards stay closest to candles
+            for (let tIdx = 0; tIdx < tierSteps.length; tIdx++) {
+                const tier = tierSteps[tIdx];
+                for (let xIdx = 0; xIdx < xOffsets.length; xIdx++) {
+                    const tryLeft = clampX(baseLeft + xOffsets[xIdx]);
+                    const env = getFootprintEnvelope(tryLeft);
+                    let rawTop;
+                    if (sideIsBelow) {
+                        const clearTop = Math.max(anchorLowY + markerClearGap, env.maxBot + candlePadY);
+                        rawTop = Math.round(clearTop + tier);
+                    } else {
+                        const clearBottom = Math.min(anchorHighY - markerClearGap, env.minTop - candlePadY);
+                        rawTop = Math.round(clearBottom - cardH - tier);
+                    }
+
+                    if (rawTop < marginY || rawTop + cardH > paneH - marginY) continue;
+                    const key = `${tryLeft}|${rawTop}`;
+                    if (seen.has(key)) continue;
+                    seen.add(key);
+
+                    if (!overlapsPlacedCard(tryLeft, rawTop) && !collidesWithCandles(tryLeft, rawTop)) {
+                        return { left: tryLeft, top: rawTop, isCardBelow: sideIsBelow };
+                    }
+                }
             }
-        }
+            return null;
+        };
+
+        // 1. Preferred side near exact candle, 2. Opposite side near exact candle, 3. Wider clean open-sky/floor slots
+        const chosen =
+            tryFindOnSide(preferredBelow, primaryOffsets) ||
+            tryFindOnSide(!preferredBelow, primaryOffsets) ||
+            tryFindOnSide(preferredBelow, wideOffsets) ||
+            tryFindOnSide(!preferredBelow, wideOffsets);
+
         if (!chosen) return null;
 
-        // Compute thin directional leader line from card edge straight to the exact candle wick/tip
+        // Compute thin directional leader line from card edge straight to the exact attached candle tip
         const targetY = chosen.isCardBelow
             ? Math.max(marginY + 2, Math.min(paneH - marginY - 2, anchorLowY + 2))
             : Math.max(marginY + 2, Math.min(paneH - marginY - 2, anchorHighY - 2));
         const fromX = Math.max(chosen.left + 12, Math.min(chosen.left + cardW - 12, x));
         const fromY = chosen.isCardBelow ? chosen.top : (chosen.top + cardH);
 
+        // Smart hover transform-origin so smooth hover enlargement never clips outside chart edges
+        const originX = chosen.left <= marginX + 18
+            ? 'left'
+            : (chosen.left + cardW >= paneW - marginX - 18 ? 'right' : 'center');
+        const originY = chosen.top <= marginY + 18
+            ? 'top'
+            : (chosen.top + cardH >= paneH - marginY - 18 ? 'bottom' : 'center');
+
         return {
             left: chosen.left,
             top: chosen.top,
             isCardBelow: chosen.isCardBelow,
+            transformOrigin: `${originX} ${originY}`,
             line: {
                 x1: Number(fromX.toFixed(1)),
                 y1: Number(fromY.toFixed(1)),
@@ -1091,11 +1161,12 @@
             const p2y = (baseY + py * arrowHalfW).toFixed(1);
             const p3x = (baseX - px * arrowHalfW).toFixed(1);
             const p3y = (baseY - py * arrowHalfW).toFixed(1);
+            const sidAttr = c.stampId ? ` data-stamp-id="${String(c.stampId).replace(/"/g, '&quot;')}"` : '';
 
-            out += `<g class="rf-leader-group">` +
-                `<line x1="${c.x1}" y1="${c.y1}" x2="${shaftEndX}" y2="${shaftEndY}" stroke="${haloColor}" stroke-width="3.2" stroke-linecap="round" />` +
-                `<line x1="${c.x1}" y1="${c.y1}" x2="${shaftEndX}" y2="${shaftEndY}" stroke="${c.color}" stroke-width="1.45" stroke-opacity="0.96" stroke-linecap="round" />` +
-                `<polygon points="${p1x},${p1y} ${p2x},${p2y} ${p3x},${p3y}" fill="${c.color}" stroke="${haloColor}" stroke-width="0.7" stroke-linejoin="round" />` +
+            out += `<g class="rf-leader-group"${sidAttr}>` +
+                `<line class="rf-leader-halo" x1="${c.x1}" y1="${c.y1}" x2="${shaftEndX}" y2="${shaftEndY}" stroke="${haloColor}" stroke-width="3.2" stroke-linecap="round" />` +
+                `<line class="rf-leader-shaft" x1="${c.x1}" y1="${c.y1}" x2="${shaftEndX}" y2="${shaftEndY}" stroke="${c.color}" stroke-width="1.45" stroke-opacity="0.96" stroke-linecap="round" />` +
+                `<polygon class="rf-leader-tip" points="${p1x},${p1y} ${p2x},${p2y} ${p3x},${p3y}" fill="${c.color}" stroke="${haloColor}" stroke-width="0.7" stroke-linejoin="round" />` +
                 `<circle cx="${c.x1}" cy="${c.y1}" r="2.5" fill="${c.color}" stroke="${haloColor}" stroke-width="0.9" />` +
                 `<circle cx="${p1x}" cy="${p1y}" r="3.4" fill="none" stroke="${c.color}" stroke-width="1.1" stroke-opacity="0.68" />` +
                 `</g>`;
@@ -1136,6 +1207,55 @@
         const ts = stateObj.chart.timeScale();
         const cs = stateObj.candleSeries;
         const candleMap = stateObj.candleByTime;
+        const allCandles = Array.isArray(stateObj.candles) ? stateObj.candles : [];
+
+        // Build exact screen-space bounding boxes for every visible candle (body + wicks)
+        const candleObstacles = [];
+        const candleIdxByTime = new Map();
+        const visibleXs = [];
+        for (let idx = 0; idx < allCandles.length; idx++) {
+            const c = allCandles[idx];
+            if (!c) continue;
+            candleIdxByTime.set(c.time, idx);
+            let cx = null;
+            let topY = null;
+            let botY = null;
+            try {
+                cx = ts.timeToCoordinate(c.time);
+                if (cx === null || !Number.isFinite(cx) || cx < -30 || cx > paneW + 30) continue;
+                topY = cs.priceToCoordinate(c.high);
+                botY = cs.priceToCoordinate(c.low);
+            } catch (_) {
+                continue;
+            }
+            if (!Number.isFinite(topY) || !Number.isFinite(botY)) continue;
+            visibleXs.push(cx);
+            candleObstacles.push({
+                idx,
+                time: c.time,
+                x: cx,
+                topY: Math.min(topY, botY),
+                bottomY: Math.max(topY, botY),
+                halfW: 4
+            });
+        }
+        // Derive actual candle half-width from visible bar spacing
+        if (visibleXs.length >= 2) {
+            const diffs = [];
+            for (let i = 1; i < visibleXs.length; i++) {
+                const d = Math.abs(visibleXs[i] - visibleXs[i - 1]);
+                if (d > 0.5 && d < 80) diffs.push(d);
+            }
+            if (diffs.length > 0) {
+                diffs.sort((a, b) => a - b);
+                const barStep = diffs[Math.floor(diffs.length / 2)];
+                const halfW = Math.max(3, Math.min(12, barStep * 0.44));
+                for (let i = 0; i < candleObstacles.length; i++) {
+                    candleObstacles[i].halfW = halfW;
+                }
+            }
+        }
+
         const placedBoxes = [];
         const connectors = [];
 
@@ -1146,6 +1266,7 @@
             const st = rec.stamp;
             const candle = candleMap?.get(st.time) || candleMap?.get(st.signalTime) || null;
             const anchorTime = candle ? candle.time : st.time;
+            const anchorIdx = candleIdxByTime.has(anchorTime) ? candleIdxByTime.get(anchorTime) : -1;
 
             let x = null;
             let entryY = null;
@@ -1172,8 +1293,8 @@
             }
 
             el.style.display = 'block';
-            const cardW = el.offsetWidth || 152;
-            const cardH = el.offsetHeight || 62;
+            const cardW = el.offsetWidth || 140;
+            const cardH = el.offsetHeight || 56;
             const isCall = st.type === 'CALL BUY';
 
             const placed = computeStampCardPlacement({
@@ -1181,12 +1302,14 @@
                 highY,
                 lowY,
                 entryY,
+                anchorIdx,
                 cardW,
                 cardH,
                 paneW,
                 paneH,
                 isCall,
-                placedBoxes
+                placedBoxes,
+                candleObstacles
             });
 
             if (!placed) {
@@ -1196,15 +1319,24 @@
 
             placedBoxes.push({ left: placed.left, top: placed.top, w: cardW, h: cardH });
             el.style.transform = `translate3d(${placed.left}px, ${placed.top}px, 0)`;
+            const innerEl = el.firstElementChild;
+            if (innerEl && placed.transformOrigin) {
+                innerEl.style.transformOrigin = placed.transformOrigin;
+            }
 
             connectors.push({
                 ...placed.line,
+                stampId: st.id || '',
                 color: st.color || (isCall ? '#10b981' : '#ef4444')
             });
         }
 
         if (stateObj.leaderSvg) {
             stateObj.leaderSvg.innerHTML = buildLeaderSvgMarkup(connectors, paneW, paneH);
+            if (stateObj.hoveredStampId) {
+                const activeG = stateObj.leaderSvg.querySelector(`.rf-leader-group[data-stamp-id="${CSS.escape ? CSS.escape(stateObj.hoveredStampId) : stateObj.hoveredStampId}"]`);
+                if (activeG) activeG.classList.add('is-active');
+            }
         }
     }
 
@@ -1251,6 +1383,21 @@
         const frag = document.createDocumentFragment();
         visibleStamps.forEach(st => {
             const el = createStampCardElement(st, sym);
+            const sid = String(st.id || '');
+            el.addEventListener('mouseenter', () => {
+                stateObj.hoveredStampId = sid;
+                if (stateObj.leaderSvg && sid) {
+                    const groups = stateObj.leaderSvg.querySelectorAll('.rf-leader-group');
+                    groups.forEach(g => g.classList.toggle('is-active', g.getAttribute('data-stamp-id') === sid));
+                }
+            });
+            el.addEventListener('mouseleave', () => {
+                if (stateObj.hoveredStampId === sid) stateObj.hoveredStampId = '';
+                if (stateObj.leaderSvg) {
+                    const groups = stateObj.leaderSvg.querySelectorAll('.rf-leader-group.is-active');
+                    groups.forEach(g => g.classList.remove('is-active'));
+                }
+            });
             frag.appendChild(el);
             stateObj.stampRecords.push({ stamp: st, el });
         });
@@ -1451,7 +1598,7 @@
             },
             rightPriceScale: {
                 borderColor: pal.border,
-                scaleMargins: { top: 0.19, bottom: 0.19 }
+                scaleMargins: { top: 0.24, bottom: 0.24 }
             },
             timeScale: {
                 borderColor: pal.border,
@@ -1753,6 +1900,7 @@
             stampLayer,
             leaderSvg: null,
             stampRecords: [],
+            hoveredStampId: '',
             stampRaf: 0,
             lastStampSignature: '',
             trendLineSeries: [],
