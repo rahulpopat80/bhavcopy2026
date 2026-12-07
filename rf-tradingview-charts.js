@@ -106,6 +106,7 @@
             },
             rahulSetup: {
                 enabled: true,
+                signalMode: 'allSupertrend',
                 maxCandlePts: 75,
                 startTimeMin: 570,
                 endTimeMin: 900,
@@ -161,6 +162,7 @@
         merged.pivot.timeframe = ['Auto', 'Daily', 'Weekly'].includes(merged.pivot.timeframe) ? merged.pivot.timeframe : 'Auto';
         merged.pivot.width = Math.max(1, Math.min(5, Number(merged.pivot.width) || 1));
 
+        merged.rahulSetup.signalMode = merged.rahulSetup.signalMode === 'strict5m' ? 'strict5m' : 'allSupertrend';
         merged.rahulSetup.maxCandlePts = Math.max(5, Math.min(5000, Number(merged.rahulSetup.maxCandlePts) || 75));
         merged.rahulSetup.startTimeMin = Math.max(0, Math.min(1439, Math.round(Number(merged.rahulSetup.startTimeMin ?? 570))));
         merged.rahulSetup.endTimeMin = Math.max(1, Math.min(1440, Math.round(Number(merged.rahulSetup.endTimeMin ?? 900))));
@@ -439,10 +441,11 @@
                 direction: supertrendArray.dir[idx]
             }));
         }
-        if (!Array.isArray(stNormalized) || !Array.isArray(ema20Array) || !Array.isArray(ema60Array)) {
+        if (!Array.isArray(stNormalized)) {
             return { markers, staticStamps };
         }
 
+        const signalMode = opts.signalMode === 'strict5m' ? 'strict5m' : 'allSupertrend';
         const maxCandlePts = Number.isFinite(Number(opts.maxCandlePts)) && Number(opts.maxCandlePts) > 0
             ? Number(opts.maxCandlePts)
             : 75;
@@ -450,39 +453,110 @@
         const endMin = Number.isFinite(Number(opts.endTimeMin)) ? Number(opts.endTimeMin) : 900;
         const buyColor = opts.buyColor || '#10b981';
         const sellColor = opts.sellColor || '#ef4444';
-        // When excludeLastBar is true (live stream), skip index candles.length - 1 so forming bar never fluctuates historical stamps
-        const loopEnd = opts.excludeLastBar ? candles.length - 1 : candles.length;
+        const decDigits = Number.isFinite(Number(opts.decimals)) ? Number(opts.decimals) : 2;
+        // Max completed signal candle index (exclude live forming bar when excludeLastBar=true)
+        const maxSignalIdx = opts.excludeLastBar ? candles.length - 2 : candles.length - 1;
+        const maxConfirmIdx = opts.excludeLastBar ? candles.length - 2 : candles.length - 1;
 
-        for (let i = 2; i < loopEnd; i++) {
-            const prevCandle = candles[i - 1];     // Signal Candle
-            const currCandle = candles[i];         // Confirmation Candle (must already be completed when excludeLastBar=true)
+        for (let idx = 1; idx <= maxSignalIdx; idx++) {
+            const sigCandle = candles[idx];
+            const sigST = stNormalized[idx];
+            const prevST = stNormalized[idx - 1];
+            if (!sigCandle || !sigST || !prevST) continue;
+            if (!Number.isFinite(sigST.value)) continue;
 
-            const prevST = stNormalized[i - 1];
-            const prevPrevST = stNormalized[i - 2];
+            const isBullishFlip = (prevST.direction === -1 && sigST.direction === 1);
+            const isBearishFlip = (prevST.direction === 1 && sigST.direction === -1);
+            if (!isBullishFlip && !isBearishFlip) continue;
 
-            const ema20 = ema20Array[i - 1];
-            const ema60 = ema60Array[i - 1];
+            const ema20 = Array.isArray(ema20Array) ? ema20Array[idx] : null;
+            const ema60 = Array.isArray(ema60Array) ? ema60Array[idx] : null;
+            const hasEma = Number.isFinite(ema20) && Number.isFinite(ema60);
+            const isEmaBullish = hasEma && (ema20 > ema60);
+            const isEmaBearish = hasEma && (ema20 < ema60);
 
-            if (!prevCandle || !currCandle || !prevST || !prevPrevST) continue;
-            if (!Number.isFinite(prevST.value) || !Number.isFinite(ema20) || !Number.isFinite(ema60)) continue;
-
-            // 1. Time Filter (09:30 AM [570] to 03:00 PM [900] IST)
-            const timeInMinutes = getIstMinutesOfDay(prevCandle.time);
+            const timeInMinutes = getIstMinutesOfDay(sigCandle.time);
             const isMarketTimeValid = (timeInMinutes >= startMin && timeInMinutes <= endMin);
-            if (!isMarketTimeValid) continue;
+            const candleSize = sigCandle.high - sigCandle.low;
+            const isSizeValid = (candleSize > 0 && candleSize <= maxCandlePts);
 
-            // 2. Candle Size Filter (skip oversized spikes > maxCandlePts or zero-range)
-            const candleSize = prevCandle.high - prevCandle.low;
-            if (candleSize > maxCandlePts || candleSize <= 0) continue;
+            if (signalMode === 'strict5m') {
+                if (!hasEma || !isMarketTimeValid || !isSizeValid) continue;
+                const nextCandle = (idx + 1 <= maxConfirmIdx) ? candles[idx + 1] : null;
+                if (!nextCandle) continue;
 
-            // A. CALL BUY (BULLISH) LOGIC
-            const isBullishFlip = (prevPrevST.direction === -1 && prevST.direction === 1);
-            const isEmaBullish = (ema20 > ema60);
-            const isClosedAboveST = (prevCandle.close > prevST.value);
+                if (isBullishFlip && isEmaBullish && sigCandle.close > sigST.value) {
+                    markers.push({
+                        time: sigCandle.time,
+                        position: 'belowBar',
+                        color: buyColor,
+                        shape: 'arrowUp',
+                        size: 2,
+                        text: 'BUY'
+                    });
+                    if (nextCandle.high > sigCandle.high) {
+                        const entryPrice = Number(sigCandle.high.toFixed(decDigits));
+                        const stopLoss = Number(sigST.value.toFixed(decDigits));
+                        const risk = entryPrice - stopLoss;
+                        if (risk > 0) {
+                            const target1 = Number((entryPrice + risk).toFixed(decDigits));
+                            const target2 = Number((entryPrice + (risk * 2)).toFixed(decDigits));
+                            staticStamps.push({
+                                id: `STAMP_CALL_${sigCandle.time}`,
+                                time: nextCandle.time,
+                                signalTime: sigCandle.time,
+                                price: entryPrice,
+                                type: 'CALL BUY',
+                                is5mSetup: true,
+                                color: buyColor,
+                                entry: entryPrice,
+                                sl: stopLoss,
+                                t1: target1,
+                                t2: target2,
+                                labelText: `🟢 CALL BUY\nEntry: ${entryPrice}\nT1: ${target1} | T2: ${target2}\nSL: ${stopLoss}`
+                            });
+                        }
+                    }
+                } else if (isBearishFlip && isEmaBearish && sigCandle.close < sigST.value) {
+                    markers.push({
+                        time: sigCandle.time,
+                        position: 'aboveBar',
+                        color: sellColor,
+                        shape: 'arrowDown',
+                        size: 2,
+                        text: 'SELL'
+                    });
+                    if (nextCandle.low < sigCandle.low) {
+                        const entryPrice = Number(sigCandle.low.toFixed(decDigits));
+                        const stopLoss = Number(sigST.value.toFixed(decDigits));
+                        const risk = stopLoss - entryPrice;
+                        if (risk > 0) {
+                            const target1 = Number((entryPrice - risk).toFixed(decDigits));
+                            const target2 = Number((entryPrice - (risk * 2)).toFixed(decDigits));
+                            staticStamps.push({
+                                id: `STAMP_PUT_${sigCandle.time}`,
+                                time: nextCandle.time,
+                                signalTime: sigCandle.time,
+                                price: entryPrice,
+                                type: 'PUT BUY',
+                                is5mSetup: true,
+                                color: sellColor,
+                                entry: entryPrice,
+                                sl: stopLoss,
+                                t1: target1,
+                                t2: target2,
+                                labelText: `🔴 PUT BUY\nEntry: ${entryPrice}\nT1: ${target1} | T2: ${target2}\nSL: ${stopLoss}`
+                            });
+                        }
+                    }
+                }
+                continue;
+            }
 
-            if (isBullishFlip && isEmaBullish && isClosedAboveST) {
+            // ALL SUPERTREND BUY/SELL SIGNALS MODE (Auto-applies to every historical & live ST BUY/SELL signal)
+            if (isBullishFlip) {
                 markers.push({
-                    time: prevCandle.time,
+                    time: sigCandle.time,
                     position: 'belowBar',
                     color: buyColor,
                     shape: 'arrowUp',
@@ -490,40 +564,43 @@
                     text: 'BUY'
                 });
 
-                if (currCandle.high > prevCandle.high) {
-                    const entryPrice = Number(prevCandle.high.toFixed(2));
-                    const stopLoss = Number(prevST.value.toFixed(2));
-                    const risk = entryPrice - stopLoss;
-
-                    if (risk > 0) {
-                        const target1 = Number((entryPrice + risk).toFixed(2));
-                        const target2 = Number((entryPrice + (risk * 2)).toFixed(2));
-
-                        staticStamps.push({
-                            id: `STAMP_CALL_${currCandle.time}`,
-                            time: currCandle.time,
-                            signalTime: prevCandle.time,
-                            price: entryPrice,
-                            type: 'CALL BUY',
-                            color: buyColor,
-                            entry: entryPrice,
-                            sl: stopLoss,
-                            t1: target1,
-                            t2: target2,
-                            labelText: `🟢 CALL BUY\nEntry: ${entryPrice}\nT1: ${target1} | T2: ${target2}\nSL: ${stopLoss}`
-                        });
+                // Prefer confirmation breakout within next 1-3 completed candles while ST stays bullish, else signal close
+                let confirmCandle = null;
+                for (let k = idx + 1; k <= Math.min(idx + 3, maxConfirmIdx); k++) {
+                    if (stNormalized[k]?.direction !== 1) break;
+                    if (candles[k].high > sigCandle.high) {
+                        confirmCandle = candles[k];
+                        break;
                     }
                 }
-            }
+                const rawEntry = confirmCandle ? sigCandle.high : sigCandle.close;
+                const anchorTime = confirmCandle ? confirmCandle.time : sigCandle.time;
+                const entryPrice = Number(rawEntry.toFixed(decDigits));
+                const stopLoss = Number(sigST.value.toFixed(decDigits));
+                const risk = entryPrice - stopLoss;
 
-            // B. PUT BUY (BEARISH) LOGIC
-            const isBearishFlip = (prevPrevST.direction === 1 && prevST.direction === -1);
-            const isEmaBearish = (ema20 < ema60);
-            const isClosedBelowST = (prevCandle.close < prevST.value);
-
-            if (isBearishFlip && isEmaBearish && isClosedBelowST) {
+                if (risk > 0) {
+                    const target1 = Number((entryPrice + risk).toFixed(decDigits));
+                    const target2 = Number((entryPrice + (risk * 2)).toFixed(decDigits));
+                    const is5mSetup = Boolean(isEmaBullish && isMarketTimeValid && isSizeValid);
+                    staticStamps.push({
+                        id: `STAMP_CALL_${sigCandle.time}`,
+                        time: anchorTime,
+                        signalTime: sigCandle.time,
+                        price: entryPrice,
+                        type: 'CALL BUY',
+                        is5mSetup,
+                        color: buyColor,
+                        entry: entryPrice,
+                        sl: stopLoss,
+                        t1: target1,
+                        t2: target2,
+                        labelText: `🟢 CALL BUY${is5mSetup ? ' ★' : ''}\nEntry: ${entryPrice}\nT1: ${target1} | T2: ${target2}\nSL: ${stopLoss}`
+                    });
+                }
+            } else if (isBearishFlip) {
                 markers.push({
-                    time: prevCandle.time,
+                    time: sigCandle.time,
                     position: 'aboveBar',
                     color: sellColor,
                     shape: 'arrowDown',
@@ -531,29 +608,38 @@
                     text: 'SELL'
                 });
 
-                if (currCandle.low < prevCandle.low) {
-                    const entryPrice = Number(prevCandle.low.toFixed(2));
-                    const stopLoss = Number(prevST.value.toFixed(2));
-                    const risk = stopLoss - entryPrice;
-
-                    if (risk > 0) {
-                        const target1 = Number((entryPrice - risk).toFixed(2));
-                        const target2 = Number((entryPrice - (risk * 2)).toFixed(2));
-
-                        staticStamps.push({
-                            id: `STAMP_PUT_${currCandle.time}`,
-                            time: currCandle.time,
-                            signalTime: prevCandle.time,
-                            price: entryPrice,
-                            type: 'PUT BUY',
-                            color: sellColor,
-                            entry: entryPrice,
-                            sl: stopLoss,
-                            t1: target1,
-                            t2: target2,
-                            labelText: `🔴 PUT BUY\nEntry: ${entryPrice}\nT1: ${target1} | T2: ${target2}\nSL: ${stopLoss}`
-                        });
+                let confirmCandle = null;
+                for (let k = idx + 1; k <= Math.min(idx + 3, maxConfirmIdx); k++) {
+                    if (stNormalized[k]?.direction !== -1) break;
+                    if (candles[k].low < sigCandle.low) {
+                        confirmCandle = candles[k];
+                        break;
                     }
+                }
+                const rawEntry = confirmCandle ? sigCandle.low : sigCandle.close;
+                const anchorTime = confirmCandle ? confirmCandle.time : sigCandle.time;
+                const entryPrice = Number(rawEntry.toFixed(decDigits));
+                const stopLoss = Number(sigST.value.toFixed(decDigits));
+                const risk = stopLoss - entryPrice;
+
+                if (risk > 0) {
+                    const target1 = Number((entryPrice - risk).toFixed(decDigits));
+                    const target2 = Number((entryPrice - (risk * 2)).toFixed(decDigits));
+                    const is5mSetup = Boolean(isEmaBearish && isMarketTimeValid && isSizeValid);
+                    staticStamps.push({
+                        id: `STAMP_PUT_${sigCandle.time}`,
+                        time: anchorTime,
+                        signalTime: sigCandle.time,
+                        price: entryPrice,
+                        type: 'PUT BUY',
+                        is5mSetup,
+                        color: sellColor,
+                        entry: entryPrice,
+                        sl: stopLoss,
+                        t1: target1,
+                        t2: target2,
+                        labelText: `🔴 PUT BUY${is5mSetup ? ' ★' : ''}\nEntry: ${entryPrice}\nT1: ${target1} | T2: ${target2}\nSL: ${stopLoss}`
+                    });
                 }
             }
         }
@@ -561,8 +647,10 @@
         return { markers, staticStamps };
     }
 
-    function lockHistoricalRahulStamps(symbol, interval, rahulCfg, rawResult) {
-        const key = `${String(symbol || '^NSEI').toUpperCase()}|${String(interval || '5m')}|${rahulCfg.maxCandlePts}|${rahulCfg.startTimeMin}|${rahulCfg.endTimeMin}`;
+    function lockHistoricalRahulStamps(symbol, interval, cfg, rawResult) {
+        const rahulCfg = cfg?.rahulSetup || {};
+        const stCfg = cfg?.supertrend || {};
+        const key = `${String(symbol || '^NSEI').toUpperCase()}|${String(interval || '5m')}|${rahulCfg.signalMode || 'allSupertrend'}|${stCfg.length || 7}|${stCfg.factor || 2}|${rahulCfg.maxCandlePts}|${rahulCfg.startTimeMin}|${rahulCfg.endTimeMin}`;
         let stampMap = lockedRahulStampsCache.get(key);
         if (!stampMap) {
             stampMap = new Map();
@@ -598,16 +686,18 @@
             ? window.computeSupertrend(candles, cfg.supertrend.length, cfg.supertrend.factor)
             : localSupertrend(candles, cfg.supertrend.length, cfg.supertrend.factor);
 
-        // Rahul's Setup uses canonical EMA (20, 60) + Supertrend (7, 2) even if user customizes overlay visual lengths
+        const isAllStMode = cfg.rahulSetup.signalMode !== 'strict5m';
         const rahulEma20 = (cfg.emaCross.shortLength === 20)
             ? emaShort
             : (typeof window.computeEMAValues === 'function' ? window.computeEMAValues(closes, 20) : localEma(closes, 20));
         const rahulEma60 = (cfg.emaCross.longLength === 60)
             ? emaLong
             : (typeof window.computeEMAValues === 'function' ? window.computeEMAValues(closes, 60) : localEma(closes, 60));
-        const rahulSTObj = (cfg.supertrend.length === 7 && Number(cfg.supertrend.factor) === 2)
+        const rahulSTObj = isAllStMode
             ? supertrend
-            : (typeof window.computeSupertrend === 'function' ? window.computeSupertrend(candles, 7, 2) : localSupertrend(candles, 7, 2));
+            : ((cfg.supertrend.length === 7 && Number(cfg.supertrend.factor) === 2)
+                ? supertrend
+                : (typeof window.computeSupertrend === 'function' ? window.computeSupertrend(candles, 7, 2) : localSupertrend(candles, 7, 2)));
         const rahulSTArray = candles.map((c, idx) => ({
             time: c.time,
             value: rahulSTObj.line?.[idx] ?? null,
@@ -616,10 +706,11 @@
         const rawRahul = cfg.rahulSetup.enabled
             ? calculateRahulsIndicator(candles, rahulEma20, rahulEma60, rahulSTArray, {
                 ...cfg.rahulSetup,
+                decimals: getPrecisionForSymbol(options.symbol).precision,
                 excludeLastBar: true
             })
             : { markers: [], staticStamps: [] };
-        const rahulSetup = lockHistoricalRahulStamps(options.symbol, options.interval, cfg.rahulSetup, rawRahul);
+        const rahulSetup = lockHistoricalRahulStamps(options.symbol, options.interval, cfg, rawRahul);
 
         const vwap = typeof window.computeSessionVWAP === 'function'
             ? window.computeSessionVWAP(candles, cfg.vwap.source)
@@ -774,7 +865,8 @@
     function formatStampNum(val) {
         const n = Number(val);
         if (!Number.isFinite(n)) return '--';
-        return n.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+        const dec = Math.abs(n) < 100 ? 3 : 2;
+        return n.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: dec });
     }
 
     function createStampCardElement(stamp) {
@@ -791,7 +883,7 @@
         const head = document.createElement('div');
         head.className = 'rf-rahul-stamp-head';
         head.style.color = stamp.color || (isCall ? '#10b981' : '#ef4444');
-        head.textContent = isCall ? '🟢 CALL BUY' : '🔴 PUT BUY';
+        head.textContent = `${isCall ? '🟢 CALL BUY' : '🔴 PUT BUY'}${stamp.is5mSetup ? ' ★' : ''}`;
         card.appendChild(head);
 
         const r1 = document.createElement('div');
@@ -848,7 +940,7 @@
                 y = null;
             }
 
-            if (x === null || y === null || !Number.isFinite(x) || !Number.isFinite(y) || x < 4 || x > paneW - 4 || y < -20 || y > paneH + 20) {
+            if (x === null || y === null || !Number.isFinite(x) || !Number.isFinite(y) || x < -10 || x > paneW + 10 || y < -20 || y > paneH + 20) {
                 el.style.display = 'none';
                 continue;
             }
@@ -861,28 +953,39 @@
             let left = Math.round(x - cardW / 2);
             left = Math.max(6, Math.min(paneW - cardW - 6, left));
 
-            let top = isCall ? Math.round(y + 14) : Math.round(y - cardH - 14);
-            if (top + cardH > paneH - 6) top = Math.round(y - cardH - 14);
-            if (top < 6) top = Math.round(y + 14);
-            top = Math.max(6, Math.min(paneH - cardH - 6, top));
+            // Position stamp cards in chart margins (top margin or bottom margin) so candles remain fully visible without obstruction
+            let top = isCall ? 12 : Math.max(12, paneH - cardH - 12);
+            if (!isCall) {
+                // For PUT BUY (Sell), anchor near bottom margin
+                top = Math.max(12, paneH - cardH - 12);
+            } else {
+                // For CALL BUY, anchor near top margin
+                top = 12;
+            }
 
-            // Light collision avoidance if two static stamps happen very close horizontally
-            for (let p = 0; p < placedBoxes.length; p++) {
-                const b = placedBoxes[p];
-                const overlapsX = left < b.left + b.w + 4 && left + cardW + 4 > b.left;
-                const overlapsY = top < b.top + b.h + 4 && top + cardH + 4 > b.top;
-                if (overlapsX && overlapsY) {
-                    const altDown = b.top + b.h + 6;
-                    const altUp = b.top - cardH - 6;
-                    if (altDown + cardH <= paneH - 6) top = altDown;
-                    else if (altUp >= 6) top = altUp;
+            // Multi-step horizontal offset/stacking collision avoidance if multiple stamps share the same vertical margin
+            const overlapsAny = (cx, cy) => placedBoxes.some(b =>
+                cx < b.left + b.w + 6 && cx + cardW + 6 > b.left &&
+                cy < b.top + b.h + 6 && cy + cardH + 6 > b.top
+            );
+            if (overlapsAny(left, top)) {
+                const stepY = cardH + 6;
+                const candidateTops = isCall
+                    ? [top, top + stepY, top + stepY * 2, 12]
+                    : [top, top - stepY, top - stepY * 2, paneH - cardH - 12];
+                for (let cIdx = 0; cIdx < candidateTops.length; cIdx++) {
+                    const tryTop = Math.max(6, Math.min(paneH - cardH - 6, candidateTops[cIdx]));
+                    if (!overlapsAny(left, tryTop)) {
+                        top = tryTop;
+                        break;
+                    }
                 }
             }
 
             placedBoxes.push({ left, top, w: cardW, h: cardH });
             el.style.transform = `translate3d(${left}px, ${top}px, 0)`;
 
-            // Position small anchor dot relative to card pointing back toward exact breakout (x, y)
+            // Position small anchor dot relative to card pointing back toward exact candle (x, y)
             const dot = el.querySelector('.rf-rahul-stamp-dot');
             if (dot) {
                 const dx = Math.max(6, Math.min(cardW - 6, Math.round(x - left)));
@@ -919,8 +1022,8 @@
 
         if (!enabled || stamps.length === 0) return;
 
-        // Keep up to latest 16 static breakout stamps rendered on chart cleanly
-        const visibleStamps = stamps.slice(-16);
+        // Render all historical Supertrend stamps (up to 80) so scrolling left reveals earlier signals cleanly
+        const visibleStamps = stamps.length > 80 ? stamps.slice(-80) : stamps;
         const frag = document.createDocumentFragment();
         visibleStamps.forEach(st => {
             const el = createStampCardElement(st);

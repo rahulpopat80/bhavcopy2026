@@ -8236,7 +8236,7 @@ function createDefaultCandleIndicatorConfig() {
     return {
         emaCross: { enabled: true, shortLength: 20, longLength: 60, shortColor: '#22c55e', shortWidth: 2, longColor: '#ef4444', longWidth: 2 },
         supertrend: { enabled: true, length: 7, factor: 2, upColor: '#22c55e', downColor: '#ef4444', width: 2, showSignals: true },
-        rahulSetup: { enabled: true, maxCandlePts: 75, startTimeMin: 570, endTimeMin: 900, buyColor: '#10b981', sellColor: '#ef4444' },
+        rahulSetup: { enabled: true, signalMode: 'allSupertrend', maxCandlePts: 75, startTimeMin: 570, endTimeMin: 900, buyColor: '#10b981', sellColor: '#ef4444' },
         vwap: { enabled: true, source: 'hlc3', color: '#facc15', width: 2 },
         bb: { enabled: true, length: 20, mult: 2, maType: 'SMA', upperColor: '#38bdf8', upperWidth: 1.5, basisColor: '#f59e0b', basisWidth: 1.5, lowerColor: '#38bdf8', lowerWidth: 1.5 },
         vol: { enabled: true, upColor: '#22c55e', downColor: '#ef4444', heightPct: 16 },
@@ -10425,7 +10425,10 @@ function applyCandleChartAnalysisUI(symbol, interval, candles, analysis) {
                 `<span style="color:${isCall ? '#10b981' : '#ef4444'};font-weight:800;">${isCall ? '🟢 CALL BUY' : '🔴 PUT BUY'}</span> (${rahulStamps.length} Stamps)<div style="font-size:0.72rem;color:#94a3b8;">Entry: ${lastStamp.entry} | T1: ${lastStamp.t1} | T2: ${lastStamp.t2} | SL: ${lastStamp.sl}</div>`
             );
         } else {
-            setHtml('cc-ind-live-rahulSetup', '<span style="color:#94a3b8;">Active (9:30–15:00 IST • ≤75 pts filter)</span>');
+            const isStrict = candleTabState.indicatorConfig?.rahulSetup?.signalMode === 'strict5m';
+            setHtml('cc-ind-live-rahulSetup', isStrict
+                ? '<span style="color:#94a3b8;">Strict 5M Filter (9:30–15:00 • EMA 20/60)</span>'
+                : '<span style="color:#94a3b8;">Auto-Active on Supertrend BUY/SELL Signals</span>');
         }
     }
 
@@ -11427,8 +11430,11 @@ function syncCandleControlsFromState() {
     if (lblEma) lblEma.textContent = `EMA Cross (${cfg.emaCross.shortLength}, ${cfg.emaCross.longLength})`;
     const lblSt = document.getElementById('cc-lbl-supertrend');
     if (lblSt) lblSt.textContent = `Supertrend (${cfg.supertrend.length}, ${cfg.supertrend.factor})`;
+    const isStrictRahul = cfg.rahulSetup?.signalMode === 'strict5m';
     const lblRahul = document.getElementById('cc-lbl-rahulSetup');
-    if (lblRahul) lblRahul.textContent = `Rahul's Indicator (5M Setup • ≤${cfg.rahulSetup?.maxCandlePts || 75})`;
+    if (lblRahul) lblRahul.textContent = isStrictRahul
+        ? `Rahul's Indicator (5M • ≤${cfg.rahulSetup?.maxCandlePts || 75})`
+        : `Rahul's Indicator (All BUY/SELL)`;
     const vwapNames = { hlc3: '(H+L+C)/3', hl2: '(H+L)/2', ohlc4: '(O+H+L+C)/4', close: 'Close' };
     const lblVwap = document.getElementById('cc-lbl-vwap');
     if (lblVwap) lblVwap.textContent = `VWAP ${vwapNames[cfg.vwap.source] || '(H+L+C)/3'}`;
@@ -11442,7 +11448,9 @@ function syncCandleControlsFromState() {
     const legSt = document.getElementById('cc-leg-st');
     if (legSt) legSt.textContent = `Supertrend (${cfg.supertrend.length},${cfg.supertrend.factor}) BUY/SELL`;
     const legRahul = document.getElementById('cc-leg-rahul');
-    if (legRahul) legRahul.textContent = `Rahul's 5M Stamps (≤${cfg.rahulSetup?.maxCandlePts || 75} pts)`;
+    if (legRahul) legRahul.textContent = isStrictRahul
+        ? `Rahul's 5M Stamps (≤${cfg.rahulSetup?.maxCandlePts || 75} pts)`
+        : `Rahul's Stamps (All Supertrend BUY/SELL)`;
     const legVwap = document.getElementById('cc-leg-vwap');
     if (legVwap) legVwap.textContent = `VWAP (${String(cfg.vwap.source || 'hlc3').toUpperCase()})`;
     const legBb = document.getElementById('cc-leg-bb');
@@ -11579,8 +11587,13 @@ function renderIndicatorSettingsDrawerTab(tabKey) {
             <div class="cc-ind-field"><label>Line Width</label><select data-cfg="pivot.width">${widthOptions(c.width)}</select></div>
         `;
     } else if (tabKey === 'rahulSetup') {
-        const c = cfg.rahulSetup || { maxCandlePts: 75, startTimeMin: 570, endTimeMin: 900, buyColor: '#10b981', sellColor: '#ef4444' };
+        const c = cfg.rahulSetup || { signalMode: 'allSupertrend', maxCandlePts: 75, startTimeMin: 570, endTimeMin: 900, buyColor: '#10b981', sellColor: '#ef4444' };
+        const sMode = c.signalMode === 'strict5m' ? 'strict5m' : 'allSupertrend';
         html = `
+            <div class="cc-ind-field"><label>Signal Scope</label><select data-cfg="rahulSetup.signalMode">
+                <option value="allSupertrend" ${sMode === 'allSupertrend' ? 'selected' : ''}>All Supertrend BUY/SELL Signals (Auto)</option>
+                <option value="strict5m" ${sMode === 'strict5m' ? 'selected' : ''}>Strict 5M Filter (EMA 20/60 + Time + Pts)</option>
+            </select></div>
             <div class="cc-ind-field"><label>Max Signal Candle (Pts)</label><input type="number" min="5" max="5000" data-cfg="rahulSetup.maxCandlePts" value="${c.maxCandlePts}"></div>
             <div class="cc-ind-field"><label>Market Start (IST)</label><select data-cfg="rahulSetup.startTimeMin">
                 <option value="555" ${Number(c.startTimeMin) === 555 ? 'selected' : ''}>09:15 AM</option>
