@@ -8286,6 +8286,10 @@ const candleTabState = {
     trendLineDrawMode: false,
     trendLineStyle: { color: '#38bdf8', width: 2 },
     candles: [],
+    loadedSymbol: '',
+    loadedInterval: '',
+    isLoading: false,
+    loadSeq: 0,
     visibleStartTime: null,
     guideFilter: 'all',
     initialized: false
@@ -8502,7 +8506,10 @@ async function fetchCandleSeries(symbol, interval = '5m', forceRefresh = false) 
     const cacheKey = `${cleanSym}:${tf}`;
     const cached = candleSeriesCache.get(cacheKey);
     if (!forceRefresh && cached && (Date.now() - cached.ts) < 2500) {
-        return cached;
+        return {
+            ...cached,
+            candles: cached.candles.map(c => ({ ...c }))
+        };
     }
 
     const url = `/api/yahoo?symbol=${encodeURIComponent(cleanSym)}&interval=${encodeURIComponent(tf)}`;
@@ -8527,7 +8534,10 @@ async function fetchCandleSeries(symbol, interval = '5m', forceRefresh = false) 
         ts: Date.now()
     };
     candleSeriesCache.set(cacheKey, payload);
-    return payload;
+    return {
+        ...payload,
+        candles: payload.candles.map(c => ({ ...c }))
+    };
 }
 
 function computeSMAValues(values, period) {
@@ -10598,6 +10608,15 @@ function mergeLiveTickIntoCandles(candles, interval, tickData) {
 
     if (!effectivePrice || effectivePrice <= 0) return false;
 
+    const last = candles[candles.length - 1];
+    if (!last || !Number.isFinite(Number(last.close)) || last.close <= 0) return false;
+
+    // Strict scale-consistency guard: reject corrupted or unit-mismatched ticks (e.g. USD vs INR)
+    const priceRatio = effectivePrice / last.close;
+    if (!Number.isFinite(priceRatio) || priceRatio < 0.5 || priceRatio > 2.0) {
+        return false;
+    }
+
     const bucketSec = getBucketSecondsForTf(interval);
     let targetBucket;
     if (interval === '1y') {
@@ -10611,29 +10630,51 @@ function mergeLiveTickIntoCandles(candles, interval, tickData) {
         targetBucket = Math.floor(liveTime / bucketSec) * bucketSec;
     }
 
-    const last = candles[candles.length - 1];
     const isSameDayFor1y = interval === '1y' &&
         Math.floor((last.time + 19800) / 86400) === Math.floor((liveTime + 19800) / 86400);
     const isSameWeekFor5y = interval === '5y' && Math.abs(liveTime - last.time) < 604800;
 
-    if (isSameDayFor1y || isSameWeekFor5y || last.time === targetBucket || liveTime < last.time + bucketSec) {
-        last.high = Math.max(last.high, effectivePrice, latestBar ? Number(latestBar.high || effectivePrice) : effectivePrice);
-        last.low = Math.min(last.low, effectivePrice, latestBar ? Number(latestBar.low || effectivePrice) : effectivePrice);
+    // Only trust latestBar OHLC when it's a real 1m intraday bar (never a full-day Groww OHLC summary)
+    const canUseBarRange = Boolean(
+        latestBar &&
+        !latestBar.isDailySummary &&
+        interval === '1m' &&
+        Number.isFinite(Number(latestBar.high)) &&
+        Number.isFinite(Number(latestBar.low)) &&
+        (Number(latestBar.high) / effectivePrice) <= 1.15 &&
+        (Number(latestBar.low) / effectivePrice) >= 0.85
+    );
+    const tickHigh = canUseBarRange ? Math.max(effectivePrice, Number(latestBar.high)) : effectivePrice;
+    const tickLow = canUseBarRange ? Math.min(effectivePrice, Number(latestBar.low)) : effectivePrice;
+
+    const marketClosed = String(tickData.marketState || '').toUpperCase() === 'CLOSED';
+    const isUnchangedStaleGap = Math.abs(effectivePrice - last.close) < 1e-9 && (liveTime > last.time + bucketSec * 2);
+
+    if (
+        isSameDayFor1y ||
+        isSameWeekFor5y ||
+        last.time === targetBucket ||
+        liveTime < last.time + bucketSec ||
+        marketClosed ||
+        isUnchangedStaleGap
+    ) {
+        last.high = Math.max(last.high, tickHigh);
+        last.low = Math.min(last.low, tickLow);
         last.close = effectivePrice;
         if (tickData.liveVolume && (interval === '1y' || interval === '5y')) {
             last.volume = Math.max(last.volume || 0, Number(tickData.liveVolume));
-        } else if (latestBar && Number.isFinite(Number(latestBar.volume)) && latestBar.volume > 0 && interval === '1m') {
+        } else if (canUseBarRange && Number.isFinite(Number(latestBar.volume)) && latestBar.volume > 0) {
             last.volume = Number(latestBar.volume);
         }
     } else {
-        const newOpen = (latestBar && Number(latestBar.open) > 0 && interval === '1m') ? Number(latestBar.open) : last.close;
+        const newOpen = (canUseBarRange && Number(latestBar.open) > 0) ? Number(latestBar.open) : last.close;
         const newCandle = {
             time: targetBucket,
             open: newOpen,
-            high: Math.max(newOpen, effectivePrice),
-            low: Math.min(newOpen, effectivePrice),
+            high: Math.max(newOpen, tickHigh),
+            low: Math.min(newOpen, tickLow),
             close: effectivePrice,
-            volume: latestBar && Number(latestBar.volume) > 0 ? Number(latestBar.volume) : 0,
+            volume: canUseBarRange && Number(latestBar.volume) > 0 ? Number(latestBar.volume) : 0,
             label: formatCandleLabel(targetBucket, interval)
         };
         candles.push(newCandle);
@@ -10701,11 +10742,14 @@ function updateActiveBenchmarkCandleFromStream(d, extras = {}) {
     const ccActive = isTabActive('tab-candle-chart')
         || document.body.classList.contains('cc-fullscreen-mode')
         || document.body.classList.contains('cc-inapp-fullscreen');
-    if (!ccActive || !candleTabState.symbol || !Array.isArray(candleTabState.candles) || candleTabState.candles.length === 0) {
+    if (!ccActive || candleTabState.isLoading || !candleTabState.symbol || !Array.isArray(candleTabState.candles) || candleTabState.candles.length === 0) {
         return;
     }
 
     const sym = normalizeCandleSymbolInput(candleTabState.symbol);
+    if (candleTabState.loadedSymbol && candleTabState.loadedSymbol !== sym) {
+        return;
+    }
     const lookup = {
         '^NSEI': d.nifty,
         '^BSESN': d.sensex,
@@ -10727,10 +10771,12 @@ function updateActiveBenchmarkCandleFromStream(d, extras = {}) {
     const prevClose = Number.isFinite(Number(item.prevClose)) && Number(item.prevClose) > 0
         ? Number(item.prevClose)
         : (livePrice - chg);
+    const itemEpoch = Number(item.epoch || item.liveTime);
     const tickData = {
         livePrice,
         prevClose,
-        liveTime: Math.floor(Date.now() / 1000)
+        liveTime: (Number.isFinite(itemEpoch) && itemEpoch > 1e8) ? Math.floor(itemEpoch) : Math.floor(Date.now() / 1000),
+        marketState: item.marketState || null
     };
 
     updateCandleBannerLiveBadge(sym, livePrice, prevClose);
@@ -10755,7 +10801,8 @@ function updateActiveBenchmarkCandleFromStream(d, extras = {}) {
     };
 
     let analysis = null;
-    if (tvContainer && window.RfTvCharts && typeof window.LightweightCharts !== 'undefined') {
+    const useTvChart = Boolean(tvContainer && window.RfTvCharts && typeof window.LightweightCharts !== 'undefined');
+    if (useTvChart) {
         tvContainer.classList.remove('hidden');
         if (canvas) canvas.classList.add('hidden');
         analysis = window.RfTvCharts.renderOrUpdateMainChart('tv-candle-chart-container', candleTabState.candles, opts);
@@ -10771,6 +10818,16 @@ function updateActiveBenchmarkCandleFromStream(d, extras = {}) {
     if (liveBadgeTime) liveBadgeTime.textContent = `Live 2x/s • ${nowStr}`;
     const banTfEl = document.getElementById('cc-banner-tf');
     if (banTfEl) banTfEl.textContent = `${candleTabState.interval.toUpperCase()} • Live 2x/s (${nowStr})`;
+    const readoutEl = document.getElementById('cc-hover-readout');
+    const isHoveringChart = useTvChart
+        ? window.RfTvCharts?.isChartHovering('tv-candle-chart-container')
+        : (canvas && canvas.__ccIsHovering && canvas.__ccIsHovering());
+    if (readoutEl && !isHoveringChart) {
+        const last = candleTabState.candles[candleTabState.candles.length - 1];
+        if (last) {
+            readoutEl.textContent = `Live (${nowStr}) | O:${fmtCandlePrice(last.open, sym)} H:${fmtCandlePrice(last.high, sym)} L:${fmtCandlePrice(last.low, sym)} C:${fmtCandlePrice(last.close, sym)} (ડબલ-ક્લિક = Full Screen)`;
+        }
+    }
     if (analysis) {
         applyCandleChartAnalysisUI(sym, candleTabState.interval, candleTabState.candles, analysis);
         window.RfTerminalUI?.updateOrderTicketSymbolContext(sym, candleTabState.candles, analysis);
@@ -10793,14 +10850,21 @@ window.refreshVisibleCandles1s = async function() {
     isCandle1sInFlight = true;
     try {
         const jobs = [];
-        if (ccTabActive && candleTabState.symbol && candleTabState.candles.length > 0) {
-            jobs.push({ type: 'tab', state: candleTabState, canvasId: 'candle-main-canvas', readoutId: 'cc-hover-readout', isModal: false });
+        const activeSym = normalizeCandleSymbolInput(candleTabState.symbol || '');
+        if (
+            ccTabActive &&
+            !candleTabState.isLoading &&
+            candleTabState.symbol &&
+            candleTabState.loadedSymbol === activeSym &&
+            candleTabState.candles.length > 0
+        ) {
+            jobs.push({ type: 'tab', state: candleTabState, expectedSym: activeSym, canvasId: 'candle-main-canvas', readoutId: 'cc-hover-readout', isModal: false });
         }
         if (rmOpen && modalChartState.rm.candles.length > 0) {
-            jobs.push({ type: 'rm', state: modalChartState.rm, canvasId: 'research-price-chart', readoutId: 'rm-hover-readout', isModal: true });
+            jobs.push({ type: 'rm', state: modalChartState.rm, expectedSym: normalizeCandleSymbolInput(modalChartState.rm.symbol), canvasId: 'research-price-chart', readoutId: 'rm-hover-readout', isModal: true });
         }
         if (cmOpen && modalChartState.cm.candles.length > 0) {
-            jobs.push({ type: 'cm', state: modalChartState.cm, canvasId: 'price-chart', readoutId: 'cm-hover-readout', isModal: true });
+            jobs.push({ type: 'cm', state: modalChartState.cm, expectedSym: normalizeCandleSymbolInput(modalChartState.cm.symbol), canvasId: 'price-chart', readoutId: 'cm-hover-readout', isModal: true });
         }
 
         if (jobs.length === 0) return;
@@ -10821,9 +10885,17 @@ window.refreshVisibleCandles1s = async function() {
         const nowStr = new Date().toLocaleTimeString('en-IN', { hour12: false });
 
         for (const job of jobs) {
+            if (job.type === 'tab' && (candleTabState.isLoading || candleTabState.loadedSymbol !== job.expectedSym)) {
+                continue;
+            }
             const symKey = job.state.symbol.trim().toUpperCase();
             const tickData = tickResults.get(symKey);
             if (!tickData || !tickData.livePrice) continue;
+            if (tickData.resolvedSymbol && normalizeCandleSymbolInput(tickData.resolvedSymbol) !== normalizeCandleSymbolInput(symKey)) {
+                const rawNorm = normalizeCandleSymbolInput(symKey);
+                const resNorm = normalizeCandleSymbolInput(tickData.resolvedSymbol);
+                if (resNorm !== `${rawNorm}.NS` && resNorm !== `${rawNorm}.BO`) continue;
+            }
 
             const updated = mergeLiveTickIntoCandles(job.state.candles, job.state.interval, tickData);
             if (!updated) continue;
@@ -10885,7 +10957,7 @@ window.refreshVisibleCandles1s = async function() {
                 if (readoutEl && !isHoveringChart) {
                     const last = job.state.candles[job.state.candles.length - 1];
                     if (last) {
-                        readoutEl.textContent = `Live (${nowStr}) | O:${last.open.toFixed(2)} H:${last.high.toFixed(2)} L:${last.low.toFixed(2)} C:${last.close.toFixed(2)} (ડબલ-ક્લિક = Full Screen)`;
+                        readoutEl.textContent = `Live (${nowStr}) | O:${fmtCandlePrice(last.open, symKey)} H:${fmtCandlePrice(last.high, symKey)} L:${fmtCandlePrice(last.low, symKey)} C:${fmtCandlePrice(last.close, symKey)} (ડબલ-ક્લિક = Full Screen)`;
                     }
                 }
             } else {
@@ -11868,7 +11940,11 @@ window.initCandleChartTab = function() {
 window.loadCandleChartTab = async function(forceRefresh = false) {
     const symbol = normalizeCandleSymbolInput(candleTabState.symbol || '^NSEI');
     const interval = candleTabState.interval || '5m';
+    const reqSeq = ++candleTabState.loadSeq;
     candleTabState.symbol = symbol;
+    candleTabState.isLoading = true;
+    candleTabState.loadedSymbol = '';
+    candleTabState.loadedInterval = '';
     syncCandleControlsFromState();
 
     const badgeEl = document.getElementById('cc-verdict-badge');
@@ -11888,8 +11964,14 @@ window.loadCandleChartTab = async function(forceRefresh = false) {
 
     try {
         const series = await fetchCandleSeries(symbol, interval, forceRefresh);
+        if (reqSeq !== candleTabState.loadSeq) {
+            return; // Stale response from an earlier symbol/interval switch
+        }
         const resolvedName = series.companyName || resolveCandleCompanyName(symbol);
         candleTabState.candles = series.candles;
+        candleTabState.loadedSymbol = symbol;
+        candleTabState.loadedInterval = interval;
+        candleTabState.isLoading = false;
         candleTabState.companyName = resolvedName;
         candleTabState.visibleStartTime = series.visibleStartTime;
 
@@ -11901,6 +11983,11 @@ window.loadCandleChartTab = async function(forceRefresh = false) {
         const lastBar = series.candles[series.candles.length - 1];
         if (lastBar) {
             updateCandleBannerLiveBadge(symbol, lastBar.close, series.prevClose || lastBar.open);
+            const readoutEl = document.getElementById('cc-hover-readout');
+            if (readoutEl) {
+                const nowStr = new Date().toLocaleTimeString('en-IN', { hour12: false });
+                readoutEl.textContent = `Live (${nowStr}) | O:${fmtCandlePrice(lastBar.open, symbol)} H:${fmtCandlePrice(lastBar.high, symbol)} L:${fmtCandlePrice(lastBar.low, symbol)} C:${fmtCandlePrice(lastBar.close, symbol)} (ડબલ-ક્લિક = Full Screen)`;
+            }
         }
 
         const tvContainer = document.getElementById('tv-candle-chart-container');
@@ -11942,6 +12029,8 @@ window.loadCandleChartTab = async function(forceRefresh = false) {
             refreshVisibleCandles1s();
         }
     } catch (err) {
+        if (reqSeq !== candleTabState.loadSeq) return;
+        candleTabState.isLoading = false;
         if (badgeEl) {
             badgeEl.textContent = 'ડેટા ઉપલબ્ધ નથી';
             badgeEl.className = 'cc-verdict-badge cc-verdict-neutral';

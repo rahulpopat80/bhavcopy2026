@@ -180,6 +180,13 @@
         ]);
     }
 
+    function computeLocalMedian(nums) {
+        if (!nums.length) return NaN;
+        const sorted = nums.slice().sort((a, b) => a - b);
+        const mid = Math.floor(sorted.length / 2);
+        return sorted.length % 2 === 1 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
+    }
+
     function sanitizeCandlesForTv(rawCandles) {
         if (!Array.isArray(rawCandles) || rawCandles.length === 0) return [];
         const byTime = new Map();
@@ -192,7 +199,7 @@
             const l = Number(c.low);
             const cl = Number(c.close);
             const v = Number(c.volume || 0);
-            if (!Number.isFinite(t) || t <= 0 || !Number.isFinite(o) || !Number.isFinite(h) || !Number.isFinite(l) || !Number.isFinite(cl)) {
+            if (!Number.isFinite(t) || t <= 0 || !Number.isFinite(o) || o <= 0 || !Number.isFinite(h) || h <= 0 || !Number.isFinite(l) || l <= 0 || !Number.isFinite(cl) || cl <= 0) {
                 continue;
             }
             byTime.set(t, {
@@ -205,7 +212,48 @@
                 label: c.label || ''
             });
         }
-        return Array.from(byTime.values()).sort((a, b) => a.time - b.time);
+        const sorted = Array.from(byTime.values()).sort((a, b) => a.time - b.time);
+        if (sorted.length < 4) return sorted;
+
+        // Guard against corrupt single-bar unit/spike glitches (e.g. USD 45 vs INR 158,763)
+        const cleaned = [];
+        const n = sorted.length;
+        for (let i = 0; i < n; i++) {
+            const cur = sorted[i];
+            const winStart = Math.max(0, i - 5);
+            const winEnd = Math.min(n - 1, i + 5);
+            const neighbors = [];
+            for (let j = winStart; j <= winEnd; j++) {
+                if (j !== i) neighbors.push(sorted[j].close);
+            }
+            const med = computeLocalMedian(neighbors);
+            if (!Number.isFinite(med) || med <= 0) {
+                cleaned.push(cur);
+                continue;
+            }
+            const openRatio = cur.open / med;
+            const closeRatio = cur.close / med;
+            const openOk = openRatio >= 0.35 && openRatio <= 3.0;
+            const closeOk = closeRatio >= 0.35 && closeRatio <= 3.0;
+            if (!openOk && !closeOk) continue;
+
+            const o = openOk ? cur.open : cur.close;
+            const cl = closeOk ? cur.close : cur.open;
+            const bodyRef = (o + cl) / 2;
+            let h = cur.high;
+            let l = cur.low;
+            if ((h / bodyRef) > 2.2 || (h / bodyRef) < 0.5) h = Math.max(o, cl);
+            if ((l / bodyRef) < 0.45 || (l / bodyRef) > 2.0) l = Math.min(o, cl);
+
+            cleaned.push({
+                ...cur,
+                open: o,
+                high: Math.max(h, o, cl),
+                low: Math.min(l, o, cl),
+                close: cl
+            });
+        }
+        return cleaned;
     }
 
     // Fallback Math Implementations if app.js globals aren't ready yet
@@ -826,7 +874,7 @@
             position: s.type === 'BUY' ? 'belowBar' : 'aboveBar',
             color: s.type === 'BUY' ? (cfg.supertrend.upColor || '#22c55e') : (cfg.supertrend.downColor || '#ef4444'),
             shape: s.type === 'BUY' ? 'arrowUp' : 'arrowDown',
-            size: 3, // Prominent large marker arrow on the exact reversal candle
+            size: 2,
             text: s.type === 'BUY' ? 'BUY' : 'SELL'
         }));
     }
@@ -841,73 +889,227 @@
             return stMarkers.slice().sort((a, b) => a.time - b.time);
         }
 
-        // Deduplicate on exact same (time, text) preferring prominent Rahul 5M Setup signal when ST signal coincides
+        const setupTimes = new Set(
+            (computed.rahulSetup?.staticStamps || [])
+                .filter(s => s && s.is5mSetup)
+                .map(s => s.signalTime || s.time)
+        );
+
+        // Deduplicate on exact same (time, text) with compact non-overlapping BUY / SELL labels
         const map = new Map();
         stMarkers.forEach(m => {
             map.set(`${m.time}|${m.text}`, m);
         });
         rahulMarkers.forEach(m => {
             const key = `${m.time}|${m.text}`;
-            if (map.has(key)) {
-                map.set(key, {
-                    ...m,
-                    size: 3,
-                    text: `${m.text} (5M)`
-                });
-            } else {
-                map.set(key, m);
-            }
+            const isStar = setupTimes.has(m.time);
+            map.set(key, {
+                ...m,
+                size: 2,
+                text: isStar ? `${m.text} ★` : m.text
+            });
         });
 
         return Array.from(map.values()).sort((a, b) => a.time - b.time);
     }
 
-    function formatStampNum(val) {
+    function formatStampNum(val, symbol) {
         const n = Number(val);
         if (!Number.isFinite(n)) return '--';
-        const dec = Math.abs(n) < 100 ? 3 : 2;
-        return n.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: dec });
+        const fmt = symbol ? getPrecisionForSymbol(symbol) : null;
+        const dec = fmt ? fmt.precision : (Math.abs(n) < 100 ? 3 : 2);
+        return n.toLocaleString('en-IN', { minimumFractionDigits: dec, maximumFractionDigits: dec });
     }
 
-    function createStampCardElement(stamp) {
+    function createStampCardElement(stamp, symbol) {
         const card = document.createElement('div');
         const isCall = stamp.type === 'CALL BUY';
+        const accent = stamp.color || (isCall ? '#10b981' : '#ef4444');
         card.className = `rf-rahul-stamp-card ${isCall ? 'is-call' : 'is-put'}`;
-        card.style.borderColor = stamp.color || (isCall ? '#10b981' : '#ef4444');
-
-        const dot = document.createElement('span');
-        dot.className = 'rf-rahul-stamp-dot';
-        dot.style.backgroundColor = stamp.color || (isCall ? '#10b981' : '#ef4444');
-        card.appendChild(dot);
+        card.style.borderColor = accent;
+        card.style.setProperty('--rf-stamp-accent', accent);
 
         const head = document.createElement('div');
         head.className = 'rf-rahul-stamp-head';
-        head.style.color = stamp.color || (isCall ? '#10b981' : '#ef4444');
-        head.textContent = `${isCall ? '🟢 CALL BUY' : '🔴 PUT BUY'}${stamp.is5mSetup ? ' ★' : ''}`;
+        head.innerHTML = `<span class="rf-rahul-stamp-arrow">${isCall ? '▲' : '▼'}</span><span class="rf-rahul-stamp-title">${isCall ? 'CALL BUY' : 'PUT BUY'}</span>${stamp.is5mSetup ? '<span class="rf-rahul-stamp-star">★ 5M</span>' : ''}`;
         card.appendChild(head);
 
         const r1 = document.createElement('div');
-        r1.className = 'rf-rahul-stamp-row';
-        r1.innerHTML = `<span>Entry:</span> <strong>${formatStampNum(stamp.entry)}</strong>`;
+        r1.className = 'rf-rahul-stamp-row is-entry';
+        r1.innerHTML = `<span>Entry</span><strong>${formatStampNum(stamp.entry, symbol)}</strong>`;
         card.appendChild(r1);
 
         const r2 = document.createElement('div');
-        r2.className = 'rf-rahul-stamp-row';
-        r2.innerHTML = `<span>T1:</span> <strong>${formatStampNum(stamp.t1)}</strong> <em>|</em> <span>T2:</span> <strong>${formatStampNum(stamp.t2)}</strong>`;
+        r2.className = 'rf-rahul-stamp-row is-targets';
+        r2.innerHTML = `<span>T1</span><strong>${formatStampNum(stamp.t1, symbol)}</strong><em>|</em><span>T2</span><strong>${formatStampNum(stamp.t2, symbol)}</strong>`;
         card.appendChild(r2);
 
         const r3 = document.createElement('div');
         r3.className = 'rf-rahul-stamp-row is-sl';
-        r3.innerHTML = `<span>SL:</span> <strong>${formatStampNum(stamp.sl)}</strong>`;
+        r3.innerHTML = `<span>SL</span><strong>${formatStampNum(stamp.sl, symbol)}</strong>`;
         card.appendChild(r3);
 
         return card;
     }
 
+    /**
+     * Pure placement solver for indicator callout cards & directional leader lines.
+     * Anchors BUY cards closely below candles and SELL cards closely above candles
+     * (flipping side automatically near chart edges) with collision avoidance.
+     */
+    function computeStampCardPlacement({
+        x,
+        highY,
+        lowY,
+        entryY,
+        cardW,
+        cardH,
+        paneW,
+        paneH,
+        isCall,
+        placedBoxes
+    }) {
+        const marginX = 6;
+        const marginY = 6;
+        const baseGap = 46; // Cleanly clears the BUY/SELL marker arrow & text while staying closely connected to the candle
+        const maxVerticalReach = Math.max(155, Math.round(paneH * 0.40));
+
+        const anchorHighY = Number.isFinite(highY) ? highY : entryY;
+        const anchorLowY = Number.isFinite(lowY) ? lowY : entryY;
+        const clampX = (cx) => Math.max(marginX, Math.min(paneW - cardW - marginX, Math.round(cx)));
+        const clampY = (cy) => Math.max(marginY, Math.min(paneH - cardH - marginY, Math.round(cy)));
+
+        const overlapsAny = (cx, cy) => placedBoxes.some(b =>
+            cx < b.left + b.w + 6 && cx + cardW + 6 > b.left &&
+            cy < b.top + b.h + 6 && cy + cardH + 6 > b.top
+        );
+
+        const baseLeft = clampX(x - cardW / 2);
+
+        // Preferred side: CALL BUY closely BELOW candle (arrow points up); PUT BUY closely ABOVE candle (arrow points down)
+        const belowTop = Math.round(anchorLowY + baseGap);
+        const aboveTop = Math.round(anchorHighY - baseGap - cardH);
+
+        const preferredBelow = isCall;
+        const canFitBelow = belowTop + cardH <= paneH - marginY;
+        const canFitAbove = aboveTop >= marginY;
+
+        const candidates = [];
+        const pushSideSlots = (sideIsBelow, xOffsets) => {
+            const baseT = sideIsBelow ? belowTop : aboveTop;
+            const stepDir = sideIsBelow ? 1 : -1;
+            const tiers = [0, cardH + 8, (cardH + 8) * 2];
+            for (let tIdx = 0; tIdx < tiers.length; tIdx++) {
+                const rawTop = baseT + stepDir * tiers[tIdx];
+                if (rawTop < marginY || rawTop + cardH > paneH - marginY) continue;
+                const targetAnchorY = sideIsBelow ? anchorLowY : anchorHighY;
+                const cardEdgeY = sideIsBelow ? rawTop : (rawTop + cardH);
+                if (Math.abs(cardEdgeY - targetAnchorY) > maxVerticalReach) continue;
+                for (let xIdx = 0; xIdx < xOffsets.length; xIdx++) {
+                    const tryLeft = clampX(baseLeft + xOffsets[xIdx]);
+                    candidates.push({ left: tryLeft, top: rawTop, isCardBelow: sideIsBelow });
+                }
+            }
+        };
+
+        const xOffsets = [0, -28, 28, -56, 56];
+        if (preferredBelow) {
+            if (canFitBelow) pushSideSlots(true, xOffsets);
+            if (canFitAbove) pushSideSlots(false, xOffsets);
+            if (!canFitBelow && !canFitAbove) {
+                const fallbackTop = clampY(anchorLowY >= paneH * 0.5 ? aboveTop : belowTop);
+                candidates.push({ left: baseLeft, top: fallbackTop, isCardBelow: fallbackTop >= entryY });
+            }
+        } else {
+            if (canFitAbove) pushSideSlots(false, xOffsets);
+            if (canFitBelow) pushSideSlots(true, xOffsets);
+            if (!canFitAbove && !canFitBelow) {
+                const fallbackTop = clampY(anchorHighY <= paneH * 0.5 ? belowTop : aboveTop);
+                candidates.push({ left: baseLeft, top: fallbackTop, isCardBelow: fallbackTop >= entryY });
+            }
+        }
+
+        let chosen = null;
+        for (let i = 0; i < candidates.length; i++) {
+            const cand = candidates[i];
+            if (!overlapsAny(cand.left, cand.top)) {
+                chosen = cand;
+                break;
+            }
+        }
+        if (!chosen) return null;
+
+        // Compute thin directional leader line from card edge straight to the exact candle wick/tip
+        const targetY = chosen.isCardBelow
+            ? Math.max(marginY + 2, Math.min(paneH - marginY - 2, anchorLowY + 2))
+            : Math.max(marginY + 2, Math.min(paneH - marginY - 2, anchorHighY - 2));
+        const fromX = Math.max(chosen.left + 12, Math.min(chosen.left + cardW - 12, x));
+        const fromY = chosen.isCardBelow ? chosen.top : (chosen.top + cardH);
+
+        return {
+            left: chosen.left,
+            top: chosen.top,
+            isCardBelow: chosen.isCardBelow,
+            line: {
+                x1: Number(fromX.toFixed(1)),
+                y1: Number(fromY.toFixed(1)),
+                x2: Number(x.toFixed(1)),
+                y2: Number(targetY.toFixed(1))
+            }
+        };
+    }
+
+    function buildLeaderSvgMarkup(connectors, paneW, paneH) {
+        if (!Array.isArray(connectors) || connectors.length === 0) return '';
+        const isLight = isLightTheme();
+        const haloColor = isLight ? 'rgba(248, 250, 252, 0.85)' : 'rgba(9, 15, 29, 0.78)';
+        let out = '';
+        for (let i = 0; i < connectors.length; i++) {
+            const c = connectors[i];
+            const dx = c.x2 - c.x1;
+            const dy = c.y2 - c.y1;
+            const dist = Math.hypot(dx, dy);
+            if (dist < 4) continue;
+
+            const ux = dx / dist;
+            const uy = dy / dist;
+            // Shorten shaft slightly so crisp arrowhead tip lands cleanly at (x2, y2)
+            const tipBack = Math.min(6.2, dist * 0.45);
+            const shaftEndX = (c.x2 - ux * tipBack).toFixed(1);
+            const shaftEndY = (c.y2 - uy * tipBack).toFixed(1);
+
+            // Crisp directional arrowhead triangle pointing directly at the candle tip
+            const arrowLen = 7.2;
+            const arrowHalfW = 3.4;
+            const baseX = c.x2 - ux * arrowLen;
+            const baseY = c.y2 - uy * arrowLen;
+            const px = -uy;
+            const py = ux;
+            const p1x = c.x2.toFixed(1);
+            const p1y = c.y2.toFixed(1);
+            const p2x = (baseX + px * arrowHalfW).toFixed(1);
+            const p2y = (baseY + py * arrowHalfW).toFixed(1);
+            const p3x = (baseX - px * arrowHalfW).toFixed(1);
+            const p3y = (baseY - py * arrowHalfW).toFixed(1);
+
+            out += `<g class="rf-leader-group">` +
+                `<line x1="${c.x1}" y1="${c.y1}" x2="${shaftEndX}" y2="${shaftEndY}" stroke="${haloColor}" stroke-width="3.2" stroke-linecap="round" />` +
+                `<line x1="${c.x1}" y1="${c.y1}" x2="${shaftEndX}" y2="${shaftEndY}" stroke="${c.color}" stroke-width="1.45" stroke-opacity="0.96" stroke-linecap="round" />` +
+                `<polygon points="${p1x},${p1y} ${p2x},${p2y} ${p3x},${p3y}" fill="${c.color}" stroke="${haloColor}" stroke-width="0.7" stroke-linejoin="round" />` +
+                `<circle cx="${c.x1}" cy="${c.y1}" r="2.5" fill="${c.color}" stroke="${haloColor}" stroke-width="0.9" />` +
+                `<circle cx="${p1x}" cy="${p1y}" r="3.4" fill="none" stroke="${c.color}" stroke-width="1.1" stroke-opacity="0.68" />` +
+                `</g>`;
+        }
+        return out;
+    }
+
     function repositionRahulStamps(stateObj) {
         if (!stateObj || !stateObj.stampLayer || !stateObj.chart || !stateObj.candleSeries) return;
         const cards = stateObj.stampRecords;
-        if (!Array.isArray(cards) || cards.length === 0) return;
+        if (!Array.isArray(cards) || cards.length === 0) {
+            if (stateObj.leaderSvg) stateObj.leaderSvg.innerHTML = '';
+            return;
+        }
 
         const containerW = Math.max(200, stateObj.container?.clientWidth || 720);
         let paneW = containerW - 64;
@@ -922,77 +1124,87 @@
             }
         } catch (_) {}
 
+        // Clip overlay layer strictly to Pane 0 (main candlestick pane) so cards/lines never overlap Volume pane
+        stateObj.stampLayer.style.width = `${paneW}px`;
+        stateObj.stampLayer.style.height = `${paneH}px`;
+        if (stateObj.leaderSvg) {
+            stateObj.leaderSvg.setAttribute('width', String(paneW));
+            stateObj.leaderSvg.setAttribute('height', String(paneH));
+            stateObj.leaderSvg.setAttribute('viewBox', `0 0 ${paneW} ${paneH}`);
+        }
+
         const ts = stateObj.chart.timeScale();
         const cs = stateObj.candleSeries;
+        const candleMap = stateObj.candleByTime;
         const placedBoxes = [];
+        const connectors = [];
 
-        for (let i = 0; i < cards.length; i++) {
+        // Iterate newest (rightmost) -> oldest (leftmost) so latest signals always get prime closest-to-candle placement
+        for (let i = cards.length - 1; i >= 0; i--) {
             const rec = cards[i];
             const el = rec.el;
             const st = rec.stamp;
+            const candle = candleMap?.get(st.time) || candleMap?.get(st.signalTime) || null;
+            const anchorTime = candle ? candle.time : st.time;
+
             let x = null;
-            let y = null;
+            let entryY = null;
+            let highY = null;
+            let lowY = null;
             try {
-                x = ts.timeToCoordinate(st.time);
-                y = cs.priceToCoordinate(st.price);
+                x = ts.timeToCoordinate(anchorTime);
+                entryY = cs.priceToCoordinate(st.price);
+                highY = candle ? cs.priceToCoordinate(candle.high) : entryY;
+                lowY = candle ? cs.priceToCoordinate(candle.low) : entryY;
             } catch (_) {
                 x = null;
-                y = null;
+                entryY = null;
             }
 
-            if (x === null || y === null || !Number.isFinite(x) || !Number.isFinite(y) || x < -10 || x > paneW + 10 || y < -20 || y > paneH + 20) {
+            if (
+                x === null || entryY === null ||
+                !Number.isFinite(x) || !Number.isFinite(entryY) ||
+                x < 8 || x > paneW - 8 ||
+                entryY < -20 || entryY > paneH + 20
+            ) {
                 el.style.display = 'none';
                 continue;
             }
 
             el.style.display = 'block';
-            const cardW = el.offsetWidth || 164;
-            const cardH = el.offsetHeight || 68;
+            const cardW = el.offsetWidth || 152;
+            const cardH = el.offsetHeight || 62;
             const isCall = st.type === 'CALL BUY';
 
-            let left = Math.round(x - cardW / 2);
-            left = Math.max(6, Math.min(paneW - cardW - 6, left));
+            const placed = computeStampCardPlacement({
+                x,
+                highY,
+                lowY,
+                entryY,
+                cardW,
+                cardH,
+                paneW,
+                paneH,
+                isCall,
+                placedBoxes
+            });
 
-            // Position stamp cards in chart margins (top margin or bottom margin) so candles remain fully visible without obstruction
-            let top = isCall ? 12 : Math.max(12, paneH - cardH - 12);
-            if (!isCall) {
-                // For PUT BUY (Sell), anchor near bottom margin
-                top = Math.max(12, paneH - cardH - 12);
-            } else {
-                // For CALL BUY, anchor near top margin
-                top = 12;
+            if (!placed) {
+                el.style.display = 'none';
+                continue;
             }
 
-            // Multi-step horizontal offset/stacking collision avoidance if multiple stamps share the same vertical margin
-            const overlapsAny = (cx, cy) => placedBoxes.some(b =>
-                cx < b.left + b.w + 6 && cx + cardW + 6 > b.left &&
-                cy < b.top + b.h + 6 && cy + cardH + 6 > b.top
-            );
-            if (overlapsAny(left, top)) {
-                const stepY = cardH + 6;
-                const candidateTops = isCall
-                    ? [top, top + stepY, top + stepY * 2, 12]
-                    : [top, top - stepY, top - stepY * 2, paneH - cardH - 12];
-                for (let cIdx = 0; cIdx < candidateTops.length; cIdx++) {
-                    const tryTop = Math.max(6, Math.min(paneH - cardH - 6, candidateTops[cIdx]));
-                    if (!overlapsAny(left, tryTop)) {
-                        top = tryTop;
-                        break;
-                    }
-                }
-            }
+            placedBoxes.push({ left: placed.left, top: placed.top, w: cardW, h: cardH });
+            el.style.transform = `translate3d(${placed.left}px, ${placed.top}px, 0)`;
 
-            placedBoxes.push({ left, top, w: cardW, h: cardH });
-            el.style.transform = `translate3d(${left}px, ${top}px, 0)`;
+            connectors.push({
+                ...placed.line,
+                color: st.color || (isCall ? '#10b981' : '#ef4444')
+            });
+        }
 
-            // Position small anchor dot relative to card pointing back toward exact candle (x, y)
-            const dot = el.querySelector('.rf-rahul-stamp-dot');
-            if (dot) {
-                const dx = Math.max(6, Math.min(cardW - 6, Math.round(x - left)));
-                const isCardBelow = top >= y;
-                dot.style.left = `${dx - 3}px`;
-                dot.style.top = isCardBelow ? '-4px' : `${cardH - 3}px`;
-            }
+        if (stateObj.leaderSvg) {
+            stateObj.leaderSvg.innerHTML = buildLeaderSvgMarkup(connectors, paneW, paneH);
         }
     }
 
@@ -1008,17 +1220,29 @@
     function syncRahulStampsDom(stateObj, rahulSetup, enabled) {
         if (!stateObj || !stateObj.stampLayer) return;
         const stamps = (enabled && Array.isArray(rahulSetup?.staticStamps)) ? rahulSetup.staticStamps : [];
+        const sym = stateObj.options?.symbol || '';
         const sig = enabled
-            ? `${stamps.map(s => s.id).join(',')}|${stateObj.cfg?.rahulSetup?.buyColor || ''}|${stateObj.cfg?.rahulSetup?.sellColor || ''}`
+            ? `${sym}|${stamps.map(s => s.id).join(',')}|${stateObj.cfg?.rahulSetup?.buyColor || ''}|${stateObj.cfg?.rahulSetup?.sellColor || ''}`
             : 'DISABLED';
 
-        // Do NOT mutate locked DOM nodes when 2x/sec ticks don't create any new completed breakout stamp
+        // Do NOT mutate locked DOM nodes when 2x/sec ticks don't create any new completed breakout stamp,
+        // but DO reposition so cards & leader lines track live Y-axis auto-scale smoothly!
         if (stateObj.lastStampSignature === sig) {
+            if (enabled && stamps.length > 0) {
+                scheduleStampReposition(stateObj);
+            }
             return;
         }
         stateObj.lastStampSignature = sig;
         stateObj.stampLayer.innerHTML = '';
         stateObj.stampRecords = [];
+
+        const svgNS = 'http://www.w3.org/2000/svg';
+        const leaderSvg = document.createElementNS(svgNS, 'svg');
+        leaderSvg.setAttribute('class', 'rf-rahul-leader-svg');
+        leaderSvg.setAttribute('aria-hidden', 'true');
+        stateObj.stampLayer.appendChild(leaderSvg);
+        stateObj.leaderSvg = leaderSvg;
 
         if (!enabled || stamps.length === 0) return;
 
@@ -1026,7 +1250,7 @@
         const visibleStamps = stamps.length > 80 ? stamps.slice(-80) : stamps;
         const frag = document.createDocumentFragment();
         visibleStamps.forEach(st => {
-            const el = createStampCardElement(st);
+            const el = createStampCardElement(st, sym);
             frag.appendChild(el);
             stateObj.stampRecords.push({ stamp: st, el });
         });
@@ -1227,7 +1451,7 @@
             },
             rightPriceScale: {
                 borderColor: pal.border,
-                scaleMargins: { top: 0.08, bottom: 0.08 }
+                scaleMargins: { top: 0.19, bottom: 0.19 }
             },
             timeScale: {
                 borderColor: pal.border,
@@ -1506,6 +1730,11 @@
         stampLayer.setAttribute('aria-hidden', 'true');
         container.appendChild(stampLayer);
 
+        const candleByTime = new Map();
+        for (let i = 0; i < candles.length; i++) {
+            candleByTime.set(candles[i].time, candles[i]);
+        }
+
         const structureKey = buildStructureKey(options, cfg, showVol, pal.light);
         const stateObj = {
             chart,
@@ -1513,6 +1742,7 @@
             candleSeries,
             seriesMap,
             candles,
+            candleByTime,
             options,
             cfg,
             markersPlugin,
@@ -1521,6 +1751,7 @@
             structureKey,
             applyPivotPriceLines,
             stampLayer,
+            leaderSvg: null,
             stampRecords: [],
             stampRaf: 0,
             lastStampSignature: '',
@@ -1535,6 +1766,19 @@
             chart.timeScale().subscribeVisibleTimeRangeChange(() => scheduleStampReposition(stateObj));
             chart.timeScale().subscribeVisibleLogicalRangeChange(() => scheduleStampReposition(stateObj));
         } catch (_) {}
+
+        if (!container.dataset.rfStampSyncWired) {
+            container.dataset.rfStampSyncWired = '1';
+            const syncOnInteract = () => {
+                const cur = tvChartInstances.get(container.id);
+                if (cur) scheduleStampReposition(cur);
+            };
+            container.addEventListener('wheel', syncOnInteract, { passive: true });
+            container.addEventListener('pointerup', syncOnInteract, { passive: true });
+            container.addEventListener('pointermove', (ev) => {
+                if (ev.buttons) syncOnInteract();
+            }, { passive: true });
+        }
 
         // 7. Trend Line Interactive 2-Click Drawing Handler
         chart.subscribeClick((param) => {
@@ -1695,10 +1939,14 @@
                 }
             }
             existing.candles = candles;
+            existing.candleByTime = new Map();
+            for (let i = 0; i < candles.length; i++) {
+                existing.candleByTime.set(candles[i].time, candles[i]);
+            }
             existing.options = { ...existing.options, ...options };
             existing.cfg = cfg;
             existing.applyPivotPriceLines(computed.pivots, cfg);
-            // Sync static breakout stamps (never recalculates/shifts previously locked stamps on 2x/sec ticks)
+            // Sync static breakout stamps & thin directional leader lines
             syncRahulStampsDom(existing, computed.rahulSetup, Boolean(cfg.rahulSetup?.enabled));
         }
 
@@ -1976,6 +2224,8 @@
         refreshThemes,
         getDefaultConfig,
         calculateRahulsIndicator,
+        computeStampCardPlacement,
+        sanitizeCandlesForTv,
         getTrendLinesForSymbol,
         setTrendLineDrawMode,
         setTrendLineStyle,

@@ -5,6 +5,7 @@
 // - Supports GOLD_INR (MCX ₹/10g), SILVER_INR (MCX ₹/1kg), GC=F ($), SI=F ($), ^NSEI, ^BSESN, ^NSEBANK, & NSE/BSE stocks
 
 import { getLiveMarketSnapshot } from './live-market.js';
+import { isPriceScaleConsistent, sanitizeCandleSeriesOutliers, resolveInrMetalScaling } from './chart-guard.js';
 
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36';
 const tickMicroCache = new Map();
@@ -129,10 +130,11 @@ function extractCleanCandles(yahooResult, requestedInterval, nsSymbol = '') {
         }
     }
 
-    if (requestedInterval === '3m') return aggregateCandles(raw, 3, indianIntraday);
-    if (requestedInterval === '10m') return aggregateCandles(raw, 10, indianIntraday);
-    if (requestedInterval === '4h') return aggregateCandles(raw, 240, indianIntraday);
-    return raw;
+    const cleanRaw = sanitizeCandleSeriesOutliers(raw);
+    if (requestedInterval === '3m') return aggregateCandles(cleanRaw, 3, indianIntraday);
+    if (requestedInterval === '10m') return aggregateCandles(cleanRaw, 10, indianIntraday);
+    if (requestedInterval === '4h') return aggregateCandles(cleanRaw, 240, indianIntraday);
+    return cleanRaw;
 }
 
 function getIstDateKey(unixSec) {
@@ -871,8 +873,11 @@ async function fetchFastTickForSymbol(nsSymbol) {
                         Number.isFinite(gPrev) && gPrev > 0 ? gPrev : gp,
                         gTs,
                         Number.isFinite(gVol) ? gVol : 0,
-                        { time: gTs, open: Number(ge.open) || gp, high: Number(ge.high) || gp, low: Number(ge.low) || gp, close: gp, volume: gVol || 0 }
+                        { time: gTs, open: gp, high: gp, low: gp, close: gp, volume: 0, isDailySummary: true }
                     );
+                    eqPayload.dayOpen = Number(ge.open) || gp;
+                    eqPayload.dayHigh = Number(ge.high) || gp;
+                    eqPayload.dayLow = Number(ge.low) || gp;
                     tickMicroCache.set(nsSymbol, { ts: Date.now(), payload: eqPayload });
                     return eqPayload;
                 }
@@ -999,10 +1004,11 @@ export default async function handler(req, res) {
         const upstreamTarget = nsSymbol === 'GOLD_INR' ? 'GC=F' : (nsSymbol === 'SILVER_INR' ? 'SI=F' : nsSymbol);
         const upstreamRange = rawRange ? String(rawRange).trim() : defaultRange;
 
-        const [response, mcxRes, liveFxRes, fastTickRes] = await Promise.all([
+        const [response, mcxRes, liveFxRes, liveSnapRes, fastTickRes] = await Promise.all([
             fetchYahooFromHosts(upstreamTarget, upstreamRange, upstreamInterval, 6000),
             isInrMetal ? fetchMcxCommodityPrice(nsSymbol === 'GOLD_INR' ? 'GOLD' : 'SILVER').catch(() => null) : Promise.resolve(null),
             isInrMetal ? fetchTradingViewUsdInr().catch(() => null) : Promise.resolve(null),
+            isInrMetal ? getLiveMarketSnapshot().catch(() => null) : Promise.resolve(null),
             !isInrMetal ? fetchFastTickForSymbol(nsSymbol).catch(() => null) : Promise.resolve(null)
         ]);
 
@@ -1023,32 +1029,58 @@ export default async function handler(req, res) {
 
             if (!isInrMetal && Number.isFinite(livePrice) && livePrice > 0 && candles.length > 0) {
                 const lastC = candles[candles.length - 1];
-                lastC.close = livePrice;
-                lastC.high = Math.max(lastC.high, livePrice);
-                lastC.low = Math.min(lastC.low, livePrice);
+                if (isPriceScaleConsistent(livePrice, lastC.close, 0.5, 2.0)) {
+                    lastC.close = livePrice;
+                    lastC.high = Math.max(lastC.high, livePrice);
+                    lastC.low = Math.min(lastC.low, livePrice);
+                } else {
+                    livePrice = lastC.close;
+                }
             }
 
+            let resolvedInrPrevClose = null;
             if (isInrMetal && candles.length > 0) {
-                const comexRef = livePrice || candles[candles.length - 1].close;
-                const fxRate = Number.isFinite(liveFxRes?.price) && liveFxRes.price > 0 ? liveFxRes.price : null;
-                let scaleFactor = fxRate
-                    ? (nsSymbol === 'GOLD_INR' ? (fxRate * 10 / 31.1034768) : (fxRate * 1000 / 31.1034768))
-                    : null;
-                if (mcxRes && mcxRes.price > 0 && comexRef > 0) {
-                    scaleFactor = mcxRes.price / comexRef;
-                    livePrice = mcxRes.price;
-                } else if (scaleFactor && comexRef > 0) {
-                    livePrice = comexRef * scaleFactor;
-                }
-                if (scaleFactor) {
+                const snapItem = nsSymbol === 'GOLD_INR' ? liveSnapRes?.gold : liveSnapRes?.silver;
+                const snapUsd = nsSymbol === 'GOLD_INR'
+                    ? (liveSnapRes?.goldUsd || liveSnapRes?.gold?.usd)
+                    : (liveSnapRes?.silverUsd || liveSnapRes?.silver?.usd);
+                const comexRef = (Number.isFinite(Number(livePrice)) && Number(livePrice) > 0)
+                    ? Number(livePrice)
+                    : ((Number.isFinite(Number(snapUsd?.price)) && Number(snapUsd.price) > 0)
+                        ? Number(snapUsd.price)
+                        : candles[candles.length - 1].close);
+                const metaPrevRaw = Number(meta.previousClose !== undefined ? meta.previousClose : meta.chartPreviousClose);
+
+                const scaled = resolveInrMetalScaling({
+                    symbol: nsSymbol,
+                    comexRef,
+                    mcxRes,
+                    snapItem,
+                    liveFxPrice: liveFxRes?.price,
+                    snapUsdInrPrice: liveSnapRes?.usdInr?.price,
+                    yahooFxPrice: null,
+                    metaPrevClose: metaPrevRaw
+                });
+
+                if (scaled.scaleFactor && Number.isFinite(scaled.scaleFactor) && scaled.scaleFactor > 0) {
                     candles = candles.map(c => ({
                         ...c,
-                        open: c.open * scaleFactor,
-                        high: c.high * scaleFactor,
-                        low: c.low * scaleFactor,
-                        close: c.close * scaleFactor
+                        open: c.open * scaled.scaleFactor,
+                        high: c.high * scaled.scaleFactor,
+                        low: c.low * scaled.scaleFactor,
+                        close: c.close * scaled.scaleFactor
                     }));
                 }
+                if (Number.isFinite(scaled.livePrice) && scaled.livePrice > 0) {
+                    livePrice = scaled.livePrice;
+                    const lastC = candles[candles.length - 1];
+                    if (lastC && isPriceScaleConsistent(livePrice, lastC.close, 0.75, 1.35)) {
+                        lastC.close = livePrice;
+                        lastC.high = Math.max(lastC.high, livePrice);
+                        lastC.low = Math.min(lastC.low, livePrice);
+                    }
+                }
+                resolvedInrPrevClose = scaled.prevClose;
             }
 
             data.candles = candles;
@@ -1061,9 +1093,11 @@ export default async function handler(req, res) {
             data.livePrice = livePrice;
             const fastPrev = Number(fastTickRes?.prevClose);
             const metaPrev = Number(meta.previousClose !== undefined ? meta.previousClose : meta.chartPreviousClose);
-            data.prevClose = Number.isFinite(fastPrev) && fastPrev > 0
-                ? fastPrev
-                : (Number.isFinite(metaPrev) && metaPrev > 0 ? metaPrev : (candles.length > 1 ? candles[candles.length - 2].close : livePrice));
+            data.prevClose = isInrMetal && Number.isFinite(resolvedInrPrevClose) && resolvedInrPrevClose > 0
+                ? resolvedInrPrevClose
+                : (Number.isFinite(fastPrev) && fastPrev > 0
+                    ? fastPrev
+                    : (Number.isFinite(metaPrev) && metaPrev > 0 ? metaPrev : (candles.length > 1 ? candles[candles.length - 2].close : livePrice)));
             data.liveTime = Number(fastTickRes?.liveTime) || Number(meta.regularMarketTime) || (candles.length > 0 ? candles[candles.length - 1].time : null);
         }
         return res.status(200).json(data);
