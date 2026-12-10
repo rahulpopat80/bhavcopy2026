@@ -8,9 +8,10 @@
         { sym: '^NSEI', label: 'NIFTY 50', group: 'Index' },
         { sym: '^BSESN', label: 'SENSEX', group: 'Index' },
         { sym: '^NSEBANK', label: 'BANK NIFTY', group: 'Index' },
-        { sym: 'GIFTNIFTY', label: 'GIFT NIFTY (NSEIX)', group: 'Index' },
         { sym: 'GOLD_INR', label: 'GOLD /10g (INR ₹)', group: 'Commodity' },
+        { sym: 'GOLDM_INR', label: 'GOLD MINI /10g (INR ₹)', group: 'Commodity' },
         { sym: 'SILVER_INR', label: 'SILVER /kg (INR ₹)', group: 'Commodity' },
+        { sym: 'SILVERM_INR', label: 'SILVER MINI /kg (INR ₹)', group: 'Commodity' },
         { sym: 'GC=F', label: 'GOLD ($ USD)', group: 'Commodity' },
         { sym: 'SI=F', label: 'SILVER ($ USD)', group: 'Commodity' },
         { sym: 'INR=X', label: 'USD / INR', group: 'FX' },
@@ -28,6 +29,7 @@
 
     let wsConn = null;
     let wsConnected = false;
+    let lastWsMessageAt = 0;
     let wsReconnectTimer = null;
     let wsDisabledByUser = false;
     let orderSide = 'BUY';
@@ -59,9 +61,10 @@
         const toggleBtn = document.getElementById('theme-toggle-btn');
         if (toggleBtn) {
             toggleBtn.title = isLight ? 'Switch to Dark Terminal' : 'Switch to Light Apple Theme';
+            const lbl = window.RfI18n ? window.RfI18n.t(isLight ? 'theme_dark' : 'theme_light') : (isLight ? 'Dark' : 'Light');
             toggleBtn.innerHTML = isLight
-                ? '<i data-lucide="moon" class="rf-icon"></i><span>Dark</span>'
-                : '<i data-lucide="sun" class="rf-icon"></i><span>Light</span>';
+                ? `<i data-lucide="moon" class="rf-icon"></i><span data-i18n="theme_dark">${lbl}</span>`
+                : `<i data-lucide="sun" class="rf-icon"></i><span data-i18n="theme_light">${lbl}</span>`;
         }
         const settingsSelect = document.getElementById('settings-theme-select');
         if (settingsSelect) settingsSelect.value = isLight ? 'light' : 'dark';
@@ -174,6 +177,7 @@
 
         wsConn.onopen = () => {
             wsConnected = true;
+            lastWsMessageAt = Date.now();
             setStreamStatusUi('WS Stream · 2x/s', true);
         };
 
@@ -181,6 +185,7 @@
             try {
                 const msg = JSON.parse(evt.data);
                 if (msg && msg.type === 'market_tick' && msg.data) {
+                    lastWsMessageAt = Date.now();
                     lastLiveSnapshot = msg.data;
                     if (typeof window.applyLiveMarketPayload === 'function') {
                         window.applyLiveMarketPayload(msg.data);
@@ -208,7 +213,7 @@
     }
 
     function isMarketStreamWsActive() {
-        return wsConnected && wsConn && wsConn.readyState === WebSocket.OPEN;
+        return wsConnected && wsConn && wsConn.readyState === WebSocket.OPEN && (Date.now() - lastWsMessageAt) < 4000;
     }
 
     function renderMarketOverview(d) {
@@ -242,7 +247,7 @@
         // Sync overview time label
         const tsEl = document.getElementById('ov-live-timestamp');
         if (tsEl) {
-            tsEl.textContent = new Date().toLocaleTimeString('en-IN', { hour12: false });
+            tsEl.textContent = new Date().toLocaleTimeString('en-IN', { hour12: false, timeZone: 'Asia/Kolkata' });
         }
 
         // Refresh Overview secondary widgets lazily every 8s when Overview tab is visible
@@ -337,9 +342,10 @@
             if (clean === '^NSEI') return Number(lastLiveSnapshot.nifty?.price);
             if (clean === '^BSESN') return Number(lastLiveSnapshot.sensex?.price);
             if (clean === '^NSEBANK') return Number(lastLiveSnapshot.banknifty?.price || lastLiveSnapshot.globalIndices?.['^NSEBANK']?.price);
-            if (clean === 'GIFTNIFTY') return Number(lastLiveSnapshot.giftnifty?.price || lastLiveSnapshot.globalIndices?.['GIFTNIFTY']?.price);
             if (clean === 'GOLD_INR') return Number(lastLiveSnapshot.gold?.price);
+            if (clean === 'GOLDM_INR') return Number(lastLiveSnapshot.goldMini?.price);
             if (clean === 'SILVER_INR') return Number(lastLiveSnapshot.silver?.price);
+            if (clean === 'SILVERM_INR') return Number(lastLiveSnapshot.silverMini?.price);
             if (clean === 'GC=F') return Number(lastLiveSnapshot.goldUsd?.price || lastLiveSnapshot.gold?.usd?.price);
             if (clean === 'SI=F') return Number(lastLiveSnapshot.silverUsd?.price || lastLiveSnapshot.silver?.usd?.price);
             if (clean === 'INR=X') return Number(lastLiveSnapshot.usdInr?.price);

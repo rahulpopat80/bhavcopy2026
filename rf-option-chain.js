@@ -1,6 +1,6 @@
 // =========================================================================
 // OPTION CHAIN PRO TERMINAL — 2x/s Live Prices, All Scripts, Custom Search,
-// Gold/Silver/Gift Nifty/Indices & Expiry Selection
+// Gold/Silver/Gold Mini/Silver Mini/Indices & Expiry Selection
 // Rahul Finance Trading Platform
 // =========================================================================
 

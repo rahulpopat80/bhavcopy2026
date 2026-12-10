@@ -1,6 +1,6 @@
 // Serverless Endpoint: /api/option-chain
 // Live Option Chain (400ms cache for 2x/s UI polling) for:
-// - Indices: NIFTY, BANKNIFTY, SENSEX, GIFTNIFTY, FINNIFTY, MIDCPNIFTY, BANKEX
+// - Indices: NIFTY, BANKNIFTY, SENSEX, FINNIFTY, MIDCPNIFTY, BANKEX
 // - Commodities: GOLD (GLD + MCX INR), SILVER (SLV + MCX INR)
 // - All NSE F&O Stocks & Custom Stock Search via Groww Search + Live Quotes
 
@@ -21,7 +21,6 @@ const CORE_INDICES = [
     { symbol: 'NIFTY', name: 'NIFTY 50 Index', category: 'INDEX' },
     { symbol: 'BANKNIFTY', name: 'BANK NIFTY Index', category: 'INDEX' },
     { symbol: 'SENSEX', name: 'BSE SENSEX Index', category: 'INDEX' },
-    { symbol: 'GIFTNIFTY', name: 'GIFT NIFTY (NSEIX)', category: 'INDEX' },
     { symbol: 'FINNIFTY', name: 'FINNIFTY Index', category: 'INDEX' },
     { symbol: 'MIDCPNIFTY', name: 'MIDCAP NIFTY Index', category: 'INDEX' },
     { symbol: 'BANKEX', name: 'BSE BANKEX Index', category: 'INDEX' },
@@ -29,9 +28,18 @@ const CORE_INDICES = [
     { symbol: 'HANGSENG', name: 'HANG SENG Proxy Options (EWH)', category: 'INDEX' }
 ];
 
+const GROWW_MCX_SLUGS = {
+    GOLD: { slug: 'mcx_gold', name: 'MCX GOLD Options (₹/10g)', unit: '10g' },
+    GOLDM: { slug: 'mcx_goldm', name: 'MCX GOLD MINI Options (₹/10g)', unit: '10g' },
+    SILVER: { slug: 'mcx_silver', name: 'MCX SILVER Options (₹/kg)', unit: '1kg' },
+    SILVERM: { slug: 'mcx_silverm', name: 'MCX SILVER MINI Options (₹/kg)', unit: '1kg' }
+};
+
 const CORE_COMMODITIES = [
-    { symbol: 'GOLD', name: 'GOLD Options (COMEX/GLD + MCX ₹)', category: 'COMMODITY' },
-    { symbol: 'SILVER', name: 'SILVER Options (COMEX/SLV + MCX ₹)', category: 'COMMODITY' }
+    { symbol: 'GOLD', name: 'GOLD Options (MCX ₹/10g Live)', category: 'COMMODITY' },
+    { symbol: 'GOLDM', name: 'GOLD MINI Options (MCX GOLDM ₹/10g)', category: 'COMMODITY' },
+    { symbol: 'SILVER', name: 'SILVER Options (MCX ₹/kg Live)', category: 'COMMODITY' },
+    { symbol: 'SILVERM', name: 'SILVER MINI Options (MCX SILVERM ₹/kg)', category: 'COMMODITY' }
 ];
 
 // Complete active NSE F&O Stock Universe
@@ -86,11 +94,65 @@ const stockSlugCache = new Map([
     ['SUNPHARMA', { searchId: 'sun-pharmaceutical-industries-ltd', title: 'Sun Pharmaceutical Industries Ltd' }]
 ]);
 
-// Short-lived per-symbol/expiry/mode micro-cache (400ms) for 2x/s (500ms) polling
+// Short-lived per-symbol/expiry/mode micro-cache + in-flight deduplication
 const chainCache = new Map();
+const chainInFlight = new Map();
 
 // Cached Yahoo Finance Session (Cookie + Crumb)
 let yahooSession = { cookie: '', crumb: '', ts: 0 };
+
+/**
+ * Pure IST-aware Option Expiry Rollover Resolver.
+ * Automatically advances past any expired contract date (or same-day post-close
+ * contract after exchange close: 15:30 IST for NSE/BSE, 23:30 IST for MCX) to
+ * the next live current-month / upcoming expiry (e.g. SILVERM 28DEC2026 -> 25JAN2027).
+ */
+export function resolveActiveOptionExpiry(expiries, currentExpiry = '', segment = 'NSE_BSE', nowMs = Date.now()) {
+    const istOffsetMs = 5.5 * 60 * 60 * 1000;
+    const istDate = new Date(Number(nowMs) + istOffsetMs);
+    const todayIso = istDate.toISOString().slice(0, 10);
+    const istMinutes = istDate.getUTCHours() * 60 + istDate.getUTCMinutes();
+    const closeMinutes = String(segment || '').toUpperCase() === 'MCX' ? (23 * 60 + 30) : (15 * 60 + 30);
+
+    const normalizeIso = (raw) => {
+        const s = String(raw || '').trim();
+        if (!s) return '';
+        if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
+        const parsed = Date.parse(s);
+        return Number.isFinite(parsed) ? new Date(parsed).toISOString().slice(0, 10) : '';
+    };
+
+    const rawList = Array.isArray(expiries) ? expiries : [];
+    const seen = new Map(); // iso -> original string
+    for (const item of rawList) {
+        const iso = normalizeIso(item);
+        if (iso && !seen.has(iso)) seen.set(iso, String(item).trim());
+    }
+    const curIso = normalizeIso(currentExpiry);
+    if (curIso && !seen.has(curIso)) {
+        seen.set(curIso, String(currentExpiry).trim());
+    }
+
+    const sortedIsos = Array.from(seen.keys()).sort((a, b) => a.localeCompare(b));
+    if (sortedIsos.length === 0) {
+        return { activeExpiry: String(currentExpiry || ''), activeExpiries: [], rolledOver: false };
+    }
+
+    const isUnexpired = (iso) => {
+        if (iso > todayIso) return true;
+        if (iso < todayIso) return false;
+        return istMinutes < closeMinutes;
+    };
+
+    const unexpiredIsos = sortedIsos.filter(isUnexpired);
+    const chosenIsos = unexpiredIsos.length > 0 ? unexpiredIsos : [sortedIsos[sortedIsos.length - 1]];
+    const activeIso = chosenIsos[0];
+    const activeExpiry = seen.get(activeIso) || activeIso;
+    const activeExpiries = chosenIsos.map(iso => seen.get(iso) || iso);
+    const rolledOver = Boolean(curIso && activeIso !== curIso);
+
+    return { activeExpiry, activeExpiries, rolledOver };
+}
 
 async function fetchWithTimeout(url, options = {}, timeoutMs = 4500) {
     const controller = new AbortController();
@@ -297,7 +359,7 @@ async function resolveGrowwStockSlug(symbol) {
     return info;
 }
 
-async function fetchGrowwOptionChain(symbol, requestedExpiry, fullChain = false) {
+async function fetchGrowwOptionChain(symbol, requestedExpiry, fullChain = false, _rolloverGuard = false) {
     const cleanSym = String(symbol || 'NIFTY').trim().toUpperCase();
     const isIndex = Boolean(GROWW_INDEX_SLUGS[cleanSym]);
     let slug = GROWW_INDEX_SLUGS[cleanSym];
@@ -402,8 +464,23 @@ async function fetchGrowwOptionChain(symbol, requestedExpiry, fullChain = false)
     if (curExpiryDto && !rawExpiries.includes(curExpiryDto)) {
         rawExpiries.unshift(curExpiryDto);
     }
-    const expiries = Array.from(new Set(rawExpiries)).sort((a, b) => a.localeCompare(b));
-    const activeExpiry = curExpiryDto || requestedExpiry || expiries[0] || '-';
+    const sortedExpiries = Array.from(new Set(rawExpiries)).sort((a, b) => a.localeCompare(b));
+
+    // Auto-rollover expired or post-close same-day NSE/BSE expiries (e.g. SENSEX after 15:30 IST)
+    const rollover = resolveActiveOptionExpiry(sortedExpiries, curExpiryDto, 'NSE_BSE');
+    const requestedIsExpired = Boolean(
+        requestedExpiry &&
+        rollover.activeExpiries.length > 0 &&
+        !rollover.activeExpiries.includes(requestedExpiry)
+    );
+    if ((!requestedExpiry || requestedIsExpired) && !_rolloverGuard && rollover.activeExpiry && rollover.activeExpiry !== curExpiryDto) {
+        return fetchGrowwOptionChain(cleanSym, rollover.activeExpiry, fullChain, true);
+    }
+
+    const expiries = rollover.activeExpiries.length > 0 ? rollover.activeExpiries : sortedExpiries;
+    const activeExpiry = requestedExpiry
+        ? (curExpiryDto || requestedExpiry)
+        : (rollover.activeExpiry || curExpiryDto || expiries[0] || '-');
     const T = getDaysToExpiryYr(activeExpiry);
 
     const strikeMap = new Map();
@@ -476,7 +553,11 @@ async function fetchBseSensexOptionChain(requestedExpiry, fullChain = false) {
 
     const uniqueExpiries = Array.from(new Set(table.map(r => String(r.End_TimeStamp || '').trim()).filter(Boolean)));
     uniqueExpiries.sort((a, b) => Date.parse(a) - Date.parse(b));
-    const activeExpiry = requestedExpiry && uniqueExpiries.includes(requestedExpiry) ? requestedExpiry : uniqueExpiries[0];
+    const rollover = resolveActiveOptionExpiry(uniqueExpiries, uniqueExpiries[0] || '', 'NSE_BSE');
+    const activeExpiries = rollover.activeExpiries.length > 0 ? rollover.activeExpiries : uniqueExpiries;
+    const activeExpiry = requestedExpiry && uniqueExpiries.includes(requestedExpiry)
+        ? requestedExpiry
+        : (rollover.activeExpiry || activeExpiries[0]);
 
     const filtered = table.filter(r => String(r.End_TimeStamp || '').trim() === activeExpiry);
     let spotPrice = null;
@@ -523,7 +604,142 @@ async function fetchBseSensexOptionChain(requestedExpiry, fullChain = false) {
         spotChangePct: null,
         atmStrike,
         expiry: activeExpiry || '-',
-        expiries: uniqueExpiries,
+        expiries: activeExpiries,
+        totalStrikes: sortedRows.length,
+        summary,
+        rows,
+        updatedAt: new Date().toISOString()
+    };
+}
+
+/**
+ * Real-time Live MCX Option Chain for GOLD, GOLD MINI (GOLDM), SILVER, SILVER MINI (SILVERM)
+ * directly in INR with official MCX current-month option expiries (e.g. SILVERM 28DEC2026 -> 25JAN2027)
+ * and automatic rollover once an expiry completes at 23:30 IST.
+ */
+async function fetchGrowwMcxOptionChain(symbol, requestedExpiry, fullChain = false, _rolloverGuard = false) {
+    const cleanSym = String(symbol || 'SILVERM').trim().toUpperCase();
+    const meta = GROWW_MCX_SLUGS[cleanSym];
+    if (!meta) throw new Error(`Unsupported MCX option symbol: ${cleanSym}`);
+
+    const expiryParam = requestedExpiry ? `?expiryDate=${encodeURIComponent(requestedExpiry)}` : '';
+    const url = `https://groww.in/v2/commodity/pro-option-chain/${encodeURIComponent(meta.slug)}${expiryParam}`;
+    const headers = {
+        'User-Agent': UA,
+        'Accept': 'application/json',
+        'x-platform': 'web',
+        'X-APP-ID': 'growwWeb',
+        'x-device-type': 'desktop'
+    };
+
+    const res = await fetchWithTimeout(url, { headers }, 6500);
+    if (!res.ok) {
+        throw new Error(`MCX option chain HTTP ${res.status} for ${cleanSym}`);
+    }
+
+    const json = await res.json();
+    const oc = json?.optionChain || {};
+    const contracts = Array.isArray(oc.optionContracts) ? oc.optionContracts : [];
+    if (contracts.length === 0) {
+        throw new Error(`Empty MCX option chain for ${cleanSym}`);
+    }
+
+    const agg = oc.aggregatedDetails || {};
+    const rawExpiries = Array.isArray(agg.expiryDates)
+        ? agg.expiryDates.map(x => String(x).trim()).filter(Boolean)
+        : [];
+    const curExpiry = String(agg.currentExpiry || '').trim();
+    if (curExpiry && !rawExpiries.includes(curExpiry)) {
+        rawExpiries.unshift(curExpiry);
+    }
+    const sortedExpiries = Array.from(new Set(rawExpiries)).sort((a, b) => a.localeCompare(b));
+    const rollover = resolveActiveOptionExpiry(sortedExpiries, curExpiry, 'MCX');
+
+    // Automatically roll forward to next MCX option expiry once current expiry completes (23:30 IST),
+    // including when an open client tab is still polling an expired contract date.
+    const requestedIsExpired = Boolean(
+        requestedExpiry &&
+        rollover.activeExpiries.length > 0 &&
+        !rollover.activeExpiries.includes(requestedExpiry)
+    );
+    if ((!requestedExpiry || requestedIsExpired) && !_rolloverGuard && rollover.activeExpiry && rollover.activeExpiry !== curExpiry) {
+        return fetchGrowwMcxOptionChain(cleanSym, rollover.activeExpiry, fullChain, true);
+    }
+
+    const activeExpiries = rollover.activeExpiries.length > 0 ? rollover.activeExpiries : sortedExpiries;
+    const activeExpiry = requestedExpiry
+        ? (curExpiry || requestedExpiry)
+        : (rollover.activeExpiry || curExpiry || activeExpiries[0] || '-');
+
+    const compLive = json?.company?.liveData || {};
+    const spotPrice = toNum(compLive.ltp ?? compLive.close);
+    const spotChange = compLive.dayChange !== undefined && compLive.dayChange !== null ? Number(compLive.dayChange) : null;
+    const spotChangePct = compLive.dayChangePerc !== undefined && compLive.dayChangePerc !== null ? Number(compLive.dayChangePerc) : null;
+    const T = getDaysToExpiryYr(activeExpiry);
+
+    const strikeMap = new Map();
+    for (const item of contracts) {
+        const strike = Number((toNum(item.strikePrice) / 100).toFixed(2));
+        if (!strike) continue;
+        const ce = item.ce || {};
+        const pe = item.pe || {};
+        const ceLive = ce.liveData || {};
+        const peLive = pe.liveData || {};
+        const ceGreeks = ce.greeks || {};
+        const peGreeks = pe.greeks || {};
+        const ceLtp = toNum(ceLive.ltp ?? ceLive.close);
+        const peLtp = toNum(peLive.ltp ?? peLive.close);
+        const ceOi = toNum(ceLive.oi);
+        const cePrevOi = toNum(ceLive.prevOI);
+        const peOi = toNum(peLive.oi);
+        const pePrevOi = toNum(peLive.prevOI);
+        const refSpot = spotPrice || strike;
+
+        strikeMap.set(strike, {
+            strike,
+            ceVolume: toNum(ceLive.volume ?? ceLive.oi),
+            ceOi,
+            ceChgOi: ceLive.prevOI !== undefined && ceLive.prevOI !== null ? ceOi - cePrevOi : 0,
+            ceIv: ceGreeks.iv ? Number(toNum(ceGreeks.iv).toFixed(1)) : approxImpliedVol(refSpot, strike, T, ceLtp, true),
+            ceLtp,
+            ceChange: toNum(ceLive.dayChange),
+            ceDelta: Number.isFinite(Number(ceGreeks.delta)) ? Number(ceGreeks.delta) : null,
+            ceContractId: ce.growwContractId || '',
+            peVolume: toNum(peLive.volume ?? peLive.oi),
+            peOi,
+            peChgOi: peLive.prevOI !== undefined && peLive.prevOI !== null ? peOi - pePrevOi : 0,
+            peIv: peGreeks.iv ? Number(toNum(peGreeks.iv).toFixed(1)) : approxImpliedVol(refSpot, strike, T, peLtp, false),
+            peLtp,
+            peChange: toNum(peLive.dayChange),
+            peDelta: Number.isFinite(Number(peGreeks.delta)) ? Number(peGreeks.delta) : null,
+            peContractId: pe.growwContractId || ''
+        });
+    }
+
+    const sortedRows = Array.from(strikeMap.values()).sort((a, b) => a.strike - b.strike);
+    const { atmStrike, summary, rows } = buildOptionSummaryAndRows(sortedRows, spotPrice, fullChain);
+
+    return {
+        symbol: cleanSym,
+        displayName: meta.name,
+        currency: 'INR',
+        source: 'MCX Live Option Chain Feed',
+        lotSize: Number(agg.lotSize) || 1,
+        mcxInr: {
+            price: spotPrice || atmStrike,
+            prevClose: toNum(compLive.close) || spotPrice || atmStrike,
+            change: spotChange,
+            changePct: spotChangePct,
+            expiry: activeExpiry,
+            contractSymbol: cleanSym,
+            unit: meta.unit
+        },
+        spotPrice: spotPrice || atmStrike,
+        spotChange,
+        spotChangePct,
+        atmStrike,
+        expiry: activeExpiry,
+        expiries: activeExpiries,
         totalStrikes: sortedRows.length,
         summary,
         rows,
@@ -558,16 +774,17 @@ async function getYahooCrumbSession(force = false) {
 }
 
 async function fetchYahooOptionChain(symbol, requestedExpiry, fullChain = false) {
-    const isGold = symbol === 'GOLD';
-    const isSilver = symbol === 'SILVER';
+    const isGold = symbol === 'GOLD' || symbol === 'GOLDM';
+    const isSilver = symbol === 'SILVER' || symbol === 'SILVERM';
+    const isMini = symbol === 'GOLDM' || symbol === 'SILVERM';
     const isNasdaq = symbol === 'NASDAQ';
     const isHangSeng = symbol === 'HANGSENG';
 
     const yahooSym = isGold ? 'GLD' : (isSilver ? 'SLV' : (isNasdaq ? '^NDX' : (isHangSeng ? 'EWH' : symbol)));
     const displayName = isGold
-        ? 'GOLD Options (GLD ETF $ + MCX ₹/10g)'
+        ? (isMini ? 'GOLD MINI Options (GLD ETF $ + MCX GOLDM ₹/10g)' : 'GOLD Options (GLD ETF $ + MCX ₹/10g)')
         : (isSilver
-            ? 'SILVER Options (SLV ETF $ + MCX ₹/1kg)'
+            ? (isMini ? 'SILVER MINI Options (SLV ETF $ + MCX SILVERM ₹/1kg)' : 'SILVER Options (SLV ETF $ + MCX ₹/1kg)')
             : (isNasdaq
                 ? 'NASDAQ-100 Options (^NDX Live)'
                 : 'HANG SENG Hong Kong Options (EWH ETF $)'));
@@ -654,7 +871,9 @@ async function fetchYahooOptionChain(symbol, requestedExpiry, fullChain = false)
     const { atmStrike, summary, rows } = buildOptionSummaryAndRows(sortedRows, spotPrice, fullChain);
 
     const mcxSnap = mcxSnapSettled.status === 'fulfilled' ? mcxSnapSettled.value : null;
-    const mcxItem = (isGold || isSilver) && mcxSnap ? (isGold ? mcxSnap.gold : mcxSnap.silver) : null;
+    const mcxItem = (isGold || isSilver) && mcxSnap
+        ? (isGold ? (isMini ? (mcxSnap.goldMini || mcxSnap.gold) : mcxSnap.gold) : (isMini ? (mcxSnap.silverMini || mcxSnap.silver) : mcxSnap.silver))
+        : null;
 
     return {
         symbol,
@@ -663,9 +882,11 @@ async function fetchYahooOptionChain(symbol, requestedExpiry, fullChain = false)
         currency: 'USD',
         mcxInr: mcxItem && mcxItem.price ? {
             price: mcxItem.price,
+            prevClose: mcxItem.prevClose || mcxItem.price,
             change: mcxItem.change,
             changePct: mcxItem.changePercent,
             expiry: mcxItem.expiry || '',
+            contractSymbol: mcxItem.contractSymbol || (isGold ? (isMini ? 'GOLDM' : 'GOLD') : (isMini ? 'SILVERM' : 'SILVER')),
             unit: isGold ? '10g' : '1kg'
         } : null,
         source: (isGold || isSilver) ? `${yahooSym} Live Options + MCX Live` : `${yahooSym} Live Options`,
@@ -799,35 +1020,57 @@ export default async function handler(req, res) {
             : (rawSymbol === '^BSESN' ? 'SENSEX'
                 : (rawSymbol === '^IXIC' || rawSymbol === '^NDX' || rawSymbol === 'NDX' ? 'NASDAQ'
                     : (rawSymbol === '^HSI' || rawSymbol === 'HSI' ? 'HANGSENG'
-                        : (rawSymbol === 'GOLD_INR' || rawSymbol === 'GC=F' ? 'GOLD'
-                            : (rawSymbol === 'SILVER_INR' || rawSymbol === 'SI=F' ? 'SILVER' : (rawSymbol || 'NIFTY')))))));
+                        : (rawSymbol === 'GOLDM_INR' || rawSymbol === 'GOLDM' || rawSymbol === 'GOLDMINI' ? 'GOLDM'
+                            : (rawSymbol === 'SILVERM_INR' || rawSymbol === 'SILVERM' || rawSymbol === 'SILVERMINI' ? 'SILVERM'
+                                : (rawSymbol === 'GOLD_INR' || rawSymbol === 'GC=F' ? 'GOLD'
+                                    : (rawSymbol === 'SILVER_INR' || rawSymbol === 'SI=F' ? 'SILVER' : (rawSymbol || 'NIFTY')))))))));
 
     const expiry = req.query?.expiry ? String(req.query.expiry).trim() : '';
     const fullChain = req.query?.full === '1' || req.query?.full === 'true';
     const cacheKey = `${symbolAlias}:${expiry}:${fullChain ? 'full' : 'win'}`;
 
+    const isMcxMetal = Boolean(GROWW_MCX_SLUGS[symbolAlias]);
+    const cacheTtlMs = isMcxMetal ? 1500 : 350;
     const cached = chainCache.get(cacheKey);
-    if (cached && (Date.now() - cached.ts) < 350) {
+    if (cached && (Date.now() - cached.ts) < cacheTtlMs) {
         return res.status(200).json(cached.data);
     }
 
     try {
-        let data;
-        if (symbolAlias === 'GOLD' || symbolAlias === 'SILVER' || symbolAlias === 'NASDAQ' || symbolAlias === 'HANGSENG') {
-            data = await fetchYahooOptionChain(symbolAlias, expiry, fullChain);
-        } else if (symbolAlias === 'GIFTNIFTY') {
-            data = await fetchGiftNiftyOptionChain(expiry, fullChain);
-        } else if (symbolAlias === 'SENSEX') {
-            try {
-                data = await fetchGrowwOptionChain('SENSEX', expiry, fullChain);
-            } catch (growwErr) {
-                console.warn('[API /option-chain] Groww SENSEX failed, trying BSE fallback:', growwErr.message);
-                data = await fetchBseSensexOptionChain(expiry, fullChain);
-            }
-        } else {
-            data = await fetchGrowwOptionChain(symbolAlias, expiry, fullChain);
+        let promise = chainInFlight.get(cacheKey);
+        if (!promise) {
+            promise = (async () => {
+                if (isMcxMetal) {
+                    try {
+                        return await fetchGrowwMcxOptionChain(symbolAlias, expiry, fullChain);
+                    } catch (mcxErr) {
+                        console.warn(`[API /option-chain] Groww MCX failed for ${symbolAlias}, trying Yahoo fallback:`, mcxErr.message);
+                        return await fetchYahooOptionChain(symbolAlias, expiry, fullChain);
+                    }
+                }
+                if (symbolAlias === 'NASDAQ' || symbolAlias === 'HANGSENG') {
+                    return await fetchYahooOptionChain(symbolAlias, expiry, fullChain);
+                }
+                if (symbolAlias === 'GIFTNIFTY') {
+                    return await fetchGiftNiftyOptionChain(expiry, fullChain);
+                }
+                if (symbolAlias === 'SENSEX') {
+                    try {
+                        return await fetchGrowwOptionChain('SENSEX', expiry, fullChain);
+                    } catch (growwErr) {
+                        console.warn('[API /option-chain] Groww SENSEX failed, trying BSE fallback:', growwErr.message);
+                        return await fetchBseSensexOptionChain(expiry, fullChain);
+                    }
+                }
+                return await fetchGrowwOptionChain(symbolAlias, expiry, fullChain);
+            })();
+            chainInFlight.set(cacheKey, promise);
+            promise.finally(() => {
+                if (chainInFlight.get(cacheKey) === promise) chainInFlight.delete(cacheKey);
+            });
         }
 
+        const data = await promise;
         chainCache.set(cacheKey, { data, ts: Date.now() });
         return res.status(200).json(data);
     } catch (err) {

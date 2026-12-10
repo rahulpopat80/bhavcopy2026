@@ -7,16 +7,21 @@
     <meta name="description" content="Rahul Finance: Real-time Indian & Global markets, TradingView multi-pane candlestick analysis, 1s Option Tips, Call/Put Chain, Bhavcopy Research, and Portfolio Terminal.">
     <meta property="og:title" content="Rahul Finance – TradingView Terminal &amp; Equity Research">
     <meta property="og:description" content="Real-time Indian & Global markets, TradingView multi-pane candlestick charts, 1s Option Tips, Call/Put Option Chain, and Portfolio Tracker.">
-    <!-- Typography: Outfit (Display), Plus Jakarta Sans (UI), JetBrains Mono (Tabular Nums), Noto Sans Gujarati -->
+    <!-- Typography: Anek Gujarati (Gujarati + UI), Outfit (Display), Plus Jakarta Sans (UI), JetBrains Mono (Tabular Nums) -->
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;600;700&family=Noto+Sans+Gujarati:wght@400;600;700&family=Outfit:wght@400;500;600;700;800&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
+    <link href="https://fonts.googleapis.com/css2?family=Anek+Gujarati:wght@400;500;600;700&family=JetBrains+Mono:wght@500;600;700&family=Outfit:wght@400;500;600;700;800&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
     <!-- Icons -->
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
     <!-- Favicon and PWA support -->
-    <link rel="icon" type="image/png" href="/icon.png">
+    <link rel="icon" type="image/png" href="/pwa-192x192.png">
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png">
     <link rel="manifest" href="/manifest.json">
     <meta name="theme-color" content="#0b1120">
+    <meta name="mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+    <meta name="apple-mobile-web-app-title" content="RahulFinance">
     <!-- Stylesheet -->
     <link rel="stylesheet" href="/style.css">
     <!-- Import Map for @tanstack/table-core v9 ESM -->
@@ -72,7 +77,7 @@
                     <img src="./logo.png" alt="Rahul Finance Logo" class="logo-image">
                     <div class="logo-wordmark">
                         <span class="logo-text">Rahul Finance</span>
-                        <span class="logo-sub">Trading Terminal</span>
+                        <span class="logo-sub" data-i18n="brand_sub">Trading Terminal</span>
                     </div>
                 </div>
                 <button type="button" id="sidebar-collapse-btn" class="sidebar-collapse-btn" title="Collapse / Expand Sidebar" aria-label="Toggle Sidebar">
@@ -82,90 +87,94 @@
 
             <nav class="app-nav sidebar-nav">
                 <div class="nav-group">
-                    <span class="nav-group-label">Terminal</span>
-                    <button class="nav-btn active" id="tab-overview" data-workspace-title="Market Overview">
+                    <span class="nav-group-label" data-i18n="nav_group_terminal">Terminal</span>
+                    <button class="nav-btn active" id="tab-overview" data-workspace-title="Market Overview" data-i18n-workspace-title="ws_overview">
                         <i data-lucide="layout-dashboard" class="rf-icon"></i>
-                        <span>Market Overview</span>
+                        <span data-i18n="nav_overview">Market Overview</span>
                     </button>
-                    <button class="nav-btn" id="tab-candle-chart" data-workspace-title="Candle Chart Terminal">
+                    <button class="nav-btn" id="tab-candle-chart" data-workspace-title="Candle Chart Terminal" data-i18n-workspace-title="ws_candle_chart">
                         <i data-lucide="candlestick-chart" class="rf-icon"></i>
-                        <span>Candle Chart</span>
+                        <span data-i18n="nav_candle_chart">Candle Chart</span>
                     </button>
-                    <button class="nav-btn" id="tab-option-tips" data-workspace-title="OPTION TIPS — 2x/s Live">
+                    <button class="nav-btn" id="tab-ai-charts" data-workspace-title="AI Charts — Multi-Screen &amp; Option Chain" data-i18n-workspace-title="ws_ai_charts">
+                        <i data-lucide="cpu" class="rf-icon"></i>
+                        <span data-i18n="nav_ai_charts">AI Charts</span>
+                    </button>
+                    <button class="nav-btn" id="tab-option-tips" data-workspace-title="OPTION TIPS — 2x/s Live" data-i18n-workspace-title="ws_option_tips">
                         <i data-lucide="zap" class="rf-icon"></i>
-                        <span>OPTION TIPS</span>
+                        <span data-i18n="nav_option_tips">OPTION TIPS</span>
                     </button>
-                    <button class="nav-btn" id="tab-call-put" data-workspace-title="કોલ પુટ (Call Put &amp; MMI)">
+                    <button class="nav-btn" id="tab-call-put" data-workspace-title="Call Put &amp; MMI Sentiment" data-i18n-workspace-title="ws_call_put">
                         <i data-lucide="layers" class="rf-icon"></i>
-                        <span>કોલ પુટ (Call Put)</span>
+                        <span data-i18n="nav_call_put">Call Put (MMI)</span>
                     </button>
-                    <button class="nav-btn" id="tab-option-chain" data-workspace-title="ઓપ્શન ચેઇન (Option Chain Pro)">
+                    <button class="nav-btn" id="tab-option-chain" data-workspace-title="Option Chain Pro" data-i18n-workspace-title="ws_option_chain">
                         <i data-lucide="table-properties" class="rf-icon"></i>
-                        <span>ઓપ્શન ચેઇન</span>
+                        <span data-i18n="nav_option_chain">Option Chain</span>
                     </button>
                 </div>
 
                 <div class="nav-group">
-                    <span class="nav-group-label">Portfolio &amp; Research</span>
-                    <button class="nav-btn" id="tab-portfolio" data-workspace-title="My Portfolio">
+                    <span class="nav-group-label" data-i18n="nav_group_portfolio">Portfolio &amp; Research</span>
+                    <button class="nav-btn" id="tab-portfolio" data-workspace-title="My Portfolio" data-i18n-workspace-title="ws_portfolio">
                         <i data-lucide="briefcase" class="rf-icon"></i>
-                        <span>My Portfolio</span>
+                        <span data-i18n="nav_portfolio">My Portfolio</span>
                     </button>
-                    <button class="nav-btn" id="tab-watchlist" data-workspace-title="Watchlist">
+                    <button class="nav-btn" id="tab-watchlist" data-workspace-title="Watchlist" data-i18n-workspace-title="ws_watchlist">
                         <i data-lucide="star" class="rf-icon"></i>
-                        <span>Watchlist</span>
+                        <span data-i18n="nav_watchlist">Watchlist</span>
                     </button>
-                    <button class="nav-btn" id="tab-research" data-workspace-title="Stock Research">
+                    <button class="nav-btn" id="tab-research" data-workspace-title="Stock Research" data-i18n-workspace-title="ws_research">
                         <i data-lucide="file-spreadsheet" class="rf-icon"></i>
-                        <span>Stock Research</span>
+                        <span data-i18n="nav_research">Stock Research</span>
                     </button>
-                    <button class="nav-btn" id="tab-morning-picks" data-workspace-title="Morning Buy Picks">
+                    <button class="nav-btn" id="tab-morning-picks" data-workspace-title="Morning Buy Picks" data-i18n-workspace-title="ws_morning_picks">
                         <i data-lucide="sunrise" class="rf-icon"></i>
-                        <span>Morning Picks</span>
+                        <span data-i18n="nav_morning_picks">Morning Picks</span>
                     </button>
-                    <button class="nav-btn" id="tab-investor-advice" data-workspace-title="Super Investor Advice">
+                    <button class="nav-btn" id="tab-investor-advice" data-workspace-title="Super Investor Advice" data-i18n-workspace-title="ws_investor_advice">
                         <i data-lucide="lightbulb" class="rf-icon"></i>
-                        <span>Investor Advice</span>
+                        <span data-i18n="nav_investor_advice">Investor Advice</span>
                     </button>
                 </div>
 
                 <div class="nav-group">
-                    <span class="nav-group-label">Scanners &amp; Markets</span>
-                    <button class="nav-btn" id="tab-volume-promoter" data-workspace-title="Vol &amp; Promoter">
+                    <span class="nav-group-label" data-i18n="nav_group_scanners">Scanners &amp; Markets</span>
+                    <button class="nav-btn" id="tab-volume-promoter" data-workspace-title="Vol &amp; Promoter" data-i18n-workspace-title="ws_vol_promoter">
                         <i data-lucide="flame" class="rf-icon"></i>
-                        <span>Vol &amp; Promoter</span>
+                        <span data-i18n="nav_vol_promoter">Vol &amp; Promoter</span>
                     </button>
-                    <button class="nav-btn" id="tab-circuits" data-workspace-title="Circuits Scanner">
+                    <button class="nav-btn" id="tab-circuits" data-workspace-title="Circuits Scanner" data-i18n-workspace-title="ws_circuits">
                         <i data-lucide="activity" class="rf-icon"></i>
-                        <span>Circuits</span>
+                        <span data-i18n="nav_circuits">Circuits</span>
                     </button>
-                    <button class="nav-btn" id="tab-intraday" data-workspace-title="Intraday Scanner">
+                    <button class="nav-btn" id="tab-intraday" data-workspace-title="Intraday Scanner" data-i18n-workspace-title="ws_intraday">
                         <i data-lucide="gauge" class="rf-icon"></i>
-                        <span>Intraday</span>
+                        <span data-i18n="nav_intraday">Intraday</span>
                     </button>
-                    <button class="nav-btn" id="tab-master-piece" data-workspace-title="MASTER PIECE (Top 5)">
+                    <button class="nav-btn" id="tab-master-piece" data-workspace-title="MASTER PIECE (Top 5)" data-i18n-workspace-title="ws_master_piece">
                         <i data-lucide="gem" class="rf-icon"></i>
-                        <span>MASTER PIECE</span>
+                        <span data-i18n="nav_master_piece">MASTER PIECE</span>
                     </button>
-                    <button class="nav-btn" id="tab-global-indices" data-workspace-title="Global Indices">
+                    <button class="nav-btn" id="tab-global-indices" data-workspace-title="Global Indices" data-i18n-workspace-title="ws_global_indices">
                         <i data-lucide="globe" class="rf-icon"></i>
-                        <span>Global Indices</span>
+                        <span data-i18n="nav_global_indices">Global Indices</span>
                     </button>
-                    <button class="nav-btn" id="tab-results" data-workspace-title="Results &amp; Dividends">
+                    <button class="nav-btn" id="tab-results" data-workspace-title="Results &amp; Dividends" data-i18n-workspace-title="ws_results">
                         <i data-lucide="calendar-days" class="rf-icon"></i>
-                        <span>Results &amp; Dividends</span>
+                        <span data-i18n="nav_results">Results &amp; Dividends</span>
                     </button>
                 </div>
 
                 <div class="nav-group">
-                    <span class="nav-group-label">Integrated Portals</span>
-                    <button class="nav-btn" id="tab-samco-web" data-workspace-title="SAMCO Web Portal">
+                    <span class="nav-group-label" data-i18n="nav_group_portals">Integrated Portals</span>
+                    <button class="nav-btn" id="tab-samco-web" data-workspace-title="SAMCO Web Portal" data-i18n-workspace-title="ws_samco">
                         <i data-lucide="arrow-up-right" class="rf-icon"></i>
-                        <span>SAMCO Web</span>
+                        <span data-i18n="nav_samco">SAMCO Web</span>
                     </button>
-                    <button class="nav-btn" id="tab-whatsapp-web" data-workspace-title="WhatsApp Web Portal">
+                    <button class="nav-btn" id="tab-whatsapp-web" data-workspace-title="WhatsApp Web Portal" data-i18n-workspace-title="ws_whatsapp">
                         <i data-lucide="message-square" class="rf-icon"></i>
-                        <span>WhatsApp Web</span>
+                        <span data-i18n="nav_whatsapp">WhatsApp Web</span>
                     </button>
                 </div>
 
@@ -183,7 +192,7 @@
                     <div class="rf-account-avatar" id="rf-account-avatar">RF</div>
                     <div class="rf-account-info">
                         <strong id="rf-account-name">Rahul Finance</strong>
-                        <span id="rf-account-meta">User</span>
+                        <span id="rf-account-meta" data-i18n="sidebar_user">User</span>
                     </div>
                     <button type="button" id="rf-signout-btn" class="rf-signout-icon-btn" title="Sign Out" aria-label="Sign Out">
                         <i data-lucide="log-out" class="rf-icon"></i>
@@ -191,16 +200,16 @@
                 </div>
                 <div class="cloud-sync-badge" id="cloud-sync-status">
                     <i class="fa-solid fa-cloud-arrow-up sync-icon"></i>
-                    <span id="cloud-sync-text">Cloud Ready</span>
+                    <span id="cloud-sync-text" data-i18n="sidebar_cloud_ready">Cloud Ready</span>
                 </div>
                 <button id="pwa-install-btn" class="sidebar-util-btn" style="display: none;">
                     <i data-lucide="download" class="rf-icon"></i>
-                    <span>Install App</span>
+                    <span data-i18n="pwa_install_app">Install App</span>
                 </button>
                 <div class="sidebar-footer-actions">
                     <button type="button" id="open-settings-btn" class="sidebar-util-btn" title="Terminal Settings">
                         <i data-lucide="settings" class="rf-icon"></i>
-                        <span>Settings</span>
+                        <span data-i18n="sidebar_settings">Settings</span>
                     </button>
                     <button id="change-password-btn" class="sidebar-util-btn hidden" title="Admin Credentials (/admin)">
                         <i data-lucide="key-round" class="rf-icon"></i>
@@ -227,30 +236,44 @@
                 <div class="topbar-center">
                     <button type="button" id="topbar-cmd-trigger" class="cmd-trigger-btn" title="Quick Symbol Jump (Ctrl/Cmd + K)">
                         <i data-lucide="search" class="rf-icon"></i>
-                        <span>Jump to symbol, NIFTY, GOLD, RELIANCE...</span>
+                        <span data-i18n="topbar_search">Jump to symbol, NIFTY, GOLD, RELIANCE...</span>
                         <kbd>⌘K</kbd>
                     </button>
                 </div>
 
                 <div class="topbar-right">
-                    <span id="topbar-user-label" class="topbar-user-text">Terminal</span>
+                    <span id="topbar-user-label" class="topbar-user-text" data-i18n="topbar_terminal">Terminal</span>
+                    <button type="button" id="topbar-pwa-install-btn" class="topbar-pill-btn topbar-install-btn" style="display: none;" title="Install Rahul Finance App for Offline Use">
+                        <i data-lucide="download" class="rf-icon"></i>
+                        <span data-i18n="pwa_install_app">Install App</span>
+                    </button>
                     <button type="button" id="topbar-admin-btn" class="topbar-pill-btn hidden" title="Open /admin Control Center">
                         <i data-lucide="shield-check" class="rf-icon"></i>
                         <span>Admin</span>
                     </button>
+                    <div id="rf-lang-switcher" class="rf-lang-switcher" role="group" aria-label="Select Language">
+                        <button type="button" class="rf-lang-btn active" data-lang="en" aria-pressed="true" title="Switch to English">EN</button>
+                        <button type="button" class="rf-lang-btn" data-lang="gu" aria-pressed="false" title="ગુજરાતી ભાષા પસંદ કરો">ગુજરાતી</button>
+                    </div>
                     <span id="rf-stream-badge" class="stream-badge" title="Real-Time Market Feed Status">
                         <span class="live-dot-green"></span>
                         <span id="rf-stream-text">Connecting...</span>
                     </span>
                     <button type="button" id="theme-toggle-btn" class="topbar-pill-btn" title="Toggle Dark / Light Theme">
                         <i data-lucide="sun" class="rf-icon"></i>
-                        <span>Light</span>
+                        <span data-i18n="theme_light">Light</span>
                     </button>
                 </div>
             </header>
             <div id="rf-software-announcement" class="rf-announcement-bar hidden">
                 <i class="fa-solid fa-bullhorn"></i>
                 <span id="rf-software-announcement-text"></span>
+            </div>
+            <!-- Offline Mode Indicator Banner (in-flow right below topbar, zero overlap) -->
+            <div id="rf-offline-banner" class="rf-offline-banner hidden no-print" role="status" aria-live="polite">
+                <span class="rf-offline-dot" aria-hidden="true"></span>
+                <span id="rf-offline-text" data-i18n="pwa_offline_banner">Offline Mode — Showing last saved data. Portfolio &amp; Watchlist edits work offline and auto-sync when online.</span>
+                <span id="rf-offline-saved-at" class="rf-offline-saved-at"></span>
             </div>
 
             <!-- Unified Live Market Ribbon (Double-Click any asset for TradingView Candle Chart) -->
@@ -295,19 +318,6 @@
                             </select>
                         </div>
                     </div>
-                    <div class="index-card live-chart-trigger" data-chart-symbol="GIFTNIFTY" title="Double-click to open GIFT NIFTY Chart">
-                        <div class="index-head-row">
-                            <span class="index-label index-cyan">GIFT NIFTY</span>
-                            <span class="index-state" id="giftnifty-state">—</span>
-                        </div>
-                        <span class="index-val" id="giftnifty-val">—</span>
-                        <span class="index-chg" id="giftnifty-chg">-</span>
-                        <div class="index-expiry-row">
-                            <select class="index-expiry-select" id="giftnifty-expiry-select" data-expiry-key="giftnifty" aria-label="GIFT NIFTY Expiry">
-                                <option value="SPOT">Spot (Auto)</option>
-                            </select>
-                        </div>
-                    </div>
                     <div class="index-card live-chart-trigger" data-chart-symbol="GOLD_INR" title="Double-click to open GOLD (₹/10g) Chart">
                         <div class="index-head-row">
                             <span class="index-label index-gold">GOLD /10g (₹)</span>
@@ -321,6 +331,19 @@
                             </select>
                         </div>
                     </div>
+                    <div class="index-card live-chart-trigger" data-chart-symbol="GOLDM_INR" title="Double-click to open GOLD MINI (₹/10g) Chart">
+                        <div class="index-head-row">
+                            <span class="index-label index-gold">GOLD MINI /10g (₹)</span>
+                            <span class="index-state" id="gold-mini-state">—</span>
+                        </div>
+                        <span class="index-val" id="gold-mini-val">—</span>
+                        <span class="index-chg" id="gold-mini-chg">-</span>
+                        <div class="index-expiry-row">
+                            <select class="index-expiry-select" id="goldMini-expiry-select" data-expiry-key="goldMini" aria-label="GOLD MINI MCX Expiry">
+                                <option value="">Near Month</option>
+                            </select>
+                        </div>
+                    </div>
                     <div class="index-card live-chart-trigger" data-chart-symbol="SILVER_INR" title="Double-click to open SILVER (₹/kg) Chart">
                         <div class="index-head-row">
                             <span class="index-label index-silver">SILVER /kg (₹)</span>
@@ -330,6 +353,19 @@
                         <span class="index-chg" id="silver-chg">-</span>
                         <div class="index-expiry-row">
                             <select class="index-expiry-select" id="silver-expiry-select" data-expiry-key="silver" aria-label="SILVER MCX Expiry">
+                                <option value="">Near Month</option>
+                            </select>
+                        </div>
+                    </div>
+                    <div class="index-card live-chart-trigger" data-chart-symbol="SILVERM_INR" title="Double-click to open SILVER MINI (₹/kg) Chart">
+                        <div class="index-head-row">
+                            <span class="index-label index-silver">SILVER MINI /kg (₹)</span>
+                            <span class="index-state" id="silver-mini-state">—</span>
+                        </div>
+                        <span class="index-val" id="silver-mini-val">—</span>
+                        <span class="index-chg" id="silver-mini-chg">-</span>
+                        <div class="index-expiry-row">
+                            <select class="index-expiry-select" id="silverMini-expiry-select" data-expiry-key="silverMini" aria-label="SILVER MINI MCX Expiry">
                                 <option value="">Near Month</option>
                             </select>
                         </div>
@@ -1161,9 +1197,12 @@
                 <div class="movement-header" style="margin-bottom:0.75rem; flex-wrap:wrap; gap:0.5rem;">
                     <i class="fa-solid fa-globe movement-icon" style="color:#3b82f6;"></i>
                     <h2>Global Stock Market Indices (ગ્લોબલ ઇન્ડેક્સ)</h2>
-                    <button onclick="fetchGlobalIndices(true)" class="btn btn-primary" style="margin-left:auto;font-size:0.78rem;padding:0.4rem 0.9rem;">
-                        <i class="fa-solid fa-rotate"></i> Refresh
-                    </button>
+                    <div style="margin-left:auto; display:inline-flex; align-items:center; gap:0.55rem;">
+                        <span id="global-indices-live-clock" class="gi-live-clock hidden"></span>
+                        <button onclick="fetchGlobalIndices(true)" class="btn btn-primary" style="font-size:0.78rem;padding:0.4rem 0.9rem;">
+                            <i class="fa-solid fa-rotate"></i> Refresh
+                        </button>
+                    </div>
                 </div>
                 <div class="info-callout">
                     <i class="fa-solid fa-circle-info" style="color:#3b82f6;"></i>
@@ -1292,12 +1331,13 @@
                             <option value="NIFTY">NIFTY 50</option>
                             <option value="BANKNIFTY">BANK NIFTY</option>
                             <option value="SENSEX">SENSEX</option>
-                            <option value="GIFTNIFTY">GIFT NIFTY</option>
                             <option value="FINNIFTY">FIN NIFTY</option>
                             <option value="MIDCPNIFTY">MIDCP NIFTY</option>
                             <option value="BANKEX">BANKEX</option>
-                            <option value="GOLD">GOLD (COMEX/GLD)</option>
-                            <option value="SILVER">SILVER (COMEX/SLV)</option>
+                            <option value="GOLD">GOLD (MCX / COMEX)</option>
+                            <option value="GOLDM">GOLD MINI (MCX ₹)</option>
+                            <option value="SILVER">SILVER (MCX / COMEX)</option>
+                            <option value="SILVERM">SILVER MINI (MCX ₹)</option>
                             <option value="NASDAQ">NASDAQ 100</option>
                             <option value="HANGSENG">HANG SENG</option>
                         </select>
@@ -1332,10 +1372,20 @@
                         <strong class="cp-live-val" id="cp-live-gold-val">--</strong>
                         <span class="cp-live-chg" id="cp-live-gold-chg">--</span>
                     </div>
+                    <div class="cp-live-card cp-gold-card live-chart-trigger" data-chart-symbol="GOLDM_INR">
+                        <span class="cp-live-title" style="color:#fbbf24;">GOLD MINI / 10g (₹) <small id="cp-live-gold-mini-src">MCX MINI</small></span>
+                        <strong class="cp-live-val" id="cp-live-gold-mini-val">--</strong>
+                        <span class="cp-live-chg" id="cp-live-gold-mini-chg">--</span>
+                    </div>
                     <div class="cp-live-card cp-silver-card live-chart-trigger" data-chart-symbol="SILVER_INR">
                         <span class="cp-live-title" style="color:#cbd5e1;">SILVER / 1kg (₹) <small id="cp-live-silver-src">MCX</small></span>
                         <strong class="cp-live-val" id="cp-live-silver-val">--</strong>
                         <span class="cp-live-chg" id="cp-live-silver-chg">--</span>
+                    </div>
+                    <div class="cp-live-card cp-silver-card live-chart-trigger" data-chart-symbol="SILVERM_INR">
+                        <span class="cp-live-title" style="color:#e2e8f0;">SILVER MINI / 1kg (₹) <small id="cp-live-silver-mini-src">MCX MINI</small></span>
+                        <strong class="cp-live-val" id="cp-live-silver-mini-val">--</strong>
+                        <span class="cp-live-chg" id="cp-live-silver-mini-chg">--</span>
                     </div>
                     <div class="cp-live-card cp-global-card live-chart-trigger" data-chart-symbol="GC=F">
                         <span class="cp-live-title" style="color:#fbbf24;">GOLD ($ USD) <small id="cp-live-gold-usd-src">XAU/USD</small></span>
@@ -1535,7 +1585,7 @@
                             <i class="fa-solid fa-table-cells"></i> ઓપ્શન ચેઇન પ્રો (Option Chain Pro) – 2x/s Live
                         </h2>
                         <p class="card-desc" style="margin-bottom: 0; margin-top: 0.25rem;">
-                            બધી સ્ક્રિપ્ટ, Nifty, Sensex, Bank Nifty, Gift Nifty, FinNifty, MidcpNifty, Bankex, NASDAQ, Hang Seng, Gold, Silver &amp; બધા F&amp;O શેરો સાથે Expiry મુજબ દર 1 સેકન્ડે 2 વાર લાઇવ ઓપ્શન ચેઇન.
+                            બધી સ્ક્રિપ્ટ, Nifty, Sensex, Bank Nifty, FinNifty, MidcpNifty, Bankex, NASDAQ, Hang Seng, Gold, Gold Mini, Silver, Silver Mini &amp; બધા F&amp;O શેરો સાથે Expiry મુજબ દર 1 સેકન્ડે 2 વાર લાઇવ ઓપ્શન ચેઇન.
                         </p>
                     </div>
                     <div class="cp-controls">
@@ -1543,9 +1593,10 @@
                             <option value="NIFTY">NIFTY 50</option>
                             <option value="SENSEX">SENSEX</option>
                             <option value="BANKNIFTY">BANK NIFTY</option>
-                            <option value="GIFTNIFTY">GIFT NIFTY</option>
-                            <option value="GOLD">GOLD (GLD + MCX)</option>
-                            <option value="SILVER">SILVER (SLV + MCX)</option>
+                            <option value="GOLD">GOLD (MCX ₹)</option>
+                            <option value="GOLDM">GOLD MINI (MCX ₹)</option>
+                            <option value="SILVER">SILVER (MCX ₹)</option>
+                            <option value="SILVERM">SILVER MINI (MCX ₹)</option>
                             <option value="FINNIFTY">FIN NIFTY</option>
                             <option value="MIDCPNIFTY">MIDCP NIFTY</option>
                             <option value="BANKEX">BANKEX</option>
@@ -1575,9 +1626,10 @@
                         <button type="button" class="oc-quick-btn active" data-oc-sym="NIFTY">NIFTY 50</button>
                         <button type="button" class="oc-quick-btn" data-oc-sym="BANKNIFTY">BANK NIFTY</button>
                         <button type="button" class="oc-quick-btn" data-oc-sym="SENSEX">SENSEX</button>
-                        <button type="button" class="oc-quick-btn" data-oc-sym="GIFTNIFTY">GIFT NIFTY</button>
                         <button type="button" class="oc-quick-btn" data-oc-sym="GOLD">GOLD</button>
+                        <button type="button" class="oc-quick-btn" data-oc-sym="GOLDM">GOLD MINI</button>
                         <button type="button" class="oc-quick-btn" data-oc-sym="SILVER">SILVER</button>
+                        <button type="button" class="oc-quick-btn" data-oc-sym="SILVERM">SILVER MINI</button>
                         <button type="button" class="oc-quick-btn" data-oc-sym="FINNIFTY">FIN NIFTY</button>
                         <button type="button" class="oc-quick-btn" data-oc-sym="MIDCPNIFTY">MIDCP NIFTY</button>
                         <button type="button" class="oc-quick-btn" data-oc-sym="BANKEX">BANKEX</button>
@@ -1771,6 +1823,217 @@
             </div>
         </div>
 
+        <!-- Tab 12B: AI Charts — Multi-Screen / Cascade Terminal & Expiry Option Chain -->
+        <div id="ai-charts-tab-content" class="hidden">
+            <section class="aic-shell" aria-label="AI Charts Multi-Screen Workspace">
+                <header class="aic-topbar">
+                    <div class="aic-topbar-row aic-topbar-primary">
+                        <div class="aic-brand-block">
+                            <h2 class="aic-title" data-i18n="aic_title">AI Charts</h2>
+                            <span class="aic-subtitle" data-i18n="aic_subtitle">Unified AI Expert Indicator (5M) · EMA(20,60) + Supertrend(7,2) + VWAP + BB(20,2) + Volume</span>
+                        </div>
+                        <div class="aic-layout-controls" role="group" aria-label="Multi-Screen Layout Mode">
+                            <button type="button" class="aic-layout-btn active" data-aic-layout="single" data-i18n="aic_layout_single" title="1×1 Single Chart (Double-Click for Full Screen)">1×1 Single</button>
+                            <button type="button" class="aic-layout-btn" data-aic-layout="split" data-i18n="aic_layout_split" title="2 Charts Side-by-Side (Double-Click for Full Screen)">Split (2)</button>
+                            <button type="button" class="aic-layout-btn" data-aic-layout="grid" data-i18n="aic_layout_grid" title="4 Charts Multi-Screen Grid (Double-Click for Full Screen)">Grid (2×2)</button>
+                            <button type="button" class="aic-layout-btn" data-aic-layout="cascade" data-i18n="aic_layout_cascade" title="Cascade Draggable Multi-Windows (Double-Click for Full Screen)">Cascade</button>
+                            <button type="button" id="aic-add-chart-btn" class="aic-action-btn" data-i18n="aic_add_chart" title="Open Another Script Chart">+ Add Chart</button>
+                            <button type="button" id="aic-grid-fs-btn" class="aic-action-btn" data-i18n="aic_single_fs_btn" title="Open Current Layout in Full Screen (or Double-Click Chart)">Full Screen (1×1)</button>
+                            <button type="button" id="aic-arrange-cascade-btn" class="aic-action-btn hidden" data-i18n="aic_arrange_cascade" title="Re-stack Cascade Windows">Arrange Cascade</button>
+                            <button type="button" id="aic-toggle-oc-btn" class="aic-action-btn active" data-i18n="aic_toggle_oc" title="Show / Hide Call Put Option Chain">Option Chain</button>
+                        </div>
+                    </div>
+
+                    <div class="aic-topbar-row aic-topbar-controls">
+                        <div class="aic-quick-scripts" role="group" aria-label="Quick Scripts">
+                            <button type="button" class="aic-quick-chip active" data-aic-sym="NIFTY">NIFTY 50</button>
+                            <button type="button" class="aic-quick-chip" data-aic-sym="BANKNIFTY">BANK NIFTY</button>
+                            <button type="button" class="aic-quick-chip" data-aic-sym="SENSEX">SENSEX</button>
+                            <button type="button" class="aic-quick-chip" data-aic-sym="GOLD">GOLD</button>
+                            <button type="button" class="aic-quick-chip" data-aic-sym="GOLDM">GOLD MINI</button>
+                            <button type="button" class="aic-quick-chip" data-aic-sym="SILVER">SILVER</button>
+                            <button type="button" class="aic-quick-chip" data-aic-sym="SILVERM">SILVER MINI</button>
+                            <button type="button" class="aic-quick-chip" data-aic-sym="RELIANCE">RELIANCE</button>
+                            <button type="button" class="aic-quick-chip" data-aic-sym="HDFCBANK">HDFCBANK</button>
+                            <button type="button" class="aic-quick-chip" data-aic-sym="TCS">TCS</button>
+                        </div>
+
+                        <div class="aic-selectors-group">
+                            <label class="aic-field" for="aic-oc-symbol-select">
+                                <span data-i18n="aic_field_script">Script</span>
+                                <select id="aic-oc-symbol-select" aria-label="Select Script for Option Chain &amp; AI Chart">
+                                    <option value="NIFTY">NIFTY — NIFTY 50</option>
+                                    <option value="BANKNIFTY">BANKNIFTY — BANK NIFTY</option>
+                                    <option value="SENSEX">SENSEX — BSE SENSEX</option>
+                                    <option value="GOLD">GOLD — MCX GOLD</option>
+                                    <option value="GOLDM">GOLDM — MCX GOLD MINI</option>
+                                    <option value="SILVER">SILVER — MCX SILVER</option>
+                                    <option value="SILVERM">SILVERM — MCX SILVER MINI</option>
+                                </select>
+                            </label>
+
+                            <div class="aic-search-box">
+                                <input type="text" id="aic-script-search" list="aic-scripts-datalist" placeholder="Search any NSE script..." data-i18n-placeholder="aic_search_placeholder" aria-label="Search NSE Script">
+                                <datalist id="aic-scripts-datalist"></datalist>
+                                <button type="button" id="aic-script-go-btn" class="aic-go-btn" data-i18n="aic_btn_load">Load</button>
+                            </div>
+
+                            <label class="aic-field" for="aic-expiry-select">
+                                <span data-i18n="aic_field_expiry">Expiry</span>
+                                <select id="aic-expiry-select" aria-label="Select Option Expiry Date">
+                                    <option value="">Loading Expiry...</option>
+                                </select>
+                            </label>
+
+                            <div class="aic-pts-filter" title="AI Signal Profit Filter (Points)">
+                                <span data-i18n="aic_field_pts">Profit Pts</span>
+                                <input type="number" id="aic-min-pts" value="50" min="5" max="1000" step="5" aria-label="Minimum Profit Points">
+                                <em>–</em>
+                                <input type="number" id="aic-max-pts" value="100" min="10" max="1000" step="5" aria-label="Maximum Profit Points">
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="aic-topbar-row aic-ind-bar" role="group" aria-label="Optional Chart Indicators">
+                        <span class="aic-ind-bar-label" data-i18n="aic_opt_indicators">Optional Indicators:</span>
+                        <div class="aic-ind-toggle-list">
+                            <label class="aic-ind-toggle-chip" data-aic-ind-wrap="emaCross">
+                                <input type="checkbox" class="aic-ind-toggle" data-aic-ind="emaCross">
+                                <span class="aic-ind-swatch is-dual"><i style="background:#22c55e"></i><i style="background:#ef4444"></i></span>
+                                <span class="aic-ind-toggle-text" data-i18n="aic_ind_ema">EMA CROSS (20,60)</span>
+                            </label>
+                            <label class="aic-ind-toggle-chip" data-aic-ind-wrap="supertrend">
+                                <input type="checkbox" class="aic-ind-toggle" data-aic-ind="supertrend">
+                                <span class="aic-ind-swatch is-dual"><i style="background:#10b981"></i><i style="background:#f43f5e"></i></span>
+                                <span class="aic-ind-toggle-text" data-i18n="aic_ind_st">SUPER TREND (7,2)</span>
+                            </label>
+                            <label class="aic-ind-toggle-chip" data-aic-ind-wrap="vwap">
+                                <input type="checkbox" class="aic-ind-toggle" data-aic-ind="vwap">
+                                <span class="aic-ind-swatch"><i style="background:#facc15"></i></span>
+                                <span class="aic-ind-toggle-text" data-i18n="aic_ind_vwap">VWAP ((H+L+C)/3)</span>
+                            </label>
+                            <label class="aic-ind-toggle-chip" data-aic-ind-wrap="bb">
+                                <input type="checkbox" class="aic-ind-toggle" data-aic-ind="bb">
+                                <span class="aic-ind-swatch is-dual"><i style="background:#38bdf8"></i><i style="background:#f59e0b"></i></span>
+                                <span class="aic-ind-toggle-text" data-i18n="aic_ind_bb">BOLLINGER (20,2,SMA)</span>
+                            </label>
+                            <label class="aic-ind-toggle-chip" data-aic-ind-wrap="pivot">
+                                <input type="checkbox" class="aic-ind-toggle" data-aic-ind="pivot">
+                                <span class="aic-ind-swatch"><i style="background:#eab308"></i></span>
+                                <span class="aic-ind-toggle-text" data-i18n="aic_ind_pivot">PIVOT (P/R/S)</span>
+                            </label>
+                            <label class="aic-ind-toggle-chip" data-aic-ind-wrap="volume">
+                                <input type="checkbox" class="aic-ind-toggle" data-aic-ind="volume">
+                                <span class="aic-ind-swatch is-dual"><i style="background:#22c55e"></i><i style="background:#ef4444"></i></span>
+                                <span class="aic-ind-toggle-text" data-i18n="aic_ind_vol">VOLUME</span>
+                            </label>
+                        </div>
+                        <button type="button" id="aic-ind-my-picks-btn" class="aic-ind-mypicks-btn" data-i18n="aic_ind_my_picks" title="Apply Your Saved Candle Chart Selected Indicators">My Picks</button>
+                        <button type="button" id="aic-ind-toggle-all-btn" class="aic-ind-all-btn" data-i18n="aic_ind_all_on" title="Toggle All Optional Indicators">All On</button>
+                    </div>
+                </header>
+
+                <div id="aic-grid-fs-bar" class="aic-grid-fs-bar hidden" role="region" aria-label="Full Screen Chart Controls">
+                    <span class="aic-grid-fs-title" data-i18n="aic_grid_fs_title">AI Charts — Grid (2×2) Full Screen (Double-Click or ESC to Exit)</span>
+                    <div class="aic-fs-ind-bar" role="group" aria-label="Full Screen Indicators">
+                        <label class="aic-ind-toggle-chip is-compact" data-aic-ind-wrap="emaCross">
+                            <input type="checkbox" class="aic-ind-toggle" data-aic-ind="emaCross">
+                            <span class="aic-ind-swatch is-dual"><i style="background:#22c55e"></i><i style="background:#ef4444"></i></span>
+                            <span class="aic-ind-toggle-text">EMA</span>
+                        </label>
+                        <label class="aic-ind-toggle-chip is-compact" data-aic-ind-wrap="supertrend">
+                            <input type="checkbox" class="aic-ind-toggle" data-aic-ind="supertrend">
+                            <span class="aic-ind-swatch is-dual"><i style="background:#10b981"></i><i style="background:#f43f5e"></i></span>
+                            <span class="aic-ind-toggle-text">ST(7,2)</span>
+                        </label>
+                        <label class="aic-ind-toggle-chip is-compact" data-aic-ind-wrap="vwap">
+                            <input type="checkbox" class="aic-ind-toggle" data-aic-ind="vwap">
+                            <span class="aic-ind-swatch"><i style="background:#facc15"></i></span>
+                            <span class="aic-ind-toggle-text">VWAP</span>
+                        </label>
+                        <label class="aic-ind-toggle-chip is-compact" data-aic-ind-wrap="bb">
+                            <input type="checkbox" class="aic-ind-toggle" data-aic-ind="bb">
+                            <span class="aic-ind-swatch is-dual"><i style="background:#38bdf8"></i><i style="background:#f59e0b"></i></span>
+                            <span class="aic-ind-toggle-text">BB</span>
+                        </label>
+                        <label class="aic-ind-toggle-chip is-compact" data-aic-ind-wrap="pivot">
+                            <input type="checkbox" class="aic-ind-toggle" data-aic-ind="pivot">
+                            <span class="aic-ind-swatch"><i style="background:#eab308"></i></span>
+                            <span class="aic-ind-toggle-text">PIVOT</span>
+                        </label>
+                        <label class="aic-ind-toggle-chip is-compact" data-aic-ind-wrap="volume">
+                            <input type="checkbox" class="aic-ind-toggle" data-aic-ind="volume">
+                            <span class="aic-ind-swatch is-dual"><i style="background:#22c55e"></i><i style="background:#ef4444"></i></span>
+                            <span class="aic-ind-toggle-text">VOL</span>
+                        </label>
+                        <button type="button" id="aic-fs-my-picks-btn" class="aic-ind-mypicks-btn" data-i18n="aic_ind_my_picks" title="Apply Your Saved Indicators">My Picks</button>
+                        <button type="button" id="aic-fs-toggle-all-btn" class="aic-ind-all-btn" data-i18n="aic_ind_all_on" title="Toggle All Indicators">All On</button>
+                    </div>
+                    <button type="button" id="aic-grid-fs-exit-btn" class="aic-action-btn aic-grid-fs-exit-btn" data-i18n="aic_grid_fs_exit">Exit Full Screen</button>
+                </div>
+
+                <div id="aic-main-grid" class="aic-main-grid">
+                    <div id="aic-workspace-stage" class="aic-workspace-stage" data-layout="single" data-testid="aic-workspace-stage"></div>
+
+                    <aside id="aic-option-chain-panel" class="aic-oc-panel" aria-label="Live Call Put Option Chain">
+                        <div class="aic-oc-head">
+                            <div class="aic-oc-head-top">
+                                <h3 data-i18n="aic_oc_title">Call / Put Option Chain</h3>
+                                <select id="aic-oc-range-select" aria-label="Strikes Around ATM">
+                                    <option value="10" data-i18n="aic_oc_range_10">±10 Strikes</option>
+                                    <option value="12" selected data-i18n="aic_oc_range_12">±12 Strikes</option>
+                                    <option value="20" data-i18n="aic_oc_range_20">±20 Strikes</option>
+                                    <option value="all" data-i18n="aic_oc_range_all">All Strikes</option>
+                                </select>
+                            </div>
+                            <div class="aic-oc-metrics">
+                                <div class="aic-oc-metric">
+                                    <span data-i18n="aic_oc_spot">Spot</span>
+                                    <strong id="aic-oc-spot" class="aic-oc-metric-val">--</strong>
+                                </div>
+                                <div class="aic-oc-metric">
+                                    <span data-i18n="aic_oc_atm">ATM</span>
+                                    <strong id="aic-oc-atm" class="aic-oc-metric-val">--</strong>
+                                </div>
+                                <div class="aic-oc-metric">
+                                    <span data-i18n="aic_oc_pcr">PCR</span>
+                                    <strong id="aic-oc-pcr" class="aic-oc-metric-val">--</strong>
+                                </div>
+                            </div>
+                            <div id="aic-oc-status" class="aic-oc-status">NIFTY Option Chain loading...</div>
+                        </div>
+
+                        <div class="aic-oc-table-wrap">
+                            <table class="aic-oc-table">
+                                <thead>
+                                    <tr class="aic-oc-superhead">
+                                        <th colspan="4" class="is-ce-head" data-i18n="aic_oc_calls">CALLS (CE)</th>
+                                        <th class="is-strike-head" data-i18n="aic_oc_strike">STRIKE</th>
+                                        <th colspan="4" class="is-pe-head" data-i18n="aic_oc_puts">PUTS (PE)</th>
+                                    </tr>
+                                    <tr>
+                                        <th>OI</th>
+                                        <th>VOL</th>
+                                        <th>IV</th>
+                                        <th>LTP</th>
+                                        <th data-i18n="aic_oc_price">PRICE</th>
+                                        <th>LTP</th>
+                                        <th>IV</th>
+                                        <th>VOL</th>
+                                        <th>OI</th>
+                                    </tr>
+                                </thead>
+                                <tbody id="aic-oc-tbody">
+                                    <tr><td colspan="9" class="aic-oc-empty">Loading Option Chain...</td></tr>
+                                </tbody>
+                            </table>
+                        </div>
+                        <div class="aic-oc-foot" data-i18n="aic_oc_foot">Click any CE / PE LTP to pin strike on the active AI Chart</div>
+                    </aside>
+                </div>
+            </section>
+        </div>
+
         <!-- Tab 13: Candle Chart Terminal (TradingView Lightweight Charts v5 + Order Ticket) -->
         <div id="candle-chart-tab-content" class="hidden">
             <div class="card candle-chart-card">
@@ -1915,9 +2178,10 @@
                     <button type="button" class="cc-quick-btn active" data-sym="^NSEI">NIFTY 50</button>
                     <button type="button" class="cc-quick-btn" data-sym="^BSESN">SENSEX</button>
                     <button type="button" class="cc-quick-btn" data-sym="^NSEBANK">BANK NIFTY</button>
-                    <button type="button" class="cc-quick-btn" data-sym="GIFTNIFTY">GIFT NIFTY</button>
                     <button type="button" class="cc-quick-btn" data-sym="GOLD_INR">GOLD (₹)</button>
+                    <button type="button" class="cc-quick-btn" data-sym="GOLDM_INR">GOLD MINI (₹)</button>
                     <button type="button" class="cc-quick-btn" data-sym="SILVER_INR">SILVER (₹)</button>
+                    <button type="button" class="cc-quick-btn" data-sym="SILVERM_INR">SILVER MINI (₹)</button>
                     <button type="button" class="cc-quick-btn" data-sym="GC=F">GOLD ($)</button>
                     <button type="button" class="cc-quick-btn" data-sym="SI=F">SILVER ($)</button>
                     <button type="button" class="cc-quick-btn" data-sym="INR=X">USD / INR</button>
@@ -2189,7 +2453,7 @@
                         <button type="button" id="samco-reload-btn" class="btn btn-secondary samco-btn"><i class="fa-solid fa-rotate"></i> Reload</button>
                         <button type="button" id="samco-proxy-btn" class="btn btn-secondary samco-btn"><i class="fa-solid fa-shield-halved"></i> Server Proxy: ON</button>
                         <button type="button" id="samco-expand-btn" class="btn btn-secondary samco-btn"><i class="fa-solid fa-compress"></i> Exit Full Screen</button>
-                        <a href="https://web.samco.in/" target="_blank" rel="noopener noreferrer" class="samco-ext-link"><i class="fa-solid fa-arrow-up-right-from-square"></i> New Tab</a>
+                        <a id="samco-new-tab-link" href="/api/samco-proxy?url=https%3A%2F%2Fweb.samco.in%2F" target="_blank" rel="noopener noreferrer" class="samco-ext-link"><i class="fa-solid fa-arrow-up-right-from-square"></i> New Tab</a>
                     </div>
                 </div>
                 <div class="samco-login-tip" id="samco-login-tip">
@@ -2220,7 +2484,7 @@
                         <button type="button" id="wa-reload-btn" class="btn btn-secondary wa-btn"><i class="fa-solid fa-rotate"></i> Reload</button>
                         <button type="button" id="wa-proxy-btn" class="btn btn-secondary wa-btn"><i class="fa-solid fa-shield-halved"></i> Server Proxy: ON</button>
                         <button type="button" id="wa-expand-btn" class="btn btn-secondary wa-btn"><i class="fa-solid fa-compress"></i> Exit Full Screen</button>
-                        <a href="https://web.whatsapp.com/" target="_blank" rel="noopener noreferrer" class="wa-ext-link"><i class="fa-solid fa-arrow-up-right-from-square"></i> New Tab</a>
+                        <a id="wa-new-tab-link" href="/api/wa-proxy?url=https%3A%2F%2Fweb.whatsapp.com%2F" target="_blank" rel="noopener noreferrer" class="wa-ext-link"><i class="fa-solid fa-arrow-up-right-from-square"></i> New Tab</a>
                     </div>
                 </div>
                 <div class="wa-login-tip" id="wa-login-tip">
@@ -2931,7 +3195,23 @@
         </div>
     </div>
 
+    <!-- iOS Safari PWA Install Guide Modal -->
+    <div id="ios-pwa-install-modal" class="rf-ios-modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="ios-pwa-modal-title">
+        <div class="rf-ios-modal-card">
+            <h3 id="ios-pwa-modal-title">Install on iPhone / iPad</h3>
+            <p class="rf-ios-modal-steps">
+                1. Tap the <strong>Share</strong> icon in Safari toolbar.<br>
+                2. Scroll down and tap <strong>Add to Home Screen</strong>.<br>
+                3. Open <strong>RahulFinance</strong> anytime — even fully offline.
+            </p>
+            <button type="button" id="ios-pwa-modal-close" class="btn btn-primary" style="width:100%;">Close</button>
+        </div>
+    </div>
+
+    <script src="/rf-i18n.js" defer></script>
     <script src="/rf-tradingview-charts.js" defer></script>
+    <script src="/ai-charts-engine.js" defer></script>
+    <script src="/rf-ai-charts.js" defer></script>
     <script src="/rf-terminal-ui.js" defer></script>
     <script type="module" src="/rf-tanstack-grid.js"></script>
     <script src="/rf-auth-admin.js" defer></script>

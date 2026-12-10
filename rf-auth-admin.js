@@ -182,6 +182,16 @@
                     role: 'user',
                     photoURL: ''
                 };
+            } else if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+                const rawOffline = localStorage.getItem('rf_pwa_offline_session_v1');
+                if (rawOffline) {
+                    const parsedOffline = JSON.parse(rawOffline);
+                    if (parsedOffline && parsedOffline.loggedIn) {
+                        currentSession = parsedOffline;
+                        sessionStorage.setItem(STORAGE_KEYS.isLoggedIn, 'true');
+                        sessionStorage.setItem(STORAGE_KEYS.session, JSON.stringify(parsedOffline));
+                    }
+                }
             }
         } catch (_) {}
     }
@@ -201,6 +211,7 @@
             if (session && session.loggedIn) {
                 sessionStorage.setItem(STORAGE_KEYS.isLoggedIn, 'true');
                 sessionStorage.setItem(STORAGE_KEYS.session, JSON.stringify(session));
+                localStorage.setItem('rf_pwa_offline_session_v1', JSON.stringify(session));
                 if (session.authMode === 'google') {
                     localStorage.setItem(STORAGE_KEYS.googleSession, JSON.stringify(session));
                 } else {
@@ -210,6 +221,7 @@
                 sessionStorage.removeItem(STORAGE_KEYS.isLoggedIn);
                 sessionStorage.removeItem(STORAGE_KEYS.session);
                 localStorage.removeItem(STORAGE_KEYS.googleSession);
+                localStorage.removeItem('rf_pwa_offline_session_v1');
             }
         } catch (_) {}
 

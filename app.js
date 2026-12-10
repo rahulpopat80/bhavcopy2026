@@ -295,10 +295,10 @@ function startDashboardAfterLogin() {
         }, 500);
     }
 
-    // Fetch segment indices (Large/Mid/Small Cap leader) every 2s via live NSE/Groww
+    // Fetch segment indices (Large/Mid/Small Cap leader) every 1s via live NSE/Groww
     fetchMarketIndices();
     if (!marketIndicesTimer) {
-        marketIndicesTimer = setInterval(fetchMarketIndices, 2000);
+        marketIndicesTimer = setInterval(fetchMarketIndices, 1000);
     }
 
     // Central 2x/sec (500ms) live price updater for ALL active stock/index tabs (guarded by in-flight flag)
@@ -366,8 +366,10 @@ function startDashboardAfterLogin() {
                         await fetchCircuitsLivePrices(visibleSymbols);
                     }
                 } else if (tabId === 'tab-global-indices') {
-                    if (typeof fetchGlobalIndices === 'function') {
-                        await fetchGlobalIndices(false);
+                    // Global Indices stream live at 2x/sec via /api/market-stream WS & fetchLiveMarket1s;
+                    // never overwrite live ticks with stale 60s Yahoo cache.
+                    if (!window.RfTerminalUI?.isMarketStreamWsActive() && typeof fetchLiveMarket1s === 'function') {
+                        await fetchLiveMarket1s(false);
                     }
                 } else if (tabId === 'tab-intraday') {
                     const visibleSymbols = Array.from(document.querySelectorAll('#intraday-table tbody tr')).map(tr => {
@@ -417,19 +419,29 @@ function startDashboardAfterLogin() {
         }, 500);
     }
 
-    // Register Service Worker after dashboard startup so login screen paint stays immediate
-    if ('serviceWorker' in navigator) {
-        navigator.serviceWorker.register('./sw.js')
-            .then(reg => console.log('Service Worker Registered Successfully!', reg.scope))
-            .catch(err => console.error('Service Worker Registration Failed:', err));
+    // Immediately hydrate last saved live market snapshot so offline/slow starts show latest prices instantly
+    if (typeof hydrateLastSavedMarketSnapshot === 'function') {
+        hydrateLastSavedMarketSnapshot();
+    }
+
+    // Trigger background offline snapshot prefetch once dashboard starts online
+    if (typeof triggerSwOfflineSnapshotPrefetch === 'function') {
+        setTimeout(() => triggerSwOfflineSnapshotPrefetch(), 2500);
+        if (!window.__rfOfflineSnapshotInterval) {
+            window.__rfOfflineSnapshotInterval = setInterval(() => {
+                if (navigator.onLine) triggerSwOfflineSnapshotPrefetch();
+            }, 5 * 60 * 1000);
+        }
     }
 }
 window.startDashboardAfterLogin = startDashboardAfterLogin;
 
 function initEvents() {
     // Check Fullscreen Chart New-Tab Mode (?fullscreenChart=1&symbol=...&interval=...)
+    // or Direct AI Charts Mode (?aiCharts=1&layout=single|split|grid|cascade)
     const urlParams = new URLSearchParams(window.location.search);
     const isFullscreenChartMode = urlParams.get('fullscreenChart') === '1';
+    const isAiChartsDirectMode = urlParams.get('aiCharts') === '1';
 
     const loginOverlay = document.getElementById('login-screen');
     const mainApp = document.getElementById('main-app');
@@ -476,6 +488,34 @@ function initEvents() {
             if (!candle1sTimer) {
                 candle1sTimer = setInterval(() => {
                     if (typeof refreshVisibleCandles1s === 'function') refreshVisibleCandles1s();
+                }, 500);
+            }
+        }, 0);
+    } else if (isAiChartsDirectMode) {
+        if (loginOverlay) loginOverlay.classList.add('hidden');
+        if (mainApp) mainApp.classList.remove('hidden');
+        setTimeout(() => {
+            document.querySelectorAll('.nav-btn').forEach(b => b.classList.remove('active'));
+            document.querySelectorAll('#main-app div[id$="-tab-content"]').forEach(el => el.classList.add('hidden'));
+            const tabAi = document.getElementById('tab-ai-charts');
+            const aiPane = document.getElementById('ai-charts-tab-content');
+            if (tabAi) tabAi.classList.add('active');
+            if (aiPane) aiPane.classList.remove('hidden');
+            window.RfTerminalUI?.updateActiveWorkspaceTitle();
+            if (window.RfAiCharts && typeof window.RfAiCharts.init === 'function') {
+                window.RfAiCharts.init();
+                const reqLayout = urlParams.get('layout');
+                if (reqLayout && ['single', 'split', 'grid', 'cascade'].includes(reqLayout)) {
+                    window.RfAiCharts.setLayout(reqLayout);
+                }
+            }
+            if (window.RfTerminalUI && typeof window.RfTerminalUI.connectMarketStream === 'function') {
+                window.RfTerminalUI.connectMarketStream();
+            }
+            if (typeof fetchLiveMarket1s === 'function') fetchLiveMarket1s(true);
+            if (!liveMarket1sTimer) {
+                liveMarket1sTimer = setInterval(() => {
+                    if (typeof fetchLiveMarket1s === 'function') fetchLiveMarket1s();
                 }, 500);
             }
         }, 0);
@@ -624,6 +664,7 @@ function initEvents() {
     const tabOptionChain = document.getElementById('tab-option-chain');
     const tabOptionTips  = document.getElementById('tab-option-tips');
     const tabCandleChart = document.getElementById('tab-candle-chart');
+    const tabAiCharts    = document.getElementById('tab-ai-charts');
     const tabSamcoWeb    = document.getElementById('tab-samco-web');
     const tabWhatsappWeb = document.getElementById('tab-whatsapp-web');
     
@@ -643,6 +684,7 @@ function initEvents() {
     const optionChainTabContent   = document.getElementById('option-chain-tab-content');
     const optionTipsTabContent    = document.getElementById('option-tips-tab-content');
     const candleChartTabContent   = document.getElementById('candle-chart-tab-content');
+    const aiChartsTabContent      = document.getElementById('ai-charts-tab-content');
     const samcoWebTabContent      = document.getElementById('samco-web-tab-content');
     const whatsappWebTabContent   = document.getElementById('whatsapp-web-tab-content');
 
@@ -659,10 +701,13 @@ function initEvents() {
         if (!keepWaFullscreen) {
             document.body.classList.remove('wa-fullscreen-mode');
         }
-        [overviewTabContent, researchTabContent, portfolioTabContent, resultsTabContent, watchlistTabContent, morningPicksTabContent, adviceTabContent, volPromoterTabContent, circuitsTabContent, globalIndicesTabContent, intradayTabContent, masterPieceTabContent, callPutTabContent, optionChainTabContent, optionTipsTabContent, candleChartTabContent, samcoWebTabContent, whatsappWebTabContent, adminTabContent]
+        [overviewTabContent, researchTabContent, portfolioTabContent, resultsTabContent, watchlistTabContent, morningPicksTabContent, adviceTabContent, volPromoterTabContent, circuitsTabContent, globalIndicesTabContent, intradayTabContent, masterPieceTabContent, callPutTabContent, optionChainTabContent, optionTipsTabContent, candleChartTabContent, aiChartsTabContent, samcoWebTabContent, whatsappWebTabContent, adminTabContent]
             .forEach(el => el && el.classList.add('hidden'));
-        [tabOverview, tabResearch, tabPortfolio, tabResults, tabWatchlist, tabMorning, tabAdvice, tabVolPromoter, tabCircuits, tabGlobalIndices, tabIntraday, tabMasterPiece, tabCallPut, tabOptionChain, tabOptionTips, tabCandleChart, tabSamcoWeb, tabWhatsappWeb, tabAdmin]
+        [tabOverview, tabResearch, tabPortfolio, tabResults, tabWatchlist, tabMorning, tabAdvice, tabVolPromoter, tabCircuits, tabGlobalIndices, tabIntraday, tabMasterPiece, tabCallPut, tabOptionChain, tabOptionTips, tabCandleChart, tabAiCharts, tabSamcoWeb, tabWhatsappWeb, tabAdmin]
             .forEach(el => el && el.classList.remove('active'));
+        if (window.RfAiCharts && typeof window.RfAiCharts.pause === 'function') {
+            window.RfAiCharts.pause();
+        }
         if (window.RfAuthAdmin && typeof window.RfAuthAdmin.leaveAdminUrlIfActive === 'function') {
             window.RfAuthAdmin.leaveAdminUrlIfActive();
         }
@@ -855,6 +900,19 @@ function initEvents() {
 
     if (typeof initOptionTipsControls === 'function') {
         initOptionTipsControls();
+    }
+
+    if (tabAiCharts && aiChartsTabContent) {
+        tabAiCharts.addEventListener('click', () => {
+            lastNonSamcoTabBtn = tabAiCharts;
+            hideAllTabs();
+            tabAiCharts.classList.add('active');
+            aiChartsTabContent.classList.remove('hidden');
+            window.RfTerminalUI?.updateActiveWorkspaceTitle();
+            if (window.RfAiCharts && typeof window.RfAiCharts.init === 'function') {
+                window.RfAiCharts.init();
+            }
+        });
     }
 
     if (tabCandleChart && candleChartTabContent) {
@@ -1282,50 +1340,155 @@ function initEvents() {
     }
 
     // ----------------------------------------------------
-    // PWA Service Worker & Install Logic
+    // PWA Service Worker, Auto-Snapshot Sync, Install Prompt & Offline Banner
     // ----------------------------------------------------
-    // Service Worker is registered inside startDashboardAfterLogin() once authenticated.
+    let deferredPrompt = null;
+    const installBtns = [
+        document.getElementById('pwa-install-btn'),
+        document.getElementById('topbar-pwa-install-btn')
+    ].filter(Boolean);
+    const iosModal = document.getElementById('ios-pwa-install-modal');
+    const iosModalClose = document.getElementById('ios-pwa-modal-close');
+    const offlineBanner = document.getElementById('rf-offline-banner');
+    const offlineSavedAtEl = document.getElementById('rf-offline-saved-at');
 
-    // PWA Custom Installation Prompt
-    let deferredPrompt;
-    const installBtn = document.getElementById('pwa-install-btn');
+    const isStandaloneApp =
+        window.matchMedia('(display-mode: standalone)').matches ||
+        window.navigator.standalone === true;
+    const isIOSDevice = /iphone|ipad|ipod/.test((window.navigator.userAgent || '').toLowerCase());
 
-    window.addEventListener('beforeinstallprompt', (e) => {
-        // Prevent Chrome from automatically showing the prompt
-        e.preventDefault();
-        // Stash the event so it can be triggered later.
-        deferredPrompt = e;
-        // Update UI to show the install button
-        if (installBtn) {
-            installBtn.style.display = 'flex';
-        }
-    });
-
-    if (installBtn) {
-        installBtn.addEventListener('click', (e) => {
-            if (!deferredPrompt) return;
-            // Show the prompt
-            deferredPrompt.prompt();
-            // Wait for the user to respond to the prompt
-            deferredPrompt.userChoice.then((choiceResult) => {
-                if (choiceResult.outcome === 'accepted') {
-                    console.log('User accepted the install prompt');
+    function setInstallButtonsVisible(visible, iosMode = false) {
+        installBtns.forEach(btn => {
+            btn.style.display = visible ? 'inline-flex' : 'none';
+            const span = btn.querySelector('span');
+            if (span) {
+                const key = iosMode ? 'pwa_install_ios' : 'pwa_install_app';
+                span.setAttribute('data-i18n', key);
+                if (window.RfI18n && typeof window.RfI18n.t === 'function') {
+                    span.textContent = window.RfI18n.t(key);
                 } else {
-                    console.log('User dismissed the install prompt');
+                    span.textContent = iosMode ? 'Install on iOS' : 'Install App';
                 }
-                deferredPrompt = null;
-                installBtn.style.display = 'none';
-            });
+            }
         });
     }
 
-    // Hide button if app is already installed
-    window.addEventListener('appinstalled', (evt) => {
-        console.log('Rahul Finance App installed successfully!');
-        if (installBtn) {
-            installBtn.style.display = 'none';
+    if (!isStandaloneApp && isIOSDevice) {
+        setInstallButtonsVisible(true, true);
+    }
+
+    window.addEventListener('beforeinstallprompt', (e) => {
+        e.preventDefault();
+        deferredPrompt = e;
+        if (!isStandaloneApp) {
+            setInstallButtonsVisible(true, false);
         }
     });
+
+    installBtns.forEach(btn => {
+        btn.addEventListener('click', async () => {
+            if (deferredPrompt) {
+                await deferredPrompt.prompt();
+                const choiceResult = await deferredPrompt.userChoice;
+                if (choiceResult && choiceResult.outcome === 'accepted') {
+                    setInstallButtonsVisible(false);
+                }
+                deferredPrompt = null;
+                return;
+            }
+            if (isIOSDevice && iosModal) {
+                iosModal.classList.remove('hidden');
+            }
+        });
+    });
+
+    if (iosModalClose && iosModal) {
+        iosModalClose.addEventListener('click', () => iosModal.classList.add('hidden'));
+        iosModal.addEventListener('click', (e) => {
+            if (e.target === iosModal) iosModal.classList.add('hidden');
+        });
+    }
+
+    window.addEventListener('appinstalled', () => {
+        deferredPrompt = null;
+        setInstallButtonsVisible(false);
+        if (typeof triggerSwOfflineSnapshotPrefetch === 'function') {
+            triggerSwOfflineSnapshotPrefetch();
+        }
+    });
+
+    function formatOfflineSavedLabel(isoOrEpoch) {
+        if (!isoOrEpoch) return '';
+        try {
+            const d = new Date(isoOrEpoch);
+            if (isNaN(d.getTime())) return '';
+            const lbl = (window.RfI18n && window.RfI18n.t) ? window.RfI18n.t('pwa_last_saved') : 'Last Saved';
+            return `${lbl}: ${d.toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' })}`;
+        } catch (_) {
+            return '';
+        }
+    }
+
+    function updateOfflineConnectivityUI() {
+        const isOnline = navigator.onLine !== false;
+        document.documentElement.setAttribute('data-offline', isOnline ? '0' : '1');
+        if (offlineBanner) {
+            offlineBanner.classList.toggle('hidden', isOnline);
+            if (!isOnline && offlineSavedAtEl) {
+                const savedTs = localStorage.getItem('rf_last_offline_snapshot_at_v1') || '';
+                offlineSavedAtEl.textContent = formatOfflineSavedLabel(savedTs);
+            }
+        }
+        const streamText = document.getElementById('rf-stream-text');
+        if (streamText && !isOnline) {
+            streamText.textContent = (window.RfI18n && window.RfI18n.getLang() === 'gu') ? 'ઓફલાઇન (સેવ ડેટા)' : 'Offline (Cached)';
+        }
+    }
+    window.updateOfflineConnectivityUI = updateOfflineConnectivityUI;
+
+    window.addEventListener('offline', () => {
+        updateOfflineConnectivityUI();
+    });
+    window.addEventListener('online', () => {
+        updateOfflineConnectivityUI();
+        if (typeof flushOfflineSyncQueue === 'function') {
+            flushOfflineSyncQueue();
+        }
+        if (typeof triggerSwOfflineSnapshotPrefetch === 'function') {
+            triggerSwOfflineSnapshotPrefetch();
+        }
+    });
+    updateOfflineConnectivityUI();
+
+    // Register Service Worker immediately on page load so app shell & offline mode activate right away
+    if ('serviceWorker' in navigator) {
+        navigator.serviceWorker.register('/sw.js')
+            .then(async (reg) => {
+                window.__rfSwRegistration = reg;
+                // Register Periodic Background Sync where browser permits (auto-updates offline cache in background)
+                try {
+                    if ('periodicSync' in reg && navigator.permissions) {
+                        const perm = await navigator.permissions.query({ name: 'periodic-background-sync' });
+                        if (perm.state === 'granted') {
+                            await reg.periodicSync.register('rf-market-auto-snapshot', {
+                                minInterval: 15 * 60 * 1000
+                            });
+                        }
+                    }
+                } catch (_) {}
+            })
+            .catch(err => console.warn('Service Worker Registration Failed:', err));
+
+        navigator.serviceWorker.addEventListener('message', (event) => {
+            const msg = event.data || {};
+            if (msg.type === 'RF_OFFLINE_SNAPSHOT_SAVED' && msg.savedAt) {
+                try { localStorage.setItem('rf_last_offline_snapshot_at_v1', msg.savedAt); } catch (_) {}
+                updateOfflineConnectivityUI();
+            } else if (msg.type === 'RF_FLUSH_OFFLINE_QUEUE') {
+                if (typeof flushOfflineSyncQueue === 'function') flushOfflineSyncQueue();
+            }
+        });
+    }
 
     // --- CHANGE PASSWORD DIALOG LOGIC (Admin-Only Guarded) ---
     const passwordModal = document.getElementById('password-modal');
@@ -1916,19 +2079,155 @@ function writeLocalScopedPortfolio(scope, items) {
     } catch (_) {}
 }
 
+const OFFLINE_SYNC_QUEUE_KEY = 'rf_offline_sync_queue_v1';
+const LAST_LIVE_SNAPSHOT_KEY = 'rf_last_live_market_snapshot_v1';
+let lastSnapshotSavedMs = 0;
+
+function readOfflineSyncQueue() {
+    try {
+        const raw = localStorage.getItem(OFFLINE_SYNC_QUEUE_KEY);
+        const parsed = raw ? JSON.parse(raw) : [];
+        return Array.isArray(parsed) ? parsed : [];
+    } catch (_) {
+        return [];
+    }
+}
+
+function writeOfflineSyncQueue(queue) {
+    try {
+        localStorage.setItem(OFFLINE_SYNC_QUEUE_KEY, JSON.stringify(Array.isArray(queue) ? queue : []));
+    } catch (_) {}
+}
+
+function enqueueOfflineMutation(entry) {
+    const queue = readOfflineSyncQueue();
+    queue.push({ ...entry, queuedAt: Date.now() });
+    writeOfflineSyncQueue(queue);
+    try {
+        if (window.__rfSwRegistration && 'sync' in window.__rfSwRegistration) {
+            window.__rfSwRegistration.sync.register('rf-offline-mutation-sync').catch(() => {});
+        }
+    } catch (_) {}
+}
+
+function triggerSwOfflineSnapshotPrefetch() {
+    if (navigator.onLine === false) return;
+    try {
+        if (navigator.serviceWorker && navigator.serviceWorker.controller) {
+            navigator.serviceWorker.controller.postMessage({ type: 'PREFETCH_OFFLINE_SNAPSHOTS' });
+        }
+    } catch (_) {}
+}
+window.triggerSwOfflineSnapshotPrefetch = triggerSwOfflineSnapshotPrefetch;
+
+function persistLastLiveMarketSnapshot(payload) {
+    if (!payload || typeof payload !== 'object') return;
+    const now = Date.now();
+    if (lastSnapshotSavedMs > 0 && now - lastSnapshotSavedMs < 8000) return;
+    lastSnapshotSavedMs = now;
+    try {
+        const savedAt = new Date(now).toISOString();
+        localStorage.setItem(LAST_LIVE_SNAPSHOT_KEY, JSON.stringify({ savedAt, payload }));
+        localStorage.setItem('rf_last_offline_snapshot_at_v1', savedAt);
+    } catch (_) {}
+}
+
+function hydrateLastSavedMarketSnapshot() {
+    try {
+        const raw = localStorage.getItem(LAST_LIVE_SNAPSHOT_KEY);
+        if (!raw) return false;
+        const parsed = JSON.parse(raw);
+        if (parsed && parsed.payload && typeof window.applyLiveMarketPayload === 'function') {
+            window.applyLiveMarketPayload(parsed.payload, { fromOfflineCache: true });
+            return true;
+        }
+    } catch (_) {}
+    return false;
+}
+window.hydrateLastSavedMarketSnapshot = hydrateLastSavedMarketSnapshot;
+
+async function flushOfflineSyncQueue() {
+    if (navigator.onLine === false) return;
+    const queue = readOfflineSyncQueue();
+    if (queue.length === 0) return;
+    const scope = getCurrentDataScope();
+    if (scope.mode !== 'google') {
+        writeOfflineSyncQueue([]);
+        return;
+    }
+
+    const remaining = [];
+    for (const op of queue) {
+        if (op.uid && scope.firestoreUid && op.uid !== scope.firestoreUid) {
+            remaining.push(op);
+            continue;
+        }
+        try {
+            if (op.kind === 'portfolio_save') {
+                const colRef = getScopedPortfolioCollection(scope);
+                if (!colRef) { remaining.push(op); continue; }
+                const itemCopy = { ...(op.item || {}) };
+                const oldId = itemCopy.id;
+                delete itemCopy.id;
+                if (oldId && !String(oldId).startsWith('local_') && !String(oldId).startsWith('dev_')) {
+                    await colRef.doc(oldId).set(itemCopy);
+                } else {
+                    const docRef = await colRef.add(itemCopy);
+                    const localList = readLocalScopedPortfolio(scope);
+                    const idx = localList.findIndex(x => x.id === oldId);
+                    if (idx >= 0) {
+                        localList[idx] = { id: docRef.id, ...itemCopy };
+                        writeLocalScopedPortfolio(scope, localList);
+                    }
+                }
+            } else if (op.kind === 'portfolio_delete') {
+                const colRef = getScopedPortfolioCollection(scope);
+                if (colRef && op.id && !String(op.id).startsWith('local_') && !String(op.id).startsWith('dev_')) {
+                    await colRef.doc(op.id).delete();
+                }
+            } else if (op.kind === 'watchlist_add') {
+                const colRef = getScopedWatchlistCollection(scope);
+                if (colRef && op.item) {
+                    await colRef.add({
+                        symbol: op.item.symbol,
+                        addedPrice: op.item.addedPrice,
+                        addedAt: op.item.addedAt
+                    });
+                }
+            } else if (op.kind === 'watchlist_delete') {
+                const colRef = getScopedWatchlistCollection(scope);
+                if (colRef && op.symbol) {
+                    const snap = await colRef.where('symbol', '==', op.symbol).get();
+                    snap.forEach(doc => doc.ref.delete());
+                }
+            }
+        } catch (_) {
+            remaining.push(op);
+        }
+    }
+    writeOfflineSyncQueue(remaining);
+    if (remaining.length < queue.length) {
+        await loadPortfolioFromCloud();
+        showNotification("Offline changes synced to cloud!", "success");
+    }
+}
+window.flushOfflineSyncQueue = flushOfflineSyncQueue;
+
 async function loadPortfolioFromCloud() {
     const scope = getCurrentDataScope();
-    // Immediately load scoped local storage (instant UI + strict isolation across accounts/devices)
+    // Immediately load scoped local storage (instant UI + strict isolation across accounts/devices + 100% offline support)
     portfolioItems = readLocalScopedPortfolio(scope);
     portfolioItems.sort((a, b) => String(b.buyDate || '').localeCompare(String(a.buyDate || '')));
     renderPortfolioTable();
-    fetchPortfolioLivePrices();
+    if (navigator.onLine !== false) {
+        fetchPortfolioLivePrices();
+    }
     if (window.RfTerminalUI && typeof window.RfTerminalUI.refreshOverviewWidgets === 'function') {
         window.RfTerminalUI.refreshOverviewWidgets();
     }
 
-    // Username & Password logins MUST stay strictly local to this device (never touch shared Firestore)
-    if (scope.mode !== 'google') {
+    // Username & Password logins or offline mode MUST stay strictly local (never stall on Firestore network call)
+    if (scope.mode !== 'google' || navigator.onLine === false) {
         return;
     }
 
@@ -1970,7 +2269,7 @@ async function savePortfolioItem(item) {
 
     const scope = getCurrentDataScope();
 
-    // Password-mode login: strictly per-device persistence in localStorage
+    // Password-mode login: strictly per-device persistence in localStorage (works 100% offline & online)
     if (scope.mode !== 'google') {
         const current = readLocalScopedPortfolio(scope);
         if (item.id) {
@@ -1989,12 +2288,12 @@ async function savePortfolioItem(item) {
         return;
     }
 
-    // Google login: per-Google-account Firestore collection + UID localStorage mirror
+    // Google login: per-Google-account Firestore collection + UID localStorage mirror + offline sync queue
     const colRef = getScopedPortfolioCollection(scope);
     const localList = readLocalScopedPortfolio(scope);
     let syncedCloud = false;
 
-    if (colRef) {
+    if (colRef && navigator.onLine !== false) {
         try {
             if (item.id && !String(item.id).startsWith('local_')) {
                 const docId = item.id;
@@ -2022,15 +2321,20 @@ async function savePortfolioItem(item) {
     }
 
     if (!syncedCloud) {
-        if (item.id) {
-            const idx = localList.findIndex(x => x.id === item.id);
-            if (idx >= 0) localList[idx] = { ...item };
-            else localList.unshift({ ...item });
-        } else {
-            localList.unshift({ ...item, id: `local_${Date.now()}_${Math.random().toString(36).slice(2, 6)}` });
-        }
+        const localSaved = item.id
+            ? { ...item }
+            : { ...item, id: `local_${Date.now()}_${Math.random().toString(36).slice(2, 6)}` };
+        const idx = localList.findIndex(x => x.id === localSaved.id);
+        if (idx >= 0) localList[idx] = localSaved;
+        else localList.unshift(localSaved);
         writeLocalScopedPortfolio(scope, localList);
-        showNotification("Transaction saved to your account profile!", "success");
+        enqueueOfflineMutation({ kind: 'portfolio_save', uid: scope.firestoreUid, item: localSaved });
+        showNotification(
+            navigator.onLine === false
+                ? "Saved offline! Will auto-sync when internet reconnects."
+                : "Transaction saved to your account profile!",
+            "success"
+        );
     }
 
     await loadPortfolioFromCloud();
@@ -2052,10 +2356,15 @@ async function deletePortfolioItem(id) {
     if (scope.mode === 'google') {
         const colRef = getScopedPortfolioCollection(scope);
         if (colRef && id && !String(id).startsWith('local_') && !String(id).startsWith('dev_')) {
-            try {
-                await colRef.doc(id).delete();
-            } catch (e) {
-                console.warn("Account Firestore delete fallback:", e.message);
+            if (navigator.onLine === false) {
+                enqueueOfflineMutation({ kind: 'portfolio_delete', uid: scope.firestoreUid, id });
+            } else {
+                try {
+                    await colRef.doc(id).delete();
+                } catch (e) {
+                    enqueueOfflineMutation({ kind: 'portfolio_delete', uid: scope.firestoreUid, id });
+                    console.warn("Account Firestore delete fallback:", e.message);
+                }
             }
         }
     }
@@ -5034,11 +5343,16 @@ function loadWatchlistFromStorage() {
     loadWatchlistFromCloud();
 }
 
-// Save to scoped UID Firestore + scoped localStorage
+// Save to scoped UID Firestore + scoped localStorage (100% offline resilient)
 async function saveWatchlistItem(item) {
     const scope = getCurrentDataScope();
     try { localStorage.setItem(scope.watchlistStorageKey, JSON.stringify(watchlistItems)); } catch (_) {}
     if (scope.mode !== 'google') return;
+
+    if (navigator.onLine === false) {
+        enqueueOfflineMutation({ kind: 'watchlist_add', uid: scope.firestoreUid, item });
+        return;
+    }
 
     const colRef = getScopedWatchlistCollection(scope);
     if (!colRef) return;
@@ -5051,6 +5365,7 @@ async function saveWatchlistItem(item) {
         item.id = docRef.id;
         try { localStorage.setItem(scope.watchlistStorageKey, JSON.stringify(watchlistItems)); } catch (_) {}
     } catch (e) {
+        enqueueOfflineMutation({ kind: 'watchlist_add', uid: scope.firestoreUid, item });
         console.warn('Watchlist account Firebase save fallback:', e.message);
     }
 }
@@ -5060,12 +5375,18 @@ async function deleteWatchlistItem(symbol) {
     try { localStorage.setItem(scope.watchlistStorageKey, JSON.stringify(watchlistItems)); } catch (_) {}
     if (scope.mode !== 'google') return;
 
+    if (navigator.onLine === false) {
+        enqueueOfflineMutation({ kind: 'watchlist_delete', uid: scope.firestoreUid, symbol });
+        return;
+    }
+
     const colRef = getScopedWatchlistCollection(scope);
     if (!colRef) return;
     try {
         const snap = await colRef.where('symbol', '==', symbol).get();
         snap.forEach(doc => doc.ref.delete());
     } catch (e) {
+        enqueueOfflineMutation({ kind: 'watchlist_delete', uid: scope.firestoreUid, symbol });
         console.warn('Watchlist account Firebase delete fallback:', e.message);
     }
 }
@@ -6609,6 +6930,7 @@ window.fetchCircuitsLivePrices = async function(symbols) {
 };
 
 const globalIndicesConfig = [
+    { name: 'SENSEX (India)', ticker: '^BSESN' },
     { name: 'Nifty Bank (India)', ticker: '^NSEBANK' },
     { name: 'Dow Jones (US)', ticker: '^DJI' },
     { name: 'S&P 500 (US)', ticker: '^GSPC' },
@@ -6622,10 +6944,134 @@ const globalIndicesConfig = [
     { name: 'KOSPI (South Korea)', ticker: '^KS11' }
 ];
 
-// FIX: Global Indices with concurrency 5, in-flight guard, localStorage last-known cache fallback (greyed out + timestamp + Refresh button), and clear error when no cache exists
+// Real-time live state for Global Indices (zero-flicker in-place 2x/sec updates + tick flash)
 let isGlobalIndicesFetching = false;
+const globalIndicesLiveMap = new Map(); // ticker -> { name, ticker, price, change, changePct, isOpen, marketState }
+const globalIndicesPrevPriceMap = new Map(); // ticker -> last rendered numeric price
+let globalIndicesLastCacheSaveAt = 0;
+
+function formatGlobalIndexStatusHtml(mState, isCachedFallback) {
+    if (isCachedFallback) {
+        return `<span style="background:rgba(148,163,184,0.12);color:#94a3b8;font-weight:700;padding:0.15rem 0.5rem;border-radius:4px;font-size:0.75rem;">CACHED</span>`;
+    }
+    if (mState === 'OPEN') {
+        return `<span style="background:rgba(16,185,129,0.12);color:var(--success-color);font-weight:700;padding:0.15rem 0.5rem;border-radius:4px;font-size:0.75rem;display:inline-flex;align-items:center;gap:4px;"><span class="live-pulse" style="width:6px;height:6px;box-shadow:0 0 0 0 rgba(16,185,129,0.7);animation:pulse 1.5s infinite;background:#10b981;border-radius:50%;"></span> OPEN</span>`;
+    }
+    if (mState === 'PRE' || mState === 'POST' || mState === 'BREAK') {
+        return `<span style="background:rgba(245,158,11,0.14);color:#f59e0b;font-weight:700;padding:0.15rem 0.5rem;border-radius:4px;font-size:0.75rem;">${mState}</span>`;
+    }
+    return `<span style="background:rgba(148,163,184,0.12);color:var(--text-secondary);font-weight:700;padding:0.15rem 0.5rem;border-radius:4px;font-size:0.75rem;">CLOSED</span>`;
+}
+
+function updateGlobalIndicesLiveClock(isLive = true) {
+    const clockEl = document.getElementById('global-indices-live-clock');
+    if (!clockEl) return;
+    const nowStr = new Date().toLocaleTimeString('en-IN', { hour12: false });
+    if (isLive) {
+        clockEl.innerHTML = `<span class="gi-live-dot"></span> LIVE · ${nowStr}`;
+        clockEl.classList.remove('hidden');
+    } else {
+        clockEl.textContent = `CACHED · ${nowStr}`;
+        clockEl.classList.remove('hidden');
+    }
+}
+
+function mergeGlobalIndicesFromLivePayload(d) {
+    if (!d) return [];
+    const gi = d.globalIndices || {};
+    const directFallbacks = {
+        '^BSESN': d.sensex,
+        '^NSEBANK': d.banknifty,
+        '^IXIC': d.nasdaq,
+        '^HSI': d.hangseng
+    };
+    globalIndicesConfig.forEach(cfg => {
+        const liveItem = gi[cfg.ticker] || directFallbacks[cfg.ticker] || null;
+        if (liveItem && Number.isFinite(Number(liveItem.price)) && Number(liveItem.price) > 0) {
+            const mState = String(liveItem.marketState || (liveItem.isOpen ? 'OPEN' : 'CLOSED')).toUpperCase();
+            const price = Number(liveItem.price);
+            const change = Number.isFinite(Number(liveItem.change)) ? Number(liveItem.change) : 0;
+            const changePct = Number.isFinite(Number(liveItem.changePercent))
+                ? Number(liveItem.changePercent)
+                : (Number.isFinite(Number(liveItem.changePct)) ? Number(liveItem.changePct) : 0);
+            globalIndicesLiveMap.set(cfg.ticker, {
+                name: cfg.name,
+                ticker: cfg.ticker,
+                price,
+                change,
+                changePct,
+                isOpen: mState === 'OPEN',
+                marketState: mState
+            });
+        }
+    });
+
+    const ordered = [];
+    globalIndicesConfig.forEach(cfg => {
+        const row = globalIndicesLiveMap.get(cfg.ticker);
+        if (row) ordered.push(row);
+    });
+    return ordered;
+}
 
 function renderGlobalIndicesRows(tbody, items, isCachedFallback = false, cachedTimestamp = null) {
+    if (!tbody) return;
+
+    // Fast zero-flicker in-place cell patch when live table rows already exist in matching order
+    if (!isCachedFallback && items.length > 0 && tbody.dataset.giMode === 'live') {
+        const existingRows = Array.from(tbody.querySelectorAll('tr[data-gi-ticker]'));
+        const sameStructure = existingRows.length === items.length &&
+            existingRows.every((tr, idx) => tr.dataset.giTicker === items[idx].ticker);
+
+        if (sameStructure) {
+            items.forEach((item, idx) => {
+                const tr = existingRows[idx];
+                const prevPrice = globalIndicesPrevPriceMap.get(item.ticker);
+                const priceNum = Number(item.price);
+                const chgNum = Number(item.change || 0);
+                const pctNum = Number(item.changePct || 0);
+                const sign = chgNum >= 0 ? '+' : '';
+                const color = chgNum >= 0 ? 'var(--success-color)' : 'var(--danger-color)';
+                const mState = String(item.marketState || (item.isOpen ? 'OPEN' : 'CLOSED')).toUpperCase();
+
+                const priceCell = tr.querySelector('.gi-price-cell');
+                const chgCell = tr.querySelector('.gi-chg-cell');
+                const pctCell = tr.querySelector('.gi-pct-cell');
+                const statusCell = tr.querySelector('.gi-status-cell');
+
+                const priceFormatted = priceNum.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+                const chgFormatted = `${sign}${chgNum.toFixed(2)}`;
+                const pctFormatted = `${sign}${pctNum.toFixed(2)}%`;
+
+                if (priceCell && priceCell.textContent !== priceFormatted) {
+                    priceCell.textContent = priceFormatted;
+                    if (Number.isFinite(prevPrice) && prevPrice !== priceNum) {
+                        const cls = priceNum > prevPrice ? 'gi-tick-up' : 'gi-tick-down';
+                        priceCell.classList.remove('gi-tick-up', 'gi-tick-down');
+                        void priceCell.offsetWidth;
+                        priceCell.classList.add(cls);
+                    }
+                }
+                if (chgCell) {
+                    if (chgCell.textContent !== chgFormatted) chgCell.textContent = chgFormatted;
+                    chgCell.style.color = color;
+                }
+                if (pctCell) {
+                    if (pctCell.textContent !== pctFormatted) pctCell.textContent = pctFormatted;
+                    pctCell.style.color = color;
+                }
+                if (statusCell && statusCell.dataset.giState !== mState) {
+                    statusCell.dataset.giState = mState;
+                    statusCell.innerHTML = formatGlobalIndexStatusHtml(mState, false);
+                }
+
+                globalIndicesPrevPriceMap.set(item.ticker, priceNum);
+            });
+            updateGlobalIndicesLiveClock(true);
+            return;
+        }
+    }
+
     let bannerHtml = '';
     if (isCachedFallback) {
         const tsText = cachedTimestamp ? new Date(cachedTimestamp).toLocaleString('en-IN') : 'Previous session';
@@ -6644,32 +7090,35 @@ function renderGlobalIndicesRows(tbody, items, isCachedFallback = false, cachedT
     }
 
     const rowOpacityStyle = isCachedFallback ? 'opacity:0.6; color:#94a3b8;' : '';
+    tbody.dataset.giMode = isCachedFallback ? 'cached' : 'live';
 
     tbody.innerHTML = bannerHtml + items.map(item => {
-        const sign = item.change >= 0 ? '+' : '';
-        const color = isCachedFallback ? '#94a3b8' : (item.change >= 0 ? 'var(--success-color)' : 'var(--danger-color)');
+        const chgNum = Number(item.change || 0);
+        const pctNum = Number(item.changePct || 0);
+        const priceNum = Number(item.price || 0);
+        const sign = chgNum >= 0 ? '+' : '';
+        const color = isCachedFallback ? '#94a3b8' : (chgNum >= 0 ? 'var(--success-color)' : 'var(--danger-color)');
         const nameColor = isCachedFallback ? '#94a3b8' : 'var(--accent-color)';
         const priceColor = isCachedFallback ? '#94a3b8' : 'var(--text-primary)';
-
         const mState = String(item.marketState || (item.isOpen ? 'OPEN' : 'CLOSED')).toUpperCase();
-        const statusHtml = isCachedFallback
-            ? `<span style="background:rgba(148,163,184,0.12);color:#94a3b8;font-weight:700;padding:0.15rem 0.5rem;border-radius:4px;font-size:0.75rem;">CACHED</span>`
-            : mState === 'OPEN'
-            ? `<span style="background:rgba(16,185,129,0.12);color:var(--success-color);font-weight:700;padding:0.15rem 0.5rem;border-radius:4px;font-size:0.75rem;display:inline-flex;align-items:center;gap:3px;"><span class="live-pulse" style="width:5px;height:5px;box-shadow:0 0 0 0 rgba(16,185,129,0.7);animation:pulse 1.5s infinite;background:#10b981;border-radius:50%;"></span> OPEN</span>`
-            : (mState === 'PRE' || mState === 'POST')
-            ? `<span style="background:rgba(245,158,11,0.14);color:#f59e0b;font-weight:700;padding:0.15rem 0.5rem;border-radius:4px;font-size:0.75rem;">${mState}</span>`
-            : `<span style="background:rgba(148,163,184,0.12);color:var(--text-secondary);font-weight:700;padding:0.15rem 0.5rem;border-radius:4px;font-size:0.75rem;">CLOSED</span>`;
+        const statusHtml = formatGlobalIndexStatusHtml(mState, isCachedFallback);
+
+        if (!isCachedFallback && Number.isFinite(priceNum) && priceNum > 0) {
+            globalIndicesPrevPriceMap.set(item.ticker, priceNum);
+        }
 
         return `
-            <tr style="${rowOpacityStyle}">
+            <tr data-gi-ticker="${item.ticker}" style="${rowOpacityStyle}">
                 <td><strong style="color:${nameColor};">${item.name}</strong> <span style="font-size:0.75rem; color:var(--text-secondary); margin-left:5px;">(${item.ticker})</span></td>
-                <td style="font-weight:700; font-family:var(--font-family); color:${priceColor};">${Number(item.price).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</td>
-                <td style="font-weight:600; font-family:var(--font-family); color:${color};">${sign}${Number(item.change).toFixed(2)}</td>
-                <td style="font-weight:700; font-family:var(--font-family); color:${color};">${sign}${Number(item.changePct).toFixed(2)}%</td>
-                <td>${statusHtml}</td>
+                <td class="gi-price-cell" style="font-weight:700; font-family:var(--font-family); color:${priceColor};">${priceNum.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</td>
+                <td class="gi-chg-cell" style="font-weight:600; font-family:var(--font-family); color:${color};">${sign}${chgNum.toFixed(2)}</td>
+                <td class="gi-pct-cell" style="font-weight:700; font-family:var(--font-family); color:${color};">${sign}${pctNum.toFixed(2)}%</td>
+                <td class="gi-status-cell" data-gi-state="${mState}">${statusHtml}</td>
             </tr>
         `;
     }).join('');
+
+    updateGlobalIndicesLiveClock(!isCachedFallback);
 }
 
 window.fetchGlobalIndices = async function(showLoading = false) {
@@ -6678,20 +7127,26 @@ window.fetchGlobalIndices = async function(showLoading = false) {
     isGlobalIndicesFetching = true;
 
     try {
-        // Show cached values immediately on initial load if tbody is still empty
-        if (!showLoading && tbody.children.length === 0) {
-            try {
-                const saved = getLocalStorageItem('global_indices_cache');
-                if (saved) {
-                    const parsed = JSON.parse(saved);
-                    if (parsed && Array.isArray(parsed.data) && parsed.data.length > 0) {
-                        renderGlobalIndicesRows(tbody, parsed.data, true, parsed.timestamp);
+        // 1. Paint immediately from live WS/stream memory if available (zero latency, includes SENSEX + all 12 indices)
+        if (!showLoading) {
+            const instantRows = lastLiveMarketPayload
+                ? mergeGlobalIndicesFromLivePayload(lastLiveMarketPayload)
+                : globalIndicesConfig.map(cfg => globalIndicesLiveMap.get(cfg.ticker)).filter(Boolean);
+            if (instantRows.length > 0) {
+                renderGlobalIndicesRows(tbody, instantRows, false, null);
+            } else if (tbody.children.length === 0) {
+                try {
+                    const saved = getLocalStorageItem('global_indices_cache');
+                    if (saved) {
+                        const parsed = JSON.parse(saved);
+                        if (parsed && Array.isArray(parsed.data) && parsed.data.length > 0) {
+                            renderGlobalIndicesRows(tbody, parsed.data, true, parsed.timestamp);
+                        }
                     }
-                }
-            } catch (_) { /* ignore */ }
-        }
-
-        if (showLoading) {
+                } catch (_) { /* ignore */ }
+            }
+        } else {
+            tbody.dataset.giMode = 'loading';
             tbody.innerHTML = `
                 <tr>
                     <td colspan="5" style="text-align:center; padding:3rem; color:var(--text-secondary);">
@@ -6702,45 +7157,64 @@ window.fetchGlobalIndices = async function(showLoading = false) {
             `;
         }
 
-        const fetchedData = [];
-        await preloadBatchLivePrices(globalIndicesConfig.map(i => i.ticker));
-
-        await runWithConcurrency(globalIndicesConfig, 6, async (item) => {
-            try {
-                const response = await fetchYahooFinanceData(item.ticker, showLoading);
-                if (response && response.chart && response.chart.result && response.chart.result[0]) {
-                    const result = response.chart.result[0];
-                    const meta = result.meta;
-                    const price = meta.regularMarketPrice;
-                    const prevClose = meta.previousClose !== undefined ? meta.previousClose : (meta.chartPreviousClose || price);
-                    const change = price - prevClose;
-                    const changePct = prevClose > 0 ? (change / prevClose) * 100 : 0;
-
-                    let isOpen = false;
-                    if (meta.currentTradingPeriod && meta.currentTradingPeriod.regular) {
-                        const now = Math.floor(Date.now() / 1000);
-                        const reg = meta.currentTradingPeriod.regular;
-                        isOpen = now >= reg.start && now <= reg.end;
-                    }
-                    const marketState = meta.marketState || (isOpen ? 'OPEN' : 'CLOSED');
-
-                    fetchedData.push({
-                        name: item.name,
-                        ticker: item.ticker,
-                        price,
-                        change,
-                        changePct,
-                        isOpen,
-                        marketState
-                    });
+        // 2. Fetch fresh real-time snapshot directly from /api/live-market (never 60s stale Yahoo cache!)
+        try {
+            const res = await fetchWithTimeout('/api/live-market', { cache: 'no-store' }, 4500);
+            if (res.ok) {
+                const livePayload = await res.json();
+                const mergedRows = mergeGlobalIndicesFromLivePayload(livePayload);
+                if (mergedRows.length > 0) {
+                    renderGlobalIndicesRows(tbody, mergedRows, false, null);
                 }
-            } catch (e) {
-                console.warn(`[Global Indices] Failed to fetch ${item.name}:`, e.message);
             }
-        });
+        } catch (err) {
+            console.warn('[Global Indices] /api/live-market fetch warning:', err?.message || err);
+        }
 
-        if (fetchedData.length === 0) {
-            // Check localStorage cache fallback
+        // 3. Only if any ticker is STILL missing (e.g. cold server start), fetch ONLY those missing tickers live
+        const missingConfigs = globalIndicesConfig.filter(cfg => !globalIndicesLiveMap.has(cfg.ticker));
+        if (missingConfigs.length > 0) {
+            await runWithConcurrency(missingConfigs, 6, async (item) => {
+                try {
+                    const response = await fetchYahooFinanceData(item.ticker, true);
+                    if (response && response.chart && response.chart.result && response.chart.result[0]) {
+                        const result = response.chart.result[0];
+                        const meta = result.meta;
+                        const price = Number(meta.regularMarketPrice);
+                        if (!Number.isFinite(price) || price <= 0) return;
+                        const prevClose = meta.previousClose !== undefined ? Number(meta.previousClose) : Number(meta.chartPreviousClose || price);
+                        const change = price - prevClose;
+                        const changePct = prevClose > 0 ? (change / prevClose) * 100 : 0;
+
+                        let isOpen = false;
+                        if (meta.currentTradingPeriod && meta.currentTradingPeriod.regular) {
+                            const now = Math.floor(Date.now() / 1000);
+                            const reg = meta.currentTradingPeriod.regular;
+                            isOpen = now >= reg.start && now <= reg.end;
+                        }
+                        const marketState = String(meta.marketState || (isOpen ? 'OPEN' : 'CLOSED')).toUpperCase();
+
+                        globalIndicesLiveMap.set(item.ticker, {
+                            name: item.name,
+                            ticker: item.ticker,
+                            price,
+                            change,
+                            changePct,
+                            isOpen: marketState === 'OPEN',
+                            marketState
+                        });
+                    }
+                } catch (e) {
+                    console.warn(`[Global Indices] Failed to fetch ${item.name}:`, e.message);
+                }
+            });
+        }
+
+        const orderedData = globalIndicesConfig
+            .map(cfg => globalIndicesLiveMap.get(cfg.ticker))
+            .filter(Boolean);
+
+        if (orderedData.length === 0) {
             try {
                 const saved = getLocalStorageItem('global_indices_cache');
                 if (saved) {
@@ -6752,7 +7226,7 @@ window.fetchGlobalIndices = async function(showLoading = false) {
                 }
             } catch (_) { /* ignore */ }
 
-            // No cache exists at all -> show clear error + Refresh button
+            tbody.dataset.giMode = 'error';
             tbody.innerHTML = `
                 <tr>
                     <td colspan="5" style="text-align:center; padding:2.5rem; color:var(--text-secondary);">
@@ -6768,19 +7242,12 @@ window.fetchGlobalIndices = async function(showLoading = false) {
             return;
         }
 
-        // Maintain consistent configuration order
-        const orderedData = [];
-        globalIndicesConfig.forEach(cfg => {
-            const found = fetchedData.find(d => d.ticker === cfg.ticker);
-            if (found) orderedData.push(found);
-        });
-
-        // Save last successful values + timestamp to localStorage
         try {
             setLocalStorageItem('global_indices_cache', JSON.stringify({
                 data: orderedData,
                 timestamp: Date.now()
             }));
+            globalIndicesLastCacheSaveAt = Date.now();
         } catch (_) { /* ignore quota error */ }
 
         renderGlobalIndicesRows(tbody, orderedData, false, null);
@@ -7875,7 +8342,7 @@ function updateRibbonStateBadge(stateId, item) {
     }
 }
 
-const HEADER_EXPIRY_STORAGE_KEY = 'rf_header_expiries';
+const HEADER_EXPIRY_STORAGE_KEY = 'rf_header_expiries_v2';
 let lastLiveMarketPayload = null;
 window.__rfHeaderSelectedExpiries = (() => {
     try {
@@ -7897,13 +8364,21 @@ const HEADER_KEY_TO_OC_SYMBOL = {
     nifty: 'NIFTY',
     sensex: 'SENSEX',
     banknifty: 'BANKNIFTY',
-    giftnifty: 'GIFTNIFTY',
     gold: 'GOLD',
+    goldMini: 'GOLDM',
     silver: 'SILVER',
+    silverMini: 'SILVERM',
     goldUsd: 'GOLD',
     silverUsd: 'SILVER',
     nasdaq: 'NASDAQ',
     hangseng: 'HANGSENG'
+};
+
+const MCX_HEADER_KEY_TO_CHART_SYM = {
+    gold: 'GOLD_INR',
+    goldMini: 'GOLDM_INR',
+    silver: 'SILVER_INR',
+    silverMini: 'SILVERM_INR'
 };
 
 function syncMatchingOptionChainExpiry(key, value) {
@@ -7938,6 +8413,16 @@ function wireHeaderExpirySelectors() {
             window.applyLiveMarketPayload(lastLiveMarketPayload);
         }
         syncMatchingOptionChainExpiry(key, sel.value);
+        const targetSym = MCX_HEADER_KEY_TO_CHART_SYM[key];
+        if (targetSym) {
+            if (window.RfAiCharts?.syncSelectedMcxExpiry) {
+                window.RfAiCharts.syncSelectedMcxExpiry(key, sel.value);
+            }
+            if (typeof candleTabState !== 'undefined' && candleTabState?.symbol && normalizeCandleSymbolInput(candleTabState.symbol) === targetSym && typeof loadCandleChartTab === 'function') {
+                candleSeriesCache?.delete?.(`${targetSym}:${candleTabState.interval}`);
+                loadCandleChartTab(targetSym, candleTabState.interval, true);
+            }
+        }
     });
     ['mousedown', 'click', 'dblclick', 'touchstart'].forEach(evtName => {
         document.addEventListener(evtName, (e) => {
@@ -7948,10 +8433,31 @@ function wireHeaderExpirySelectors() {
     });
 }
 
+function getSelectedMcxExpiryParam(sym) {
+    const clean = String(sym || '').trim().toUpperCase();
+    const key = clean === 'GOLD_INR' ? 'gold'
+        : (clean === 'GOLDM_INR' ? 'goldMini'
+            : (clean === 'SILVER_INR' ? 'silver'
+                : (clean === 'SILVERM_INR' ? 'silverMini' : '')));
+    if (!key) return '';
+    const saved = String(window.__rfHeaderSelectedExpiries?.[key] || '').trim();
+    const todayIstIso = new Date(Date.now() + 19800000).toISOString().slice(0, 10);
+    return (/^\d{4}-\d{2}-\d{2}$/.test(saved) && saved >= todayIstIso) ? saved : '';
+}
+
+const __rfLastResolvedExpiryByKey = new Map();
+
 function resolveHeaderSelectedContract(key, item) {
     if (!item) return null;
     const select = document.getElementById(`${key}-expiry-select`);
-    const contracts = Array.isArray(item.contracts) ? item.contracts : [];
+    const rawContracts = Array.isArray(item.contracts) ? item.contracts : [];
+    const todayIstIso = new Date(Date.now() + 19800000).toISOString().slice(0, 10);
+    const nonExpired = rawContracts.filter(c => {
+        const exp = String(c?.expiry || c?.id || '');
+        if (/^\d{4}-\d{2}-\d{2}$/.test(exp)) return exp >= todayIstIso;
+        return true;
+    });
+    const contracts = nonExpired.length > 0 ? nonExpired : rawContracts;
     if (contracts.length === 0) {
         if (select) {
             const row = select.closest('.index-expiry-row');
@@ -7961,8 +8467,32 @@ function resolveHeaderSelectedContract(key, item) {
     }
 
     const savedId = window.__rfHeaderSelectedExpiries?.[key];
-    let matched = contracts.find(c => String(c.id) === String(savedId));
-    if (!matched) matched = contracts[0];
+    const isExpiredSaved = /^\d{4}-\d{2}-\d{2}$/.test(String(savedId || '')) && String(savedId) < todayIstIso;
+    let matched = !isExpiredSaved ? contracts.find(c => String(c.id) === String(savedId)) : null;
+    if (!matched) {
+        matched = contracts[0];
+        if (savedId && window.__rfHeaderSelectedExpiries) {
+            delete window.__rfHeaderSelectedExpiries[key];
+            saveHeaderSelectedExpiries();
+        }
+    }
+
+    const prevResolvedId = __rfLastResolvedExpiryByKey.get(key);
+    const nextResolvedId = String(matched.id || matched.expiry || '');
+    __rfLastResolvedExpiryByKey.set(key, nextResolvedId);
+    if (prevResolvedId && nextResolvedId && prevResolvedId !== nextResolvedId) {
+        syncMatchingOptionChainExpiry(key, nextResolvedId);
+        const targetSym = MCX_HEADER_KEY_TO_CHART_SYM[key];
+        if (targetSym) {
+            if (window.RfAiCharts?.syncSelectedMcxExpiry) {
+                window.RfAiCharts.syncSelectedMcxExpiry(key, nextResolvedId);
+            }
+            if (typeof candleTabState !== 'undefined' && candleTabState?.symbol && normalizeCandleSymbolInput(candleTabState.symbol) === targetSym && typeof loadCandleChartTab === 'function') {
+                candleSeriesCache?.delete?.(`${targetSym}:${candleTabState.interval}`);
+                loadCandleChartTab(targetSym, candleTabState.interval, true);
+            }
+        }
+    }
 
     if (select) {
         const row = select.closest('.index-expiry-row');
@@ -7988,22 +8518,25 @@ function resolveHeaderSelectedContract(key, item) {
     };
 }
 
-window.applyLiveMarketPayload = function(d) {
+window.applyLiveMarketPayload = function(d, opts = {}) {
     if (!d) return;
     lastLiveMarketPayload = d;
+    if (!opts.fromOfflineCache && typeof persistLastLiveMarketSnapshot === 'function') {
+        persistLastLiveMarketSnapshot(d);
+    }
     wireHeaderExpirySelectors();
 
     const gUsdRaw = d.goldUsd || d.gold?.usd;
     const sUsdRaw = d.silverUsd || d.silver?.usd;
     const bankNiftyRaw = d.banknifty || d.globalIndices?.['^NSEBANK'];
-    const giftNiftyRaw = d.giftnifty || d.globalIndices?.['GIFTNIFTY'];
 
     const activeNifty = resolveHeaderSelectedContract('nifty', d.nifty);
     const activeSensex = resolveHeaderSelectedContract('sensex', d.sensex);
     const activeBankNifty = resolveHeaderSelectedContract('banknifty', bankNiftyRaw);
-    const activeGiftNifty = resolveHeaderSelectedContract('giftnifty', giftNiftyRaw);
     const activeGold = resolveHeaderSelectedContract('gold', d.gold);
+    const activeGoldMini = resolveHeaderSelectedContract('goldMini', d.goldMini);
     const activeSilver = resolveHeaderSelectedContract('silver', d.silver);
+    const activeSilverMini = resolveHeaderSelectedContract('silverMini', d.silverMini);
     const activeGoldUsd = resolveHeaderSelectedContract('goldUsd', gUsdRaw);
     const activeSilverUsd = resolveHeaderSelectedContract('silverUsd', sUsdRaw);
     const activeNasdaq = resolveHeaderSelectedContract('nasdaq', d.nasdaq);
@@ -8013,9 +8546,10 @@ window.applyLiveMarketPayload = function(d) {
     updateTickerPair('nifty-val', 'nifty-chg', activeNifty, { decimals: 2 });
     updateTickerPair('sensex-val', 'sensex-chg', activeSensex, { decimals: 2 });
     updateTickerPair('banknifty-val', 'banknifty-chg', activeBankNifty, { decimals: 2 });
-    updateTickerPair('giftnifty-val', 'giftnifty-chg', activeGiftNifty, { decimals: 2 });
     updateTickerPair('gold-val', 'gold-chg', activeGold, { decimals: 2, prefix: '\u20b9' });
+    updateTickerPair('gold-mini-val', 'gold-mini-chg', activeGoldMini, { decimals: 2, prefix: '\u20b9' });
     updateTickerPair('silver-val', 'silver-chg', activeSilver, { decimals: 2, prefix: '\u20b9' });
+    updateTickerPair('silver-mini-val', 'silver-mini-chg', activeSilverMini, { decimals: 2, prefix: '\u20b9' });
     updateTickerPair('gold-usd-val', 'gold-usd-chg', activeGoldUsd, { decimals: 2, prefix: '$' });
     updateTickerPair('silver-usd-val', 'silver-usd-chg', activeSilverUsd, { decimals: 3, prefix: '$' });
     updateTickerPair('usdinr-val', 'usdinr-chg', d.usdInr, { decimals: 3, prefix: '\u20b9' });
@@ -8025,9 +8559,10 @@ window.applyLiveMarketPayload = function(d) {
     updateRibbonStateBadge('nifty-state', activeNifty);
     updateRibbonStateBadge('sensex-state', activeSensex);
     updateRibbonStateBadge('banknifty-state', activeBankNifty);
-    updateRibbonStateBadge('giftnifty-state', activeGiftNifty);
     updateRibbonStateBadge('gold-state', activeGold);
+    updateRibbonStateBadge('gold-mini-state', activeGoldMini);
     updateRibbonStateBadge('silver-state', activeSilver);
+    updateRibbonStateBadge('silver-mini-state', activeSilverMini);
     updateRibbonStateBadge('gold-usd-state', activeGoldUsd);
     updateRibbonStateBadge('silver-usd-state', activeSilverUsd);
     updateRibbonStateBadge('usdinr-state', d.usdInr);
@@ -8036,41 +8571,71 @@ window.applyLiveMarketPayload = function(d) {
 
     // 1B. Push live WebSocket tick immediately into active Candle Chart (normal tab, fullscreen, or new-tab fullscreen)
     if (typeof updateActiveBenchmarkCandleFromStream === 'function') {
-        updateActiveBenchmarkCandleFromStream(d, { gUsd: gUsdRaw, sUsd: sUsdRaw, bankNifty: bankNiftyRaw, giftNifty: giftNiftyRaw });
+        updateActiveBenchmarkCandleFromStream(d, {
+            nifty: activeNifty,
+            sensex: activeSensex,
+            bankNifty: activeBankNifty,
+            gold: activeGold,
+            goldMini: activeGoldMini,
+            silver: activeSilver,
+            silverMini: activeSilverMini,
+            gUsd: activeGoldUsd,
+            sUsd: activeSilverUsd,
+            nasdaq: activeNasdaq,
+            hangseng: activeHangSeng
+        });
+    }
+    // 1C. Push the exact same 2x/s live WebSocket ticks into active AI Charts panes (Gold, Gold Mini, Silver, Silver Mini, Indices)
+    if (window.RfAiCharts && typeof window.RfAiCharts.applyLiveMarketStream === 'function') {
+        window.RfAiCharts.applyLiveMarketStream(d, {
+            '^NSEI': activeNifty,
+            '^BSESN': activeSensex,
+            '^NSEBANK': activeBankNifty,
+            'GOLD_INR': activeGold,
+            'GOLDM_INR': activeGoldMini,
+            'SILVER_INR': activeSilver,
+            'SILVERM_INR': activeSilverMini,
+            'GC=F': activeGoldUsd,
+            'SI=F': activeSilverUsd,
+            'INR=X': d.usdInr,
+            '^IXIC': activeNasdaq,
+            '^HSI': activeHangSeng
+        });
     }
 
-    // 2. Update Call Put tab live strip (including separate INR & USD Gold/Silver cards, NASDAQ & HANG SENG)
+    // 2. Update Call Put tab live strip (including separate INR, Mini & USD Gold/Silver cards, NASDAQ & HANG SENG)
     updateTickerPair('cp-live-nifty-val', 'cp-live-nifty-chg', activeNifty, { decimals: 2 });
     updateTickerPair('cp-live-sensex-val', 'cp-live-sensex-chg', activeSensex, { decimals: 2 });
     updateTickerPair('cp-live-gold-val', 'cp-live-gold-chg', activeGold, { decimals: 2, prefix: '\u20b9' });
+    updateTickerPair('cp-live-gold-mini-val', 'cp-live-gold-mini-chg', activeGoldMini, { decimals: 2, prefix: '\u20b9' });
     updateTickerPair('cp-live-silver-val', 'cp-live-silver-chg', activeSilver, { decimals: 2, prefix: '\u20b9' });
+    updateTickerPair('cp-live-silver-mini-val', 'cp-live-silver-mini-chg', activeSilverMini, { decimals: 2, prefix: '\u20b9' });
     updateTickerPair('cp-live-gold-usd-val', 'cp-live-gold-usd-chg', activeGoldUsd, { decimals: 2, prefix: '$' });
     updateTickerPair('cp-live-silver-usd-val', 'cp-live-silver-usd-chg', activeSilverUsd, { decimals: 3, prefix: '$' });
     updateTickerPair('cp-live-nasdaq-val', 'cp-live-nasdaq-chg', activeNasdaq, { decimals: 2 });
     updateTickerPair('cp-live-hangseng-val', 'cp-live-hangseng-chg', activeHangSeng, { decimals: 2 });
 
-    // 2B. If Global Indices tab is active and globalIndices arrived, stream live 500ms updates into Global Indices rows
-    if (d.globalIndices && isTabActive('tab-global-indices') && typeof globalIndicesConfig !== 'undefined' && typeof renderGlobalIndicesRows === 'function') {
-        const giTbody = document.getElementById('global-indices-tbody');
-        if (giTbody) {
-            const liveRows = [];
-            globalIndicesConfig.forEach(cfg => {
-                const liveItem = d.globalIndices[cfg.ticker];
-                if (liveItem && Number.isFinite(Number(liveItem.price))) {
-                    const mState = liveItem.marketState || (liveItem.isOpen ? 'OPEN' : 'CLOSED');
-                    liveRows.push({
-                        name: cfg.name,
-                        ticker: cfg.ticker,
-                        price: Number(liveItem.price),
-                        change: Number(liveItem.change || 0),
-                        changePct: Number(liveItem.changePercent || 0),
-                        isOpen: mState === 'OPEN',
-                        marketState: mState
-                    });
+    // 2B. Stream real-time 2x/sec (500ms) live updates into Global Indices (SENSEX + all 11 global markets)
+    if (typeof mergeGlobalIndicesFromLivePayload === 'function') {
+        const liveRows = mergeGlobalIndicesFromLivePayload(d);
+        if (liveRows.length > 0) {
+            const giTabEl = document.getElementById('global-indices-tab-content');
+            const giVisible = isTabActive('tab-global-indices') || (giTabEl && !giTabEl.classList.contains('hidden'));
+            if (giVisible && typeof renderGlobalIndicesRows === 'function') {
+                const giTbody = document.getElementById('global-indices-tbody');
+                if (giTbody) {
+                    renderGlobalIndicesRows(giTbody, liveRows, false, null);
                 }
-            });
-            if (liveRows.length >= 6) {
-                renderGlobalIndicesRows(giTbody, liveRows, false, null);
+            }
+            const nowMs = Date.now();
+            if (!opts.fromOfflineCache && (nowMs - globalIndicesLastCacheSaveAt) > 15000 && liveRows.length >= 6) {
+                globalIndicesLastCacheSaveAt = nowMs;
+                try {
+                    setLocalStorageItem('global_indices_cache', JSON.stringify({
+                        data: liveRows,
+                        timestamp: nowMs
+                    }));
+                } catch (_) { /* ignore quota error */ }
             }
         }
     }
@@ -8080,7 +8645,9 @@ window.applyLiveMarketPayload = function(d) {
         if (el && text) el.textContent = text;
     };
     if (activeGold?.source) setElText('cp-live-gold-src', activeGold.source);
+    if (activeGoldMini?.source) setElText('cp-live-gold-mini-src', activeGoldMini.source);
     if (activeSilver?.source) setElText('cp-live-silver-src', activeSilver.source);
+    if (activeSilverMini?.source) setElText('cp-live-silver-mini-src', activeSilverMini.source);
     if (activeGoldUsd?.source) setElText('cp-live-gold-usd-src', activeGoldUsd.source);
     if (activeSilverUsd?.source) setElText('cp-live-silver-usd-src', activeSilverUsd.source);
 
@@ -8217,9 +8784,10 @@ const COMPANY_NAME_DEFAULTS = {
     '^NSEI': 'NIFTY 50',
     '^BSESN': 'SENSEX',
     '^NSEBANK': 'BANK NIFTY',
-    'GIFTNIFTY': 'GIFT NIFTY (NSEIX)',
     'GOLD_INR': 'GOLD MCX / 10g (INR ₹)',
+    'GOLDM_INR': 'GOLD MINI MCX / 10g (INR ₹)',
     'SILVER_INR': 'SILVER MCX / 1kg (INR ₹)',
+    'SILVERM_INR': 'SILVER MINI MCX / 1kg (INR ₹)',
     'GC=F': 'GOLD ($ USD)',
     'SI=F': 'SILVER ($ USD)',
     'INR=X': 'USD / INR ($ - ₹)',
@@ -8302,9 +8870,10 @@ function normalizeCandleSymbolInput(rawSym) {
     if (s === 'NIFTY' || s === 'NIFTY 50' || s === 'NIFTY50' || s === '^NSEI') return '^NSEI';
     if (s === 'SENSEX' || s === 'BSE SENSEX' || s === 'BSESN' || s === '^BSESN') return '^BSESN';
     if (s === 'BANKNIFTY' || s === 'BANK NIFTY' || s === 'NIFTY BANK' || s === '^NSEBANK') return '^NSEBANK';
-    if (s === 'GIFTNIFTY' || s === 'GIFT NIFTY' || s === 'GIFT_NIFTY' || s === 'GIFT NIFTY (NSEIX)' || s === 'IN;GSX' || s === 'SGXNIFTY') return 'GIFTNIFTY';
-    if (s === 'GOLD_INR' || s === 'GOLD INR' || s === 'MCX GOLD' || s === 'GOLD /10G' || s === 'GOLD / 10G' || s === 'GOLD (₹)' || s === 'GOLD MCX / 10G (INR ₹)') return 'GOLD_INR';
-    if (s === 'SILVER_INR' || s === 'SILVER INR' || s === 'MCX SILVER' || s === 'SILVER /KG' || s === 'SILVER / 1KG' || s === 'SILVER (₹)' || s === 'SILVER MCX / 1KG (INR ₹)') return 'SILVER_INR';
+    if (s === 'GOLDM_INR' || s === 'GOLDM' || s === 'GOLD MINI' || s === 'GOLD MINI (₹)' || s === 'GOLD MINI /10G' || s === 'GOLD MINI / 10G' || s === 'GOLD MINI (RS.)' || s === 'MCX GOLD MINI' || s === 'GOLD MINI MCX / 10G (INR ₹)') return 'GOLDM_INR';
+    if (s === 'SILVERM_INR' || s === 'SILVERM' || s === 'SILVER MINI' || s === 'SILVER MINI (₹)' || s === 'SILVER MINI /KG' || s === 'SILVER MINI / 1KG' || s === 'SILVER MINI (RS.)' || s === 'MCX SILVER MINI' || s === 'SILVER MINI MCX / 1KG (INR ₹)') return 'SILVERM_INR';
+    if (s === 'GOLD_INR' || s === 'GOLD INR' || s === 'MCX GOLD' || s === 'GOLD /10G' || s === 'GOLD / 10G' || s === 'GOLD (₹)' || s === 'GOLD (RS.)' || s === 'GOLD MCX / 10G (INR ₹)') return 'GOLD_INR';
+    if (s === 'SILVER_INR' || s === 'SILVER INR' || s === 'MCX SILVER' || s === 'SILVER /KG' || s === 'SILVER / 1KG' || s === 'SILVER (₹)' || s === 'SILVER (RS.)' || s === 'SILVER MCX / 1KG (INR ₹)') return 'SILVER_INR';
     if (s === 'GOLD' || s === 'GOLD ($)' || s === 'GOLD ($ USD)' || s === 'GOLD COMEX (USD/OZ)' || s === 'XAU' || s === 'XAUUSD' || s === 'GC=F') return 'GC=F';
     if (s === 'SILVER' || s === 'SILVER ($)' || s === 'SILVER ($ USD)' || s === 'SILVER COMEX (USD/OZ)' || s === 'XAG' || s === 'XAGUSD' || s === 'SI=F') return 'SI=F';
     if (s === 'NASDAQ' || s === 'NASDAQ COMPOSITE' || s === 'IXIC' || s === '^IXIC') return '^IXIC';
@@ -8315,8 +8884,7 @@ function normalizeCandleSymbolInput(rawSym) {
 
 function getCandleCurrencyInfo(symbol) {
     const clean = normalizeCandleSymbolInput(symbol);
-    if (clean === 'GOLD_INR' || clean === 'SILVER_INR') return { prefix: '₹', decimals: 0 };
-    if (clean === 'GIFTNIFTY') return { prefix: '', decimals: 2 };
+    if (clean === 'GOLD_INR' || clean === 'GOLDM_INR' || clean === 'SILVER_INR' || clean === 'SILVERM_INR') return { prefix: '₹', decimals: 0 };
     if (clean === 'SI=F') return { prefix: '$', decimals: 3 };
     if (clean === 'INR=X') return { prefix: '₹', decimals: 3 };
     if (clean === 'GC=F' || clean === '^IXIC') return { prefix: '$', decimals: 2 };
@@ -8399,9 +8967,10 @@ function resolveCandleCompanyName(symbol, apiName = '') {
     if (clean === '^NSEI') return 'NIFTY 50';
     if (clean === '^BSESN') return 'SENSEX';
     if (clean === '^NSEBANK') return 'BANK NIFTY';
-    if (clean === 'GIFTNIFTY') return 'GIFT NIFTY (NSEIX)';
     if (clean === 'GOLD_INR') return 'GOLD MCX / 10g (INR ₹)';
+    if (clean === 'GOLDM_INR') return 'GOLD MINI MCX / 10g (INR ₹)';
     if (clean === 'SILVER_INR') return 'SILVER MCX / 1kg (INR ₹)';
+    if (clean === 'SILVERM_INR') return 'SILVER MINI MCX / 1kg (INR ₹)';
     if (clean === 'GC=F') return 'GOLD ($ USD)';
     if (clean === 'SI=F') return 'SILVER ($ USD)';
     if (clean === 'INR=X') return 'USD / INR ($ - ₹)';
@@ -8512,7 +9081,8 @@ async function fetchCandleSeries(symbol, interval = '5m', forceRefresh = false) 
         };
     }
 
-    const url = `/api/yahoo?symbol=${encodeURIComponent(cleanSym)}&interval=${encodeURIComponent(tf)}`;
+    const expParam = getSelectedMcxExpiryParam(cleanSym);
+    const url = `/api/yahoo?symbol=${encodeURIComponent(cleanSym)}&interval=${encodeURIComponent(tf)}${expParam ? `&expiry=${encodeURIComponent(expParam)}` : ''}`;
     const res = await fetchWithTimeout(url, { cache: 'no-store' }, 6500);
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const json = await res.json();
@@ -10613,11 +11183,55 @@ function mergeLiveTickIntoCandles(candles, interval, tickData) {
 
     // Strict scale-consistency guard: reject corrupted or unit-mismatched ticks (e.g. USD vs INR)
     const priceRatio = effectivePrice / last.close;
-    if (!Number.isFinite(priceRatio) || priceRatio < 0.5 || priceRatio > 2.0) {
+    if (!Number.isFinite(priceRatio) || priceRatio < 0.85 || priceRatio > 1.15) {
         return false;
     }
 
     const bucketSec = getBucketSecondsForTf(interval);
+    // Compute recent local median candle range to calibrate spike guard per script
+    let recentMedRange = last.close * 0.0012;
+    if (candles.length >= 5) {
+        const recentRanges = [];
+        for (let i = Math.max(0, candles.length - 13); i < candles.length - 1; i++) {
+            const r = candles[i].high - candles[i].low;
+            if (Number.isFinite(r) && r > 0) recentRanges.push(r);
+        }
+        if (recentRanges.length > 0) {
+            recentRanges.sort((a, b) => a - b);
+            recentMedRange = recentRanges[Math.floor(recentRanges.length / 2)];
+        }
+    }
+    // Reject impossible intraday single-tick jumps (e.g. transient parity/contract glitch)
+    const tickJumpPct = Math.abs(effectivePrice - last.close) / last.close;
+    const hardWallPct = Math.min(0.015, Math.max(0.009, (recentMedRange * 5.0) / last.close));
+    if (bucketSec < 3600 && tickJumpPct > hardWallPct) {
+        candles.__pendingCandleSpike = null;
+        return false;
+    }
+    // Intraday freak-wick guard: require sustained confirmation before baking a sudden >0.45% jump into OHLC
+    const confirmWallPct = Math.max(0.0045, Math.min(0.0065, (recentMedRange * 2.8) / last.close));
+    if (bucketSec < 3600 && tickJumpPct > confirmWallPct) {
+        const pending = candles.__pendingCandleSpike;
+        const nowMs = Date.now();
+        const matchesPending = Boolean(
+            pending &&
+            (nowMs - pending.firstTs) <= 8000 &&
+            (Math.abs(effectivePrice - pending.price) / pending.price) <= 0.003
+        );
+        if (!matchesPending) {
+            candles.__pendingCandleSpike = { price: effectivePrice, firstTs: nowMs, firstLiveTime: liveTime, count: 1 };
+            return false;
+        }
+        pending.count = (pending.count || 1) + 1;
+        const liveElapsedSec = Math.abs(liveTime - (Number.isFinite(pending.firstLiveTime) ? pending.firstLiveTime : liveTime));
+        const sustained = pending.count >= 3 || (pending.count >= 2 && ((nowMs - pending.firstTs) >= 400 || liveElapsedSec >= 1));
+        if (!sustained) {
+            return false;
+        }
+        candles.__pendingCandleSpike = null;
+    } else if (candles.__pendingCandleSpike) {
+        candles.__pendingCandleSpike = null;
+    }
     let targetBucket;
     if (interval === '1y') {
         // Align to IST day start so live ticks update today's daily candle
@@ -10751,17 +11365,18 @@ function updateActiveBenchmarkCandleFromStream(d, extras = {}) {
         return;
     }
     const lookup = {
-        '^NSEI': d.nifty,
-        '^BSESN': d.sensex,
+        '^NSEI': extras.nifty || d.nifty,
+        '^BSESN': extras.sensex || d.sensex,
         '^NSEBANK': extras.bankNifty || d.banknifty || d.globalIndices?.['^NSEBANK'],
-        'GIFTNIFTY': extras.giftNifty || d.giftnifty || d.globalIndices?.['GIFTNIFTY'],
-        'GOLD_INR': d.gold,
-        'SILVER_INR': d.silver,
+        'GOLD_INR': extras.gold || d.gold,
+        'GOLDM_INR': extras.goldMini || d.goldMini,
+        'SILVER_INR': extras.silver || d.silver,
+        'SILVERM_INR': extras.silverMini || d.silverMini,
         'GC=F': extras.gUsd || d.goldUsd || d.gold?.usd,
         'SI=F': extras.sUsd || d.silverUsd || d.silver?.usd,
         'INR=X': d.usdInr,
-        '^IXIC': d.nasdaq,
-        '^HSI': d.hangseng
+        '^IXIC': extras.nasdaq || d.nasdaq,
+        '^HSI': extras.hangseng || d.hangseng
     };
     const item = lookup[sym];
     if (!item || !Number.isFinite(Number(item.price)) || Number(item.price) <= 0) return;
@@ -10874,7 +11489,8 @@ window.refreshVisibleCandles1s = async function() {
         const tickResults = new Map();
 
         await Promise.allSettled(uniqueSyms.map(async (sym) => {
-            const url = `/api/yahoo?symbol=${encodeURIComponent(sym)}&tick=1`;
+            const expParam = getSelectedMcxExpiryParam(sym);
+            const url = `/api/yahoo?symbol=${encodeURIComponent(sym)}&tick=1${expParam ? `&expiry=${encodeURIComponent(expParam)}` : ''}`;
             const res = await fetchWithTimeout(url, { cache: 'no-store' }, 3000);
             if (res.ok) {
                 const tickJson = await res.json();
@@ -11128,7 +11744,7 @@ function renderCandlePatternGuide(filter = 'all') {
 function populateCandleSymbolDatalist() {
     const dl = document.getElementById('cc-symbol-datalist');
     if (!dl) return;
-    const defaults = ['NIFTY 50', 'SENSEX', 'BANK NIFTY', 'GIFT NIFTY', 'GOLD (₹)', 'SILVER (₹)', 'GOLD ($)', 'SILVER ($)', 'USD / INR ($ - ₹)', 'NASDAQ', 'HANG SENG', 'GOLD_INR', 'SILVER_INR', 'GC=F', 'SI=F', 'INR=X', 'GIFTNIFTY', '^NSEI', '^BSESN', '^NSEBANK', '^IXIC', '^HSI', 'RELIANCE', 'TCS', 'HDFCBANK', 'ICICIBANK', 'SBIN', 'INFY', 'ITC', 'TATAMOTORS', 'BHARTIARTL'];
+    const defaults = ['NIFTY 50', 'SENSEX', 'BANK NIFTY', 'GOLD (₹)', 'GOLD MINI (₹)', 'SILVER (₹)', 'SILVER MINI (₹)', 'GOLD ($)', 'SILVER ($)', 'USD / INR ($ - ₹)', 'NASDAQ', 'HANG SENG', 'GOLD_INR', 'GOLDM_INR', 'SILVER_INR', 'SILVERM_INR', 'GC=F', 'SI=F', 'INR=X', '^NSEI', '^BSESN', '^NSEBANK', '^IXIC', '^HSI', 'RELIANCE', 'TCS', 'HDFCBANK', 'ICICIBANK', 'SBIN', 'INFY', 'ITC', 'TATAMOTORS', 'BHARTIARTL'];
     const set = new Set(defaults);
     if (Array.isArray(state.processedMasterData) && state.symbolColIndex !== -1) {
         for (let i = 1; i < Math.min(state.processedMasterData.length, 400); i++) {
@@ -12090,6 +12706,10 @@ window.initSamcoWebTab = function() {
             modeBadge.textContent = useProxy ? 'Server Proxy: ON' : 'Direct Mode';
             modeBadge.style.color = useProxy ? '#fbbf24' : '#34d399';
         }
+        const newTabLink = document.getElementById('samco-new-tab-link');
+        if (newTabLink) {
+            newTabLink.setAttribute('href', getActiveUrl());
+        }
     };
 
     const syncFullscreenUi = (isFull) => {
@@ -12243,6 +12863,10 @@ window.initWhatsappWebTab = function() {
         if (modeBadge) {
             modeBadge.textContent = useProxy ? 'Server Proxy: ON' : 'Direct Mode';
             modeBadge.style.color = useProxy ? '#4ade80' : '#fbbf24';
+        }
+        const newTabLink = document.getElementById('wa-new-tab-link');
+        if (newTabLink) {
+            newTabLink.setAttribute('href', getActiveUrl());
         }
     };
 

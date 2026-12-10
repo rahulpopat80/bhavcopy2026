@@ -149,10 +149,6 @@ const mcxExpiryCache = {
     GOLD: { expiry: '', ts: 0 },
     SILVER: { expiry: '', ts: 0 }
 };
-const mcxParityState = {
-    GOLD: { basePrice: null, lastUpd: '', baseFactor: null },
-    SILVER: { basePrice: null, lastUpd: '', baseFactor: null }
-};
 
 const IST_MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 const istFmtCache = new Map();
@@ -1075,15 +1071,17 @@ async function fetchIndexOptionTips(cfg) {
 // =========================================================================
 // Layer C: Live GOLD & SILVER Tips (INR MCX /10g & /1kg + USD Spot /oz)
 // =========================================================================
-async function fetchMcxSpotQuote(symbol) {
+async function fetchMcxSpotQuote(symbol, sharedSnap = null) {
     try {
-        const snap = await getLiveMarketSnapshot();
+        const snap = sharedSnap || await getLiveMarketSnapshot();
         const item = symbol === 'SILVER' ? snap?.silver : (symbol === 'GOLD' ? snap?.gold : null);
-        if (item && Number.isFinite(Number(item.price)) && Number(item.price) > 0 && item.expiry) {
+        if (item && Number.isFinite(Number(item.price)) && Number(item.price) > 0) {
             return {
                 price: Number(item.price),
-                lastUpd: String(item.timestamp || ''),
-                expiry: String(item.expiry)
+                lastUpd: String(item.updatedTime || snap?.updatedAt || ''),
+                expiry: String(item.expiry || ''),
+                contractSymbol: String(item.contractSymbol || symbol),
+                source: String(item.source || 'MCX Live')
             };
         }
     } catch {}
@@ -1104,15 +1102,17 @@ async function fetchMcxSpotQuote(symbol) {
             return {
                 price,
                 lastUpd: String(j?.data?.lastupd || j?.data?.lastupdEpoch || ''),
-                expiry: resolvedExp
+                expiry: resolvedExp,
+                contractSymbol: symVariant,
+                source: 'MCX Live'
             };
         } catch {
             return null;
         }
     };
 
-    if (cached?.expiry && cached.expiry >= todayIso && (Date.now() - (cached.ts || 0)) < 21600000) {
-        const hit = await tryExpiry(cached.symVariant || symbol, cached.expiry);
+    if (cached?.expiry && cached.expiry >= todayIso && cached.symVariant === symbol && (Date.now() - (cached.ts || 0)) < 21600000) {
+        const hit = await tryExpiry(cached.symVariant, cached.expiry);
         if (hit) return hit;
     }
 
@@ -1139,86 +1139,44 @@ async function fetchMcxSpotQuote(symbol) {
         }
     }
     const candidates = Array.from(dateSet).sort((a, b) => a.localeCompare(b));
+    // ALWAYS probe standard benchmark (GOLD / SILVER) strictly before Mini (GOLDM / SILVERM)
     const variants = symbol === 'SILVER' ? ['SILVER', 'SILVERM'] : (symbol === 'GOLD' ? ['GOLD', 'GOLDM'] : [symbol]);
-    const pairs = [];
-    for (const exp of candidates) {
-        for (const v of variants) {
-            pairs.push({ v, exp });
+    for (const v of variants) {
+        for (let i = 0; i < Math.min(candidates.length, 36); i += 12) {
+            const resArr = await Promise.allSettled(candidates.slice(i, i + 12).map(exp => tryExpiry(v, exp)));
+            const valid = resArr
+                .filter(x => x.status === 'fulfilled' && x.value)
+                .map(x => x.value)
+                .sort((a, b) => String(a.expiry).localeCompare(String(b.expiry)));
+            if (valid.length > 0) return valid[0];
         }
-    }
-    for (let i = 0; i < Math.min(pairs.length, 48); i += 12) {
-        const resArr = await Promise.allSettled(pairs.slice(i, i + 12).map(p => tryExpiry(p.v, p.exp)));
-        const valid = resArr
-            .filter(x => x.status === 'fulfilled' && x.value)
-            .map(x => x.value)
-            .sort((a, b) => String(a.expiry).localeCompare(String(b.expiry)));
-        if (valid.length > 0) return valid[0];
     }
     return null;
 }
 
-async function fetchSwissquoteMid(pair) {
-    try {
-        const res = await fetchWithTimeout(`https://forex-data-feed.swissquote.com/public-quotes/bboquotes/instrument/${pair}`, {
-            headers: { 'User-Agent': UA, Accept: 'application/json', 'Cache-Control': 'no-cache' }
-        }, 1500);
-        if (!res.ok) return NaN;
-        const arr = await res.json();
-        const item = Array.isArray(arr) ? arr[0] : arr;
-        const spread = item?.spreadProfilePrices?.[0] || item?.topo;
-        const bid = Number(spread?.bid ?? item?.bid);
-        const ask = Number(spread?.ask ?? item?.ask);
-        if (Number.isFinite(bid) && Number.isFinite(ask) && bid > 0 && ask > 0) {
-            return (bid + ask) / 2;
-        }
-        return NaN;
-    } catch {
-        return NaN;
-    }
-}
-
 async function fetchCommodityGoldSilverTips() {
     const tips = [];
-    const [tvCfdRes, tvFxRes, sqXauRes, sqXagRes, mcxGoldRes, mcxSilverRes, goldTechRes, silverTechRes] = await Promise.allSettled([
-        fetchWithTimeout('https://scanner.tradingview.com/cfd/scan', {
-            method: 'POST',
-            headers: { 'User-Agent': UA, 'Content-Type': 'application/json', Accept: 'application/json' },
-            body: JSON.stringify({ symbols: { tickers: ['TVC:GOLD', 'TVC:SILVER', 'OANDA:XAUUSD', 'OANDA:XAGUSD'], query: { types: [] } }, columns: ['close', 'change', 'change_abs'] })
-        }, 900),
-        fetchWithTimeout('https://scanner.tradingview.com/forex/scan', {
-            method: 'POST',
-            headers: { 'User-Agent': UA, 'Content-Type': 'application/json', Accept: 'application/json' },
-            body: JSON.stringify({ symbols: { tickers: ['FX_IDC:USDINR'], query: { types: [] } }, columns: ['close', 'Bid', 'Ask'] })
-        }, 900),
-        fetchSwissquoteMid('XAU/USD'),
-        fetchSwissquoteMid('XAG/USD'),
-        fetchMcxSpotQuote('GOLD'),
-        fetchMcxSpotQuote('SILVER'),
+    const [liveSnapRes, goldTechRes, silverTechRes] = await Promise.allSettled([
+        getLiveMarketSnapshot(),
         fetchTechnicalBias5m('GC=F'),
         fetchTechnicalBias5m('SI=F')
     ]);
 
-    const cfdMap = new Map();
-    if (tvCfdRes.status === 'fulfilled' && tvCfdRes.value.ok) {
-        const j = await tvCfdRes.value.json();
-        for (const r of (j?.data || [])) {
-            const c = Number(r?.d?.[0]);
-            if (Number.isFinite(c) && c > 0) cfdMap.set(r.s, c);
-        }
-    }
-    let usdInr = NaN;
-    if (tvFxRes.status === 'fulfilled' && tvFxRes.value.ok) {
-        const j = await tvFxRes.value.json();
-        usdInr = Number(j?.data?.[0]?.d?.[0]);
-    }
+    const snap = liveSnapRes.status === 'fulfilled' ? liveSnapRes.value : null;
+    const [mcxGoldRes, mcxSilverRes] = await Promise.allSettled([
+        fetchMcxSpotQuote('GOLD', snap),
+        fetchMcxSpotQuote('SILVER', snap)
+    ]);
 
+    const usdInr = Number(snap?.usdInr?.price);
     const goldTech = goldTechRes.status === 'fulfilled' ? goldTechRes.value : null;
     const silverTech = silverTechRes.status === 'fulfilled' ? silverTechRes.value : null;
-    const sqGold = sqXauRes.status === 'fulfilled' && Number.isFinite(sqXauRes.value) ? sqXauRes.value : NaN;
-    const sqSilver = sqXagRes.status === 'fulfilled' && Number.isFinite(sqXagRes.value) ? sqXagRes.value : NaN;
 
-    const spotGoldUsd = Number.isFinite(sqGold) ? sqGold : (cfdMap.get('TVC:GOLD') || cfdMap.get('OANDA:XAUUSD') || goldTech?.price);
-    const spotSilverUsd = Number.isFinite(sqSilver) ? sqSilver : (cfdMap.get('TVC:SILVER') || cfdMap.get('OANDA:XAGUSD') || silverTech?.price);
+    // Single source of truth: official COMEX futures price from live-market snapshot (matching ribbon & charts)
+    const snapGoldUsd = Number(snap?.goldUsd?.price || snap?.gold?.usd?.price);
+    const snapSilverUsd = Number(snap?.silverUsd?.price || snap?.silver?.usd?.price);
+    const spotGoldUsd = (Number.isFinite(snapGoldUsd) && snapGoldUsd > 0) ? snapGoldUsd : goldTech?.price;
+    const spotSilverUsd = (Number.isFinite(snapSilverUsd) && snapSilverUsd > 0) ? snapSilverUsd : silverTech?.price;
 
     const now = Date.now();
     const buildMetalPair = (symKey, labelInr, labelUsd, mcxRaw, spotUsd, tech, chartInr, chartUsd, decUsd) => {
@@ -1235,7 +1193,7 @@ async function fetchCommodityGoldSilverTips() {
         const action = stabilizeTechAction(`com-${symKey.toLowerCase()}-usd`, rawAction, now, 120000);
         const atrPct = (tech?.atr > 0 && tech?.price > 0) ? Math.min(0.015, Math.max(0.0025, tech.atr / tech.price)) : 0.0045;
 
-        // 1. USD Tip
+        // 1. USD Tip (COMEX Live)
         const usdEntry = getLockedAnchor(`COM:${symKey}:USD:${action}`, spotUsd, decUsd);
         const usdTip = {
             id: `com-${symKey.toLowerCase()}-usd`,
@@ -1249,34 +1207,21 @@ async function fetchCommodityGoldSilverTips() {
             stoploss: roundTick(action === 'BUY' ? usdEntry * (1 - atrPct * 1.0) : usdEntry * (1 + atrPct * 1.0), decUsd),
             stoplossEstimated: false,
             brokerId: 'live-commodity',
-            broker: `Spot Tech (RSI ${tech?.rsi ?? '--'})`,
+            broker: `COMEX Tech (RSI ${tech?.rsi ?? '--'})`,
             sourceUrl: '',
-            publishedAt: '1s Live USD',
+            publishedAt: '1s Live COMEX',
             chartSymbol: chartUsd
         };
         usdTip.issuedAtMs = registerObservedTipTime(usdTip.id, usdTip, now);
         tips.push(usdTip);
 
-        // 2. INR MCX Tip (with FX*Spot continuity between MCX edge ticks)
-        let inrPrice = mcxRaw?.price || NaN;
-        const factor = (Number.isFinite(usdInr) && usdInr > 0) ? (spotUsd * usdInr) : null;
-        const pState = mcxParityState[symKey];
-
-        if (mcxRaw?.price > 0) {
-            const changed = !pState.basePrice || Math.abs(mcxRaw.price - pState.basePrice) >= 0.01 || (mcxRaw.lastUpd && mcxRaw.lastUpd !== pState.lastUpd);
-            if (changed) {
-                pState.basePrice = mcxRaw.price;
-                pState.lastUpd = mcxRaw.lastUpd || '';
-                pState.baseFactor = factor;
-            } else if (factor && pState.baseFactor) {
-                const ratio = factor / pState.baseFactor;
-                if (Number.isFinite(ratio) && Math.abs(ratio - 1) < 0.05) {
-                    inrPrice = roundTick(pState.basePrice * ratio, 2);
-                }
-            }
-        } else if (factor) {
+        // 2. INR MCX Current-Expiry Benchmark Tip (exact official MCX price — zero synthetic drift)
+        let inrPrice = (mcxRaw && Number.isFinite(Number(mcxRaw.price)) && Number(mcxRaw.price) > 0)
+            ? Number(mcxRaw.price)
+            : NaN;
+        if (!Number.isFinite(inrPrice) && Number.isFinite(usdInr) && usdInr > 0) {
             const gramsRatio = symKey === 'GOLD' ? (10 / 31.1034768) : (1000 / 31.1034768);
-            inrPrice = roundTick(factor * gramsRatio, 2);
+            inrPrice = roundTick(spotUsd * usdInr * gramsRatio * 1.092, 2);
         }
 
         if (Number.isFinite(inrPrice) && inrPrice > 0) {
@@ -1294,9 +1239,9 @@ async function fetchCommodityGoldSilverTips() {
                 stoploss: roundTick(action === 'BUY' ? inrEntry * (1 - atrPct * 1.0) : inrEntry * (1 + atrPct * 1.0), 2),
                 stoplossEstimated: false,
                 brokerId: 'live-commodity',
-                broker: `MCX Live + Spot FX (RSI ${tech?.rsi ?? '--'})`,
+                broker: `MCX Benchmark Live (RSI ${tech?.rsi ?? '--'})`,
                 sourceUrl: '',
-                publishedAt: mcxRaw?.expiry ? `MCX ${mcxRaw.expiry}` : '1s Live INR',
+                publishedAt: mcxRaw?.expiry ? `MCX ${mcxRaw.expiry}` : '1s Live MCX',
                 chartSymbol: chartInr
             };
             inrTip.issuedAtMs = registerObservedTipTime(inrTip.id, inrTip, now);

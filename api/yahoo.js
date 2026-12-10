@@ -13,8 +13,11 @@ const prevCloseMetaCache = new Map();
 let nseIndicesCache = { map: null, ts: 0 };
 const mcxExpiryCache = {
     GOLD: { expiry: '', ts: 0 },
-    SILVER: { expiry: '', ts: 0 }
+    GOLDM: { expiry: '', ts: 0 },
+    SILVER: { expiry: '', ts: 0 },
+    SILVERM: { expiry: '', ts: 0 }
 };
+const lastKnownMcxInrCache = new Map(); // `${nsSymbol}:${expiry||''}` -> { price, ts }
 
 function toNum(val) {
     if (val === null || val === undefined || val === '') return NaN;
@@ -31,6 +34,8 @@ function normalizeUpstreamSymbol(rawSym) {
     if (s === 'BANKEX' || s === 'BSE BANKEX') return 'BANKEX';
     if (s === 'GIFTNIFTY' || s === 'GIFT NIFTY' || s === 'GIFT_NIFTY' || s === 'IN;GSX' || s === 'SGXNIFTY') return 'GIFTNIFTY';
     if (s === '^CRSMID' || s === 'NIFTY MIDCAP 100' || s === 'NIFTY MID 100') return 'NIFTY_MIDCAP_100.NS';
+    if (s === 'GOLDM_INR' || s === 'GOLDM' || s === 'GOLD MINI' || s === 'GOLD MINI (₹)' || s === 'GOLD MINI /10G' || s === 'MCX GOLD MINI' || s === 'GOLD MINI (RS.)') return 'GOLDM_INR';
+    if (s === 'SILVERM_INR' || s === 'SILVERM' || s === 'SILVER MINI' || s === 'SILVER MINI (₹)' || s === 'SILVER MINI /KG' || s === 'MCX SILVER MINI' || s === 'SILVER MINI (RS.)') return 'SILVERM_INR';
     if (s === 'GOLD_INR' || s === 'GOLD INR' || s === 'MCX GOLD' || s === 'GOLD /10G' || s === 'GOLD / 10G' || s === 'GOLD (₹)') return 'GOLD_INR';
     if (s === 'SILVER_INR' || s === 'SILVER INR' || s === 'MCX SILVER' || s === 'SILVER /KG' || s === 'SILVER / 1KG' || s === 'SILVER (₹)') return 'SILVER_INR';
     if (s === 'GOLD' || s === 'GOLD ($)' || s === 'XAU' || s === 'XAUUSD' || s === 'COMEX GOLD') return 'GC=F';
@@ -226,8 +231,8 @@ async function fetchMcxCommodityPrice(commodity) {
     const cachedSym = cachedEntry?.fetchSym || commodity;
     const tryExpiry = async (sym, exp) => {
         const r = await fetchWithTimeout(
-            `https://priceapi.moneycontrol.com/pricefeed/mcx/commodityfutures/${sym}?expiry=${encodeURIComponent(exp)}`,
-            { headers: { 'User-Agent': UA, Accept: 'application/json' } },
+            `https://priceapi.moneycontrol.com/pricefeed/mcx/commodityfutures/${sym}?expiry=${encodeURIComponent(exp)}&_=${Date.now()}`,
+            { headers: { 'User-Agent': UA, Accept: 'application/json', 'Cache-Control': 'no-cache', Pragma: 'no-cache' } },
             1800
         );
         if (!r.ok) return null;
@@ -241,14 +246,10 @@ async function fetchMcxCommodityPrice(commodity) {
         return null;
     };
 
-    if (cachedExp && cachedExp >= todayIso && (Date.now() - (cachedEntry?.ts || 0)) < 21600000) {
+    if (cachedExp && cachedExp >= todayIso && cachedSym === commodity && (Date.now() - (cachedEntry?.ts || 0)) < 21600000) {
         const hit = await tryExpiry(cachedSym, cachedExp);
-        if (hit) return hit;
+        if (hit) return { ...hit, contractSymbol: cachedSym };
     }
-
-    const symsToTry = commodity === 'SILVER'
-        ? ['SILVER', 'SILVERM']
-        : (commodity === 'GOLD' ? ['GOLD', 'GOLDM'] : [commodity]);
 
     const now = new Date();
     const dateSet = new Set();
@@ -272,19 +273,21 @@ async function fetchMcxCommodityPrice(commodity) {
         }
     }
     const candidates = Array.from(dateSet).sort();
-    const pairs = [];
-    for (const exp of candidates) {
-        for (const sym of symsToTry) {
-            pairs.push({ sym, exp });
+
+    // ALWAYS probe standard MCX benchmark (GOLD / SILVER) FIRST before Mini (GOLDM / SILVERM)
+    const symPhases = commodity === 'SILVER'
+        ? ['SILVER', 'SILVERM']
+        : (commodity === 'GOLD' ? ['GOLD', 'GOLDM'] : [commodity]);
+
+    for (const sym of symPhases) {
+        for (let i = 0; i < Math.min(candidates.length, 36); i += 12) {
+            const resArr = await Promise.allSettled(candidates.slice(i, i + 12).map(exp => tryExpiry(sym, exp)));
+            const valid = resArr
+                .filter(x => x.status === 'fulfilled' && x.value)
+                .map(x => ({ ...x.value, contractSymbol: sym }))
+                .sort((a, b) => a.expiry.localeCompare(b.expiry));
+            if (valid.length > 0) return valid[0];
         }
-    }
-    for (let i = 0; i < Math.min(pairs.length, 48); i += 12) {
-        const resArr = await Promise.allSettled(pairs.slice(i, i + 12).map(p => tryExpiry(p.sym, p.exp)));
-        const valid = resArr
-            .filter(x => x.status === 'fulfilled' && x.value)
-            .map(x => x.value)
-            .sort((a, b) => a.expiry.localeCompare(b.expiry));
-        if (valid.length > 0) return valid[0];
     }
     return null;
 }
@@ -592,22 +595,42 @@ function buildTickResponse(nsSymbol, companyName, livePrice, prevClose, liveTime
     };
 }
 
-async function fetchFastTickForSymbol(nsSymbol) {
-    const cachedTick = tickMicroCache.get(nsSymbol);
+function pickMcxSnapContract(snapMetal, requestedExpiry) {
+    if (!snapMetal) return null;
+    const reqExp = String(requestedExpiry || '').trim();
+    if (reqExp && Array.isArray(snapMetal.contracts) && snapMetal.contracts.length > 0) {
+        const matched = snapMetal.contracts.find(c => String(c.expiry || c.id) === reqExp);
+        if (matched && Number.isFinite(Number(matched.price)) && Number(matched.price) > 0) {
+            return { ...snapMetal, ...matched };
+        }
+    }
+    return snapMetal;
+}
+
+async function fetchFastTickForSymbol(nsSymbol, requestedExpiry = '') {
+    const expClean = String(requestedExpiry || '').trim();
+    const tickCacheKey = expClean ? `${nsSymbol}:${expClean}` : nsSymbol;
+    const cachedTick = tickMicroCache.get(tickCacheKey);
     if (cachedTick && (Date.now() - cachedTick.ts) < 150) {
         return cachedTick.payload;
     }
 
-    // 1. MCX / Spot Parity Gold & Silver INR fast path (synchronized 2x/s with live-market engine)
-    if (nsSymbol === 'GOLD_INR' || nsSymbol === 'SILVER_INR') {
-        const isGold = nsSymbol === 'GOLD_INR';
+    // 1. MCX / Spot Parity Gold, Gold Mini, Silver & Silver Mini INR fast path (synchronized 2x/s with live-market engine)
+    if (nsSymbol === 'GOLD_INR' || nsSymbol === 'SILVER_INR' || nsSymbol === 'GOLDM_INR' || nsSymbol === 'SILVERM_INR') {
+        const isGold = nsSymbol === 'GOLD_INR' || nsSymbol === 'GOLDM_INR';
+        const isMini = nsSymbol === 'GOLDM_INR' || nsSymbol === 'SILVERM_INR';
+        const mcxKey = isGold ? (isMini ? 'GOLDM' : 'GOLD') : (isMini ? 'SILVERM' : 'SILVER');
+        const snapField = isGold ? (isMini ? 'goldMini' : 'gold') : (isMini ? 'silverMini' : 'silver');
+        const titleRoot = isGold ? (isMini ? 'GOLD MINI MCX' : 'GOLD MCX') : (isMini ? 'SILVER MINI MCX' : 'SILVER MCX');
+        const unitLabel = isGold ? '/ 10g (INR ₹)' : '/ 1kg (INR ₹)';
         const snap = await getLiveMarketSnapshot().catch(() => null);
-        const item = isGold ? snap?.gold : snap?.silver;
+        const item = pickMcxSnapContract(snap?.[snapField], expClean);
         if (item && Number.isFinite(Number(item.price)) && Number(item.price) > 0) {
             const nowSec = Math.floor(Date.now() / 1000);
+            const expTag = item.expiry ? ` ${item.expiry}` : '';
             const payload = buildTickResponse(
                 nsSymbol,
-                isGold ? 'GOLD MCX / 10g (INR ₹)' : 'SILVER MCX / 1kg (INR ₹)',
+                `${titleRoot}${expTag} ${unitLabel}`,
                 Number(item.price),
                 Number(item.prevClose) || Number(item.price),
                 nowSec,
@@ -616,22 +639,27 @@ async function fetchFastTickForSymbol(nsSymbol) {
             );
             payload.marketState = item.marketState || null;
             payload.source = item.source || null;
-            tickMicroCache.set(nsSymbol, { ts: Date.now(), payload });
+            payload.expiry = item.expiry || null;
+            payload.contractSymbol = item.contractSymbol || mcxKey;
+            tickMicroCache.set(tickCacheKey, { ts: Date.now(), payload });
             return payload;
         }
-        const mcx = await fetchMcxCommodityPrice(isGold ? 'GOLD' : 'SILVER').catch(() => null);
+        const mcx = await fetchMcxCommodityPrice(mcxKey).catch(() => null);
         if (mcx && mcx.price > 0) {
             const nowSec = Math.floor(Date.now() / 1000);
+            const expTag = mcx.expiry ? ` ${mcx.expiry}` : '';
             const payload = buildTickResponse(
                 nsSymbol,
-                isGold ? 'GOLD MCX / 10g (INR ₹)' : 'SILVER MCX / 1kg (INR ₹)',
+                `${titleRoot}${expTag} ${unitLabel}`,
                 mcx.price,
                 mcx.prevClose,
                 nowSec,
                 0,
                 { time: nowSec, open: mcx.price, high: mcx.price, low: mcx.price, close: mcx.price, volume: 0 }
             );
-            tickMicroCache.set(nsSymbol, { ts: Date.now(), payload });
+            payload.expiry = mcx.expiry || null;
+            payload.contractSymbol = mcx.contractSymbol || mcxKey;
+            tickMicroCache.set(tickCacheKey, { ts: Date.now(), payload });
             return payload;
         }
     }
@@ -886,7 +914,9 @@ async function fetchFastTickForSymbol(nsSymbol) {
     }
 
     // 5. Yahoo Finance 1m fallback (with 5d/1d daily retry on 404/422)
-    const upstreamTarget = nsSymbol === 'GOLD_INR' ? 'GC=F' : (nsSymbol === 'SILVER_INR' ? 'SI=F' : nsSymbol);
+    const upstreamTarget = (nsSymbol === 'GOLD_INR' || nsSymbol === 'GOLDM_INR')
+        ? 'GC=F'
+        : ((nsSymbol === 'SILVER_INR' || nsSymbol === 'SILVERM_INR') ? 'SI=F' : nsSymbol);
     let response = await fetchYahooFromHosts(upstreamTarget, '2d', '1m', 2800);
     if (!response.ok && (response.status === 404 || response.status === 422)) {
         response = await fetchYahooFromHosts(upstreamTarget, '5d', '1d', 2800);
@@ -933,7 +963,8 @@ export default async function handler(req, res) {
         return res.status(200).end();
     }
 
-    const { symbol, symbols, interval: rawInterval, range: rawRange, tick } = req.query;
+    const { symbol, symbols, interval: rawInterval, range: rawRange, tick, expiry: rawExpiry } = req.query;
+    const requestedExpiry = rawExpiry ? String(rawExpiry).trim() : '';
 
     // Batch multi-symbol fast tick mode (?symbols=RELIANCE.NS,TCS.NS,...&tick=1)
     if (symbols && tick === '1') {
@@ -947,7 +978,7 @@ export default async function handler(req, res) {
         await Promise.allSettled(list.map(async (raw) => {
             const ns = normalizeUpstreamSymbol(raw);
             try {
-                const q = await fetchFastTickForSymbol(ns);
+                const q = await fetchFastTickForSymbol(ns, requestedExpiry);
                 quotes[raw.toUpperCase()] = q;
                 quotes[ns] = q;
             } catch (_) {}
@@ -967,7 +998,7 @@ export default async function handler(req, res) {
 
     try {
         if (tick === '1') {
-            const tickPayload = await fetchFastTickForSymbol(nsSymbol);
+            const tickPayload = await fetchFastTickForSymbol(nsSymbol, requestedExpiry);
             return res.status(200).json(tickPayload);
         }
 
@@ -1000,13 +1031,17 @@ export default async function handler(req, res) {
             default: upstreamInterval = '5m'; defaultRange = '5d';
         }
 
-        const isInrMetal = nsSymbol === 'GOLD_INR' || nsSymbol === 'SILVER_INR';
-        const upstreamTarget = nsSymbol === 'GOLD_INR' ? 'GC=F' : (nsSymbol === 'SILVER_INR' ? 'SI=F' : nsSymbol);
+        const isInrMetal = nsSymbol === 'GOLD_INR' || nsSymbol === 'SILVER_INR' || nsSymbol === 'GOLDM_INR' || nsSymbol === 'SILVERM_INR';
+        const isGoldMetal = nsSymbol === 'GOLD_INR' || nsSymbol === 'GOLDM_INR';
+        const isMiniMetal = nsSymbol === 'GOLDM_INR' || nsSymbol === 'SILVERM_INR';
+        const mcxSymbolCode = isGoldMetal ? (isMiniMetal ? 'GOLDM' : 'GOLD') : (isMiniMetal ? 'SILVERM' : 'SILVER');
+        const snapMetalKey = isGoldMetal ? (isMiniMetal ? 'goldMini' : 'gold') : (isMiniMetal ? 'silverMini' : 'silver');
+        const upstreamTarget = isGoldMetal ? 'GC=F' : (isInrMetal ? 'SI=F' : nsSymbol);
         const upstreamRange = rawRange ? String(rawRange).trim() : defaultRange;
 
         const [response, mcxRes, liveFxRes, liveSnapRes, fastTickRes] = await Promise.all([
             fetchYahooFromHosts(upstreamTarget, upstreamRange, upstreamInterval, 6000),
-            isInrMetal ? fetchMcxCommodityPrice(nsSymbol === 'GOLD_INR' ? 'GOLD' : 'SILVER').catch(() => null) : Promise.resolve(null),
+            isInrMetal ? fetchMcxCommodityPrice(mcxSymbolCode).catch(() => null) : Promise.resolve(null),
             isInrMetal ? fetchTradingViewUsdInr().catch(() => null) : Promise.resolve(null),
             isInrMetal ? getLiveMarketSnapshot().catch(() => null) : Promise.resolve(null),
             !isInrMetal ? fetchFastTickForSymbol(nsSymbol).catch(() => null) : Promise.resolve(null)
@@ -1039,28 +1074,45 @@ export default async function handler(req, res) {
             }
 
             let resolvedInrPrevClose = null;
+            let resolvedMcxExpiry = null;
+            let resolvedMcxContract = null;
             if (isInrMetal && candles.length > 0) {
-                const snapItem = nsSymbol === 'GOLD_INR' ? liveSnapRes?.gold : liveSnapRes?.silver;
-                const snapUsd = nsSymbol === 'GOLD_INR'
+                const snapItem = pickMcxSnapContract(liveSnapRes?.[snapMetalKey], requestedExpiry);
+                const snapUsd = isGoldMetal
                     ? (liveSnapRes?.goldUsd || liveSnapRes?.gold?.usd)
                     : (liveSnapRes?.silverUsd || liveSnapRes?.silver?.usd);
-                const comexRef = (Number.isFinite(Number(livePrice)) && Number(livePrice) > 0)
-                    ? Number(livePrice)
-                    : ((Number.isFinite(Number(snapUsd?.price)) && Number(snapUsd.price) > 0)
-                        ? Number(snapUsd.price)
-                        : candles[candles.length - 1].close);
+                // Anchor scaleFactor to the ACTUAL last historical COMEX candle close so scaling aligns
+                // seamlessly with the live MCX price and NEVER stamps an artificial gap/wick on the last bar!
+                const lastBarClose = Number(candles[candles.length - 1]?.close);
+                const comexRef = (Number.isFinite(lastBarClose) && lastBarClose > 0)
+                    ? lastBarClose
+                    : ((Number.isFinite(Number(livePrice)) && Number(livePrice) > 0)
+                        ? Number(livePrice)
+                        : Number(snapUsd?.price));
                 const metaPrevRaw = Number(meta.previousClose !== undefined ? meta.previousClose : meta.chartPreviousClose);
+
+                const mcxAnchorKey = `${nsSymbol}:${requestedExpiry || ''}`;
+                const cachedAnchor = lastKnownMcxInrCache.get(mcxAnchorKey);
+                const validCachedInr = (cachedAnchor && (Date.now() - cachedAnchor.ts) < 900000)
+                    ? cachedAnchor.price
+                    : null;
 
                 const scaled = resolveInrMetalScaling({
                     symbol: nsSymbol,
                     comexRef,
                     mcxRes,
                     snapItem,
+                    lastKnownInrPrice: validCachedInr,
                     liveFxPrice: liveFxRes?.price,
                     snapUsdInrPrice: liveSnapRes?.usdInr?.price,
                     yahooFxPrice: null,
                     metaPrevClose: metaPrevRaw
                 });
+
+                const authoritativeInr = Number(snapItem?.price) || Number(mcxRes?.price);
+                if (Number.isFinite(authoritativeInr) && authoritativeInr > 0) {
+                    lastKnownMcxInrCache.set(mcxAnchorKey, { price: authoritativeInr, ts: Date.now() });
+                }
 
                 if (scaled.scaleFactor && Number.isFinite(scaled.scaleFactor) && scaled.scaleFactor > 0) {
                     candles = candles.map(c => ({
@@ -1074,20 +1126,34 @@ export default async function handler(req, res) {
                 if (Number.isFinite(scaled.livePrice) && scaled.livePrice > 0) {
                     livePrice = scaled.livePrice;
                     const lastC = candles[candles.length - 1];
-                    if (lastC && isPriceScaleConsistent(livePrice, lastC.close, 0.75, 1.35)) {
+                    if (lastC && isPriceScaleConsistent(livePrice, lastC.close, 0.992, 1.008)) {
                         lastC.close = livePrice;
                         lastC.high = Math.max(lastC.high, livePrice);
                         lastC.low = Math.min(lastC.low, livePrice);
                     }
                 }
+                // Re-run outlier body & wick sanitizer after INR scaling to neutralize any feed glitch
+                candles = sanitizeCandleSeriesOutliers(candles);
                 resolvedInrPrevClose = scaled.prevClose;
+                resolvedMcxExpiry = snapItem?.expiry || mcxRes?.expiry || null;
+                resolvedMcxContract = snapItem?.contractSymbol || mcxRes?.contractSymbol || mcxSymbolCode;
             }
 
             data.candles = candles;
             data.interval = requestedInterval;
             data.resolvedSymbol = nsSymbol;
+            if (resolvedMcxExpiry) data.expiry = resolvedMcxExpiry;
+            if (resolvedMcxContract) data.contractSymbol = resolvedMcxContract;
+            const resolvedMarketState = isInrMetal
+                ? (liveSnapRes?.[snapMetalKey]?.marketState || mcxRes?.marketState || 'OPEN')
+                : (fastTickRes?.marketState || meta.marketState || null);
+            if (resolvedMarketState) data.marketState = resolvedMarketState;
+            const expSuffix = resolvedMcxExpiry ? ` ${resolvedMcxExpiry}` : '';
+            const metalTitlePrefix = isGoldMetal
+                ? (isMiniMetal ? `GOLD MINI MCX${expSuffix} / 10g (INR ₹)` : `GOLD MCX${expSuffix} / 10g (INR ₹)`)
+                : (isMiniMetal ? `SILVER MINI MCX${expSuffix} / 1kg (INR ₹)` : `SILVER MCX${expSuffix} / 1kg (INR ₹)`);
             data.companyName = isInrMetal
-                ? (nsSymbol === 'GOLD_INR' ? 'GOLD MCX / 10g (INR ₹)' : 'SILVER MCX / 1kg (INR ₹)')
+                ? metalTitlePrefix
                 : (nsSymbol === 'INR=X' ? 'USD / INR ($ - ₹)' : String(fastTickRes?.companyName || meta.longName || meta.shortName || '').trim());
             data.visibleStartTime = computeVisibleStartTime(candles, requestedInterval);
             data.livePrice = livePrice;
@@ -1098,7 +1164,9 @@ export default async function handler(req, res) {
                 : (Number.isFinite(fastPrev) && fastPrev > 0
                     ? fastPrev
                     : (Number.isFinite(metaPrev) && metaPrev > 0 ? metaPrev : (candles.length > 1 ? candles[candles.length - 2].close : livePrice)));
-            data.liveTime = Number(fastTickRes?.liveTime) || Number(meta.regularMarketTime) || (candles.length > 0 ? candles[candles.length - 1].time : null);
+            data.liveTime = (isInrMetal && String(resolvedMarketState).toUpperCase() === 'OPEN')
+                ? Math.floor(Date.now() / 1000)
+                : (Number(fastTickRes?.liveTime) || Number(meta.regularMarketTime) || (candles.length > 0 ? candles[candles.length - 1].time : null));
         }
         return res.status(200).json(data);
     } catch (error) {

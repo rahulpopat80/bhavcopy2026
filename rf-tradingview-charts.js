@@ -253,6 +253,125 @@
                 close: cl
             });
         }
+
+        if (cleaned.length < 5) return cleaned;
+
+        // Intraday giant body & freak wick glitch guard
+        const spacings = [];
+        for (let i = 1; i < Math.min(cleaned.length, 30); i++) {
+            const dt = cleaned[i].time - cleaned[i - 1].time;
+            if (dt > 0) spacings.push(dt);
+        }
+        const medSpacing = computeLocalMedian(spacings);
+        const isIntraday = !Number.isFinite(medSpacing) || medSpacing < 86400;
+        if (isIntraday) {
+            const m = cleaned.length;
+            const maxContGap = Number.isFinite(medSpacing) && medSpacing > 0 ? medSpacing * 4 : 1800;
+
+            // Pass 1: Repair disconnected opens & giant glitched bodies across all bars first
+            for (let i = 0; i < m; i++) {
+                const cur = cleaned[i];
+                const prev = i > 0 ? cleaned[i - 1] : null;
+                const next = i + 1 < m ? cleaned[i + 1] : null;
+                const winStart = Math.max(0, i - 10);
+                const winEnd = Math.min(m - 1, i + 10);
+                const ranges = [];
+                for (let j = winStart; j <= winEnd; j++) {
+                    if (j === i) continue;
+                    const r = cleaned[j].high - cleaned[j].low;
+                    if (Number.isFinite(r) && r > 0) ranges.push(r);
+                }
+                const refP = (prev && prev.close > 0) ? prev.close : ((cur.open + cur.close) / 2);
+                const rawMed = computeLocalMedian(ranges);
+                const medRange = Number.isFinite(rawMed) && rawMed > 0
+                    ? Math.max(rawMed, refP * 0.0004)
+                    : refP * 0.0012;
+                if (medRange / refP > 0.025) continue;
+
+                const isPrevCont = Boolean(prev && (cur.time - prev.time) > 0 && (cur.time - prev.time) <= maxContGap);
+                const isNextCont = Boolean(next && (next.time - cur.time) > 0 && (next.time - cur.time) <= maxContGap);
+                const maxOpenGap = Math.max(medRange * 3.2, refP * 0.0045);
+                const maxBodyJump = Math.max(medRange * 4.8, refP * 0.009);
+                if (isPrevCont) {
+                    const openJump = Math.abs(cur.open - prev.close);
+                    const closeJump = Math.abs(cur.close - prev.close);
+                    if (openJump > maxOpenGap && closeJump <= Math.max(medRange * 3.0, refP * 0.0045)) {
+                        const openWasLow = cur.open < cur.close;
+                        cur.open = prev.close;
+                        if (openWasLow && cur.low < Math.min(cur.open, cur.close) - medRange * 1.5) {
+                            cur.low = Math.min(cur.open, cur.close);
+                        }
+                        if (!openWasLow && cur.high > Math.max(cur.open, cur.close) + medRange * 1.5) {
+                            cur.high = Math.max(cur.open, cur.close);
+                        }
+                    } else if (closeJump > maxBodyJump && openJump <= maxOpenGap) {
+                        const nextReverted = isNextCont && Math.abs(next.close - prev.close) <= maxOpenGap;
+                        const extremeLast = (i === m - 1) && closeJump > Math.max(medRange * 6.0, refP * 0.015);
+                        if (nextReverted || extremeLast) {
+                            const closeWasHigh = cur.close > cur.open;
+                            cur.close = cur.open;
+                            if (closeWasHigh) cur.high = Math.max(cur.open, cur.close);
+                            else cur.low = Math.min(cur.open, cur.close);
+                        }
+                    } else if (openJump > maxBodyJump && closeJump > maxBodyJump && isNextCont) {
+                        if (Math.abs(next.close - prev.close) <= maxOpenGap) {
+                            cur.open = prev.close;
+                            cur.close = (prev.close + next.open) / 2;
+                            cur.high = Math.max(cur.open, cur.close);
+                            cur.low = Math.min(cur.open, cur.close);
+                        }
+                    }
+                }
+                cur.high = Math.max(cur.high, cur.open, cur.close);
+                cur.low = Math.min(cur.low, cur.open, cur.close);
+            }
+
+            // Pass 2: Freak wick clamp using neighbor BODY confirmation (runs after all bodies are repaired)
+            for (let i = 0; i < m; i++) {
+                const cur = cleaned[i];
+                const prev = i > 0 ? cleaned[i - 1] : null;
+                const next = i + 1 < m ? cleaned[i + 1] : null;
+                const bodyTop = Math.max(cur.open, cur.close);
+                const bodyBot = Math.min(cur.open, cur.close);
+                const bodyRef = (cur.open + cur.close) / 2;
+                const body = Math.max(0, bodyTop - bodyBot);
+
+                const winStart = Math.max(0, i - 10);
+                const winEnd = Math.min(m - 1, i + 10);
+                const ranges = [];
+                for (let j = winStart; j <= winEnd; j++) {
+                    if (j === i) continue;
+                    const r = cleaned[j].high - cleaned[j].low;
+                    if (Number.isFinite(r) && r > 0) ranges.push(r);
+                }
+                const rawMed = computeLocalMedian(ranges);
+                const medRange = Number.isFinite(rawMed) && rawMed > 0
+                    ? Math.max(rawMed, bodyRef * 0.0004)
+                    : bodyRef * 0.0012;
+                if (medRange / bodyRef > 0.025) continue;
+
+                const maxNormalWick = Math.max(medRange * 3.0, body * 3.5, bodyRef * 0.0025);
+                const clampCap = Math.max(medRange * 1.25, body * 1.0, bodyRef * 0.001);
+                const upperWick = cur.high - bodyTop;
+                if (upperWick > maxNormalWick) {
+                    const conf = bodyTop + upperWick * 0.40;
+                    const prevConf = prev && Math.max(prev.open, prev.close) >= conf;
+                    const nextConf = next && Math.max(next.open, next.close) >= conf;
+                    if (!prevConf && !nextConf) {
+                        cur.high = bodyTop + Math.min(upperWick, clampCap);
+                    }
+                }
+                const lowerWick = bodyBot - cur.low;
+                if (lowerWick > maxNormalWick) {
+                    const conf = bodyBot - lowerWick * 0.40;
+                    const prevConf = prev && Math.min(prev.open, prev.close) <= conf;
+                    const nextConf = next && Math.min(next.open, next.close) <= conf;
+                    if (!prevConf && !nextConf) {
+                        cur.low = Math.max(bodyRef * 0.5, bodyBot - Math.min(lowerWick, clampCap));
+                    }
+                }
+            }
+        }
         return cleaned;
     }
 
@@ -502,6 +621,78 @@
         const buyColor = opts.buyColor || '#10b981';
         const sellColor = opts.sellColor || '#ef4444';
         const decDigits = Number.isFinite(Number(opts.decimals)) ? Number(opts.decimals) : 2;
+        const symUpper = String(opts.symbol || '').trim().toUpperCase();
+        const isGoldOrSilverInr = symUpper === 'GOLD_INR' || symUpper === 'SILVER_INR' || symUpper === 'GOLD' || symUpper === 'SILVER'
+            || symUpper === 'GOLDM_INR' || symUpper === 'SILVERM_INR' || symUpper === 'GOLDM' || symUpper === 'SILVERM'
+            || symUpper === 'GOLD (₹)' || symUpper === 'SILVER (₹)' || symUpper === 'GOLD MINI (₹)' || symUpper === 'SILVER MINI (₹)';
+        const isSensexBand = symUpper === '^BSESN' || symUpper === 'SENSEX';
+        const isNiftyBankBand = symUpper === '^NSEI' || symUpper === 'NIFTY' || symUpper === 'NIFTY 50' || symUpper === 'NIFTY50'
+            || symUpper === '^NSEBANK' || symUpper === 'BANKNIFTY' || symUpper === 'BANK NIFTY';
+        const minCommodityPts = 500;
+        const maxCommodityPts = 1000;
+        const minSensexPts = 300;
+        const maxSensexPts = 500;
+        const minIndexPts = 50;
+        const maxIndexPts = 100;
+
+        // Local 14-bar ATR for MCX Gold/Silver/Mini (500-1000 pt), SENSEX (300-500 pt), & NIFTY/BANKNIFTY (50-100 pt)
+        const localAtr14 = new Array(candles.length).fill(null);
+        if (isGoldOrSilverInr || isSensexBand || isNiftyBankBand) {
+            let trSum = 0;
+            for (let i = 0; i < candles.length; i++) {
+                const c = candles[i];
+                const prevClose = i > 0 ? candles[i - 1].close : c.open;
+                const tr = Math.max(c.high - c.low, Math.abs(c.high - prevClose), Math.abs(c.low - prevClose));
+                if (i < 14) {
+                    trSum += tr;
+                    if (i === 13) localAtr14[i] = trSum / 14;
+                } else {
+                    localAtr14[i] = ((localAtr14[i - 1] * 13) + tr) / 14;
+                }
+            }
+        }
+
+        const resolveCommodityTargets = (isCallDir, entryPrice, rawRisk, barIdx) => {
+            if (isGoldOrSilverInr) {
+                const atrVal = Number(localAtr14[barIdx]) || 0;
+                const potentialPts = Math.max(atrVal * 2.8, rawRisk * 2.2);
+                if (atrVal < 160 || potentialPts < minCommodityPts) return null;
+                const t1Pts = Math.round(Math.min(750, Math.max(minCommodityPts, atrVal * 2.4)));
+                const t2Pts = Math.round(Math.min(maxCommodityPts, Math.max(t1Pts + 200, atrVal * 3.8)));
+                return {
+                    t1: Number((isCallDir ? (entryPrice + t1Pts) : (entryPrice - t1Pts)).toFixed(decDigits)),
+                    t2: Number((isCallDir ? (entryPrice + t2Pts) : (entryPrice - t2Pts)).toFixed(decDigits))
+                };
+            }
+            if (isSensexBand) {
+                const atrVal = Number(localAtr14[barIdx]) || 0;
+                const potentialPts = Math.max(atrVal * 2.6, rawRisk * 2.1);
+                if (atrVal < 75 || potentialPts < minSensexPts) return null;
+                const t1Pts = Number(Math.min(400, Math.max(minSensexPts, atrVal * 2.2)).toFixed(decDigits));
+                const t2Pts = Number(Math.min(maxSensexPts, Math.max(t1Pts + 80, atrVal * 3.2)).toFixed(decDigits));
+                return {
+                    t1: Number((isCallDir ? (entryPrice + t1Pts) : (entryPrice - t1Pts)).toFixed(decDigits)),
+                    t2: Number((isCallDir ? (entryPrice + t2Pts) : (entryPrice - t2Pts)).toFixed(decDigits))
+                };
+            }
+            if (isNiftyBankBand) {
+                const atrVal = Number(localAtr14[barIdx]) || 0;
+                const potentialPts = Math.max(atrVal * 2.6, rawRisk * 2.0);
+                if (atrVal < 15 || potentialPts < minIndexPts) return null;
+                const t1Pts = Number(Math.min(75, Math.max(minIndexPts, atrVal * 1.8)).toFixed(decDigits));
+                const t2Pts = Number(Math.min(maxIndexPts, Math.max(t1Pts + 15, atrVal * 2.8)).toFixed(decDigits));
+                return {
+                    t1: Number((isCallDir ? (entryPrice + t1Pts) : (entryPrice - t1Pts)).toFixed(decDigits)),
+                    t2: Number((isCallDir ? (entryPrice + t2Pts) : (entryPrice - t2Pts)).toFixed(decDigits))
+                };
+            }
+            if (rawRisk <= 0) return null;
+            return {
+                t1: Number((isCallDir ? (entryPrice + rawRisk) : (entryPrice - rawRisk)).toFixed(decDigits)),
+                t2: Number((isCallDir ? (entryPrice + rawRisk * 2) : (entryPrice - rawRisk * 2)).toFixed(decDigits))
+            };
+        };
+
         // Max completed signal candle index (exclude live forming bar when excludeLastBar=true)
         const maxSignalIdx = opts.excludeLastBar ? candles.length - 2 : candles.length - 1;
         const maxConfirmIdx = opts.excludeLastBar ? candles.length - 2 : candles.length - 1;
@@ -546,9 +737,10 @@
                         const entryPrice = Number(sigCandle.high.toFixed(decDigits));
                         const stopLoss = Number(sigST.value.toFixed(decDigits));
                         const risk = entryPrice - stopLoss;
-                        if (risk > 0) {
-                            const target1 = Number((entryPrice + risk).toFixed(decDigits));
-                            const target2 = Number((entryPrice + (risk * 2)).toFixed(decDigits));
+                        const tgts = resolveCommodityTargets(true, entryPrice, risk, idx);
+                        if (risk > 0 && tgts) {
+                            const target1 = tgts.t1;
+                            const target2 = tgts.t2;
                             staticStamps.push({
                                 id: `STAMP_CALL_${sigCandle.time}`,
                                 time: nextCandle.time,
@@ -578,9 +770,10 @@
                         const entryPrice = Number(sigCandle.low.toFixed(decDigits));
                         const stopLoss = Number(sigST.value.toFixed(decDigits));
                         const risk = stopLoss - entryPrice;
-                        if (risk > 0) {
-                            const target1 = Number((entryPrice - risk).toFixed(decDigits));
-                            const target2 = Number((entryPrice - (risk * 2)).toFixed(decDigits));
+                        const tgts = resolveCommodityTargets(false, entryPrice, risk, idx);
+                        if (risk > 0 && tgts) {
+                            const target1 = tgts.t1;
+                            const target2 = tgts.t2;
                             staticStamps.push({
                                 id: `STAMP_PUT_${sigCandle.time}`,
                                 time: nextCandle.time,
@@ -626,10 +819,11 @@
                 const entryPrice = Number(rawEntry.toFixed(decDigits));
                 const stopLoss = Number(sigST.value.toFixed(decDigits));
                 const risk = entryPrice - stopLoss;
+                const tgts = resolveCommodityTargets(true, entryPrice, risk, idx);
 
-                if (risk > 0) {
-                    const target1 = Number((entryPrice + risk).toFixed(decDigits));
-                    const target2 = Number((entryPrice + (risk * 2)).toFixed(decDigits));
+                if (risk > 0 && tgts) {
+                    const target1 = tgts.t1;
+                    const target2 = tgts.t2;
                     const is5mSetup = Boolean(isEmaBullish && isMarketTimeValid && isSizeValid);
                     staticStamps.push({
                         id: `STAMP_CALL_${sigCandle.time}`,
@@ -669,10 +863,11 @@
                 const entryPrice = Number(rawEntry.toFixed(decDigits));
                 const stopLoss = Number(sigST.value.toFixed(decDigits));
                 const risk = stopLoss - entryPrice;
+                const tgts = resolveCommodityTargets(false, entryPrice, risk, idx);
 
-                if (risk > 0) {
-                    const target1 = Number((entryPrice - risk).toFixed(decDigits));
-                    const target2 = Number((entryPrice - (risk * 2)).toFixed(decDigits));
+                if (risk > 0 && tgts) {
+                    const target1 = tgts.t1;
+                    const target2 = tgts.t2;
                     const is5mSetup = Boolean(isEmaBearish && isMarketTimeValid && isSizeValid);
                     staticStamps.push({
                         id: `STAMP_PUT_${sigCandle.time}`,
@@ -695,7 +890,37 @@
         return { markers, staticStamps };
     }
 
-    function lockHistoricalRahulStamps(symbol, interval, cfg, rawResult) {
+    function evaluateCandleStampStatus(stamp, candles) {
+        if (!stamp || !Array.isArray(candles) || candles.length === 0) return 'ACTIVE';
+        const isCall = stamp.type === 'CALL BUY';
+        const t1 = Number(stamp.t1);
+        const sl = Number(stamp.sl);
+        const anchorTime = Number(stamp.time || stamp.signalTime);
+        if (!Number.isFinite(t1) || !Number.isFinite(sl) || !Number.isFinite(anchorTime)) return 'ACTIVE';
+
+        for (let i = 0; i < candles.length; i++) {
+            const c = candles[i];
+            if (!c || Number(c.time) <= anchorTime) continue;
+            const hi = Number(c.high);
+            const lo = Number(c.low);
+            if (isCall) {
+                const hitT = Number.isFinite(hi) && hi >= t1;
+                const hitS = Number.isFinite(lo) && lo <= sl;
+                if (hitT && hitS) return (c.close >= stamp.entry) ? 'TARGET_HIT' : 'SL_HIT';
+                if (hitT) return 'TARGET_HIT';
+                if (hitS) return 'SL_HIT';
+            } else {
+                const hitT = Number.isFinite(lo) && lo <= t1;
+                const hitS = Number.isFinite(hi) && hi >= sl;
+                if (hitT && hitS) return (c.close <= stamp.entry) ? 'TARGET_HIT' : 'SL_HIT';
+                if (hitT) return 'TARGET_HIT';
+                if (hitS) return 'SL_HIT';
+            }
+        }
+        return 'ACTIVE';
+    }
+
+    function lockHistoricalRahulStamps(symbol, interval, cfg, rawResult, candles) {
         const rahulCfg = cfg?.rahulSetup || {};
         const stCfg = cfg?.supertrend || {};
         const key = `${String(symbol || '^NSEI').toUpperCase()}|${String(interval || '5m')}|${rahulCfg.signalMode || 'allSupertrend'}|${stCfg.length || 7}|${stCfg.factor || 2}|${rahulCfg.maxCandlePts}|${rahulCfg.startTimeMin}|${rahulCfg.endTimeMin}`;
@@ -706,11 +931,14 @@
         }
 
         const lockedStamps = (rawResult?.staticStamps || []).map(st => {
-            const existing = stampMap.get(st.id);
-            if (existing) return existing; // Strictly immutable once locked on a closed breakout bar
-            const frozen = Object.freeze({ ...st });
-            stampMap.set(st.id, frozen);
-            return frozen;
+            let base = stampMap.get(st.id);
+            if (!base) {
+                base = Object.freeze({ ...st });
+                stampMap.set(st.id, base);
+            }
+            const status = evaluateCandleStampStatus(base, candles);
+            if (status === base.status) return base;
+            return Object.freeze({ ...base, status });
         });
 
         return {
@@ -754,11 +982,12 @@
         const rawRahul = cfg.rahulSetup.enabled
             ? calculateRahulsIndicator(candles, rahulEma20, rahulEma60, rahulSTArray, {
                 ...cfg.rahulSetup,
+                symbol: options.symbol,
                 decimals: getPrecisionForSymbol(options.symbol).precision,
                 excludeLastBar: true
             })
             : { markers: [], staticStamps: [] };
-        const rahulSetup = lockHistoricalRahulStamps(options.symbol, options.interval, cfg, rawRahul);
+        const rahulSetup = lockHistoricalRahulStamps(options.symbol, options.interval, cfg, rawRahul, candles);
 
         const vwap = typeof window.computeSessionVWAP === 'function'
             ? window.computeSessionVWAP(candles, cfg.vwap.source)
@@ -924,8 +1153,14 @@
     function createStampCardElement(stamp, symbol) {
         const card = document.createElement('div');
         const isCall = stamp.type === 'CALL BUY';
-        const accent = stamp.color || (isCall ? '#10b981' : '#ef4444');
-        card.className = `rf-rahul-stamp-card ${isCall ? 'is-call' : 'is-put'}`;
+        const status = stamp.status || 'ACTIVE';
+        const statusCls = status === 'TARGET_HIT'
+            ? 'is-target-hit'
+            : (status === 'SL_HIT' ? 'is-sl-hit' : 'is-active');
+        const accent = status === 'TARGET_HIT'
+            ? '#34d399'
+            : (status === 'SL_HIT' ? '#f87171' : (stamp.color || (isCall ? '#10b981' : '#ef4444')));
+        card.className = `rf-rahul-stamp-card ${isCall ? 'is-call' : 'is-put'} ${statusCls}`;
         card.dataset.stampId = String(stamp.id || '');
         card.style.setProperty('--rf-stamp-accent', accent);
 
@@ -953,6 +1188,17 @@
         r3.innerHTML = `<span>SL</span><strong>${formatStampNum(stamp.sl, symbol)}</strong>`;
         inner.appendChild(r3);
 
+        if (status === 'TARGET_HIT' || status === 'SL_HIT') {
+            const trFn = (typeof window !== 'undefined' && window.RfI18n?.t) ? window.RfI18n.t : null;
+            const resText = status === 'TARGET_HIT'
+                ? (trFn ? trFn('aic_res_target_achieved') : 'Target Achieved')
+                : (trFn ? trFn('aic_res_sl_triggered') : 'Stop Loss Triggered');
+            const r4 = document.createElement('div');
+            r4.className = 'rf-rahul-stamp-row is-result';
+            r4.innerHTML = `<span>Result</span><strong>${resText}</strong>`;
+            inner.appendChild(r4);
+        }
+
         card.appendChild(inner);
         return card;
     }
@@ -979,13 +1225,14 @@
         paneH,
         isCall,
         placedBoxes = [],
-        candleObstacles = []
+        candleObstacles = [],
+        markerClearGap = 40
     }) {
         const marginX = 8;
-        const marginY = 8;
-        const markerClearGap = 40;   // Clears the BUY/SELL arrow & text at the signal candle
+        const clearGap = Number.isFinite(Number(markerClearGap)) ? Math.max(4, Number(markerClearGap)) : 40;
+        const marginY = clearGap < 20 ? 6 : 8;
         const candlePadX = 6;        // Horizontal breathing clearance around candles
-        const candlePadY = 12;       // Vertical clearance so cards never graze candle wicks
+        const candlePadY = clearGap < 20 ? 10 : 12; // Vertical clearance so cards never graze candle wicks
         const neighborRadius = 5;    // Enforce 5 candles left & 5 candles right clearance
 
         if (paneW < cardW + marginX * 2 || paneH < cardH + marginY * 2) {
@@ -1071,10 +1318,10 @@
                     const env = getFootprintEnvelope(tryLeft);
                     let rawTop;
                     if (sideIsBelow) {
-                        const clearTop = Math.max(anchorLowY + markerClearGap, env.maxBot + candlePadY);
+                        const clearTop = Math.max(anchorLowY + clearGap, env.maxBot + candlePadY);
                         rawTop = Math.round(clearTop + tier);
                     } else {
-                        const clearBottom = Math.min(anchorHighY - markerClearGap, env.minTop - candlePadY);
+                        const clearBottom = Math.min(anchorHighY - clearGap, env.minTop - candlePadY);
                         rawTop = Math.round(clearBottom - cardH - tier);
                     }
 
@@ -1091,12 +1338,34 @@
             return null;
         };
 
-        // 1. Preferred side near exact candle, 2. Opposite side near exact candle, 3. Wider clean open-sky/floor slots
+        // Compact-pane edge-band scan: checks clean sky (top margin) & floor (bottom margin) strictly without touching any candle
+        const tryFindInEdgeBands = () => {
+            const bandOffsets = [0, -28, 28, -60, 60, -96, 96, -136, 136, -180, 180];
+            const topEdge = marginY;
+            const botEdge = Math.max(marginY, Math.round(paneH - cardH - marginY));
+            const bands = preferredBelow
+                ? [{ y: botEdge, below: true }, { y: topEdge, below: false }]
+                : [{ y: topEdge, below: false }, { y: botEdge, below: true }];
+            for (let bIdx = 0; bIdx < bands.length; bIdx++) {
+                const { y: bandY, below } = bands[bIdx];
+                if (bandY < marginY || bandY + cardH > paneH - marginY) continue;
+                for (let xIdx = 0; xIdx < bandOffsets.length; xIdx++) {
+                    const tryLeft = clampX(baseLeft + bandOffsets[xIdx]);
+                    if (!overlapsPlacedCard(tryLeft, bandY) && !collidesWithCandles(tryLeft, bandY)) {
+                        return { left: tryLeft, top: bandY, isCardBelow: below };
+                    }
+                }
+            }
+            return null;
+        };
+
+        // 1. Preferred side near exact candle, 2. Opposite side near exact candle, 3. Wider clean open-sky/floor slots, 4. Edge-band scan
         const chosen =
             tryFindOnSide(preferredBelow, primaryOffsets) ||
             tryFindOnSide(!preferredBelow, primaryOffsets) ||
             tryFindOnSide(preferredBelow, wideOffsets) ||
-            tryFindOnSide(!preferredBelow, wideOffsets);
+            tryFindOnSide(!preferredBelow, wideOffsets) ||
+            tryFindInEdgeBands();
 
         if (!chosen) return null;
 
@@ -1353,8 +1622,9 @@
         if (!stateObj || !stateObj.stampLayer) return;
         const stamps = (enabled && Array.isArray(rahulSetup?.staticStamps)) ? rahulSetup.staticStamps : [];
         const sym = stateObj.options?.symbol || '';
+        const lang = (typeof window !== 'undefined' && window.RfI18n?.getLang) ? window.RfI18n.getLang() : 'en';
         const sig = enabled
-            ? `${sym}|${stamps.map(s => s.id).join(',')}|${stateObj.cfg?.rahulSetup?.buyColor || ''}|${stateObj.cfg?.rahulSetup?.sellColor || ''}`
+            ? `${lang}|${sym}|${stamps.map(s => `${s.id}:${s.status || 'ACTIVE'}`).join(',')}|${stateObj.cfg?.rahulSetup?.buyColor || ''}|${stateObj.cfg?.rahulSetup?.sellColor || ''}`
             : 'DISABLED';
 
         // Do NOT mutate locked DOM nodes when 2x/sec ticks don't create any new completed breakout stamp,
@@ -1418,7 +1688,7 @@
     function getPrecisionForSymbol(symbol) {
         const s = String(symbol || '').toUpperCase();
         if (s === 'SI=F' || s === 'INR=X') return { precision: 3, minMove: 0.001 };
-        if (s === 'GOLD_INR' || s === 'SILVER_INR') return { precision: 0, minMove: 1 };
+        if (s === 'GOLD_INR' || s === 'SILVER_INR' || s === 'GOLDM_INR' || s === 'SILVERM_INR') return { precision: 0, minMove: 1 };
         return { precision: 2, minMove: 0.01 };
     }
 
@@ -2359,6 +2629,16 @@
             } else if (rec.lastKind === 'port-alloc' && rec.lastPayload) {
                 renderPortfolioAnalyticsCharts(rec.lastPayload.portfolioItems, rec.lastPayload.livePricesMap);
             }
+        });
+    }
+
+    if (typeof window !== 'undefined' && window.RfI18n && typeof window.RfI18n.onChange === 'function') {
+        window.RfI18n.onChange(() => {
+            tvChartInstances.forEach((entry, containerId) => {
+                if (entry.candles && entry.candles.length > 0) {
+                    renderOrUpdateMainChart(containerId, entry.candles, entry.options);
+                }
+            });
         });
     }
 

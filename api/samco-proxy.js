@@ -118,8 +118,7 @@ function buildWorkerProxyShim(appOrigin) {
       var appOrig=getAppOrigin();
       var resolved=new URL(s,BASE_ORIGIN);
       if(appOrig&&resolved.origin===appOrig&&resolved.pathname.indexOf('/api/samco-proxy')!==0&&resolved.pathname.indexOf('/api/samco-ws')!==0){
-        var p=resolved.pathname.indexOf('/api/')===0?resolved.pathname.slice(4):resolved.pathname;
-        resolved=new URL(p+resolved.search+resolved.hash,BASE_ORIGIN);
+        resolved=new URL(resolved.pathname+resolved.search+resolved.hash,BASE_ORIGIN);
       }
       if((resolved.protocol==='https:'||resolved.protocol==='http:')&&isAllowedHost(resolved.hostname)){
         return appOrig+'/api/samco-proxy?url='+encodeURIComponent(resolved.href);
@@ -220,12 +219,15 @@ function rewriteHtmlForProxy(html, baseUrlObj, appOrigin) {
     const proxyOrigin = `${baseUrlObj.protocol}//${baseUrlObj.host}`;
     const workerShimLiteral = JSON.stringify(buildWorkerProxyShim(appOrigin));
     const virtualCookieJarCode = buildVirtualCookieJarSnippet('__rf_samco_ckjar');
+    const initialRoutePath = `${baseUrlObj.pathname || '/'}${baseUrlObj.search || ''}${baseUrlObj.hash || ''}`;
     const bootstrapScript = `<script>(function(){
   var BASE_ORIGIN=${JSON.stringify(proxyOrigin)};
   var BASE_HREF=${JSON.stringify(baseUrlObj.href)};
   var BASE_HOST=${JSON.stringify(baseUrlObj.host)};
+  var INITIAL_ROUTE=${JSON.stringify(initialRoutePath)};
   var APP_ORIGIN=(typeof window!=='undefined'&&window.location&&window.location.origin!=='null')?window.location.origin:${JSON.stringify(appOrigin || '')};
   var WORKER_SHIM=${workerShimLiteral};
+  var __shimmedBlobs={};
   function isAllowedHost(h){
     h=String(h||'').toLowerCase().replace(/\\.$/,'');
     if(!h||h.indexOf('.')===-1)return false;
@@ -234,11 +236,7 @@ function rewriteHtmlForProxy(html, baseUrlObj, appOrigin) {
   }
   function normalizeAppUrl(resolved){
     if(APP_ORIGIN&&resolved.origin===APP_ORIGIN&&resolved.pathname.indexOf('/api/samco-proxy')!==0&&resolved.pathname.indexOf('/api/samco-ws')!==0){
-      var p=resolved.pathname;
-      if(p.indexOf('/api/')===0){
-        return new URL(p.slice(5)+resolved.search+resolved.hash,BASE_HREF);
-      }
-      return new URL(p+resolved.search+resolved.hash,BASE_ORIGIN);
+      return new URL(resolved.pathname+resolved.search+resolved.hash,BASE_ORIGIN);
     }
     return resolved;
   }
@@ -250,7 +248,7 @@ function rewriteHtmlForProxy(html, baseUrlObj, appOrigin) {
       var resolved=new URL(s, s.startsWith('/') ? BASE_ORIGIN : BASE_HREF);
       resolved=normalizeAppUrl(resolved);
       if((resolved.protocol==='https:'||resolved.protocol==='http:')&&isAllowedHost(resolved.hostname)){
-        return '/api/samco-proxy?url='+encodeURIComponent(resolved.href);
+        return (APP_ORIGIN||'')+'/api/samco-proxy?url='+encodeURIComponent(resolved.href);
       }
     }catch(e){}
     return s;
@@ -274,6 +272,46 @@ function rewriteHtmlForProxy(html, baseUrlObj, appOrigin) {
     return s;
   }
   ${virtualCookieJarCode}
+  // Align window.location.pathname to Samco's real SPA route BEFORE React Router mounts
+  if(window.history){
+    var origPush=window.history.pushState;
+    var origRep=window.history.replaceState;
+    try{
+      if(window.location&&window.location.pathname.indexOf('/api/samco-proxy')===0){
+        origRep.call(window.history,window.history.state,'',INITIAL_ROUTE||'/');
+      }
+    }catch(e){}
+    function sanitizeHistoryUrl(url){
+      if(url===undefined||url===null||url==='')return undefined;
+      try{
+        var parsed=new URL(String(url),BASE_ORIGIN);
+        if(parsed.origin===BASE_ORIGIN||parsed.origin===APP_ORIGIN){
+          if(parsed.pathname.indexOf('/api/samco-proxy')===0){
+            var inner=parsed.searchParams.get('url');
+            if(inner){
+              var innerUrl=new URL(inner,BASE_ORIGIN);
+              return (innerUrl.pathname||'/')+innerUrl.search+innerUrl.hash;
+            }
+            return '/';
+          }
+          return (parsed.pathname||'/')+parsed.search+parsed.hash;
+        }
+      }catch(e){}
+      return undefined;
+    }
+    window.history.pushState=function(state,title,url){
+      try{
+        var clean=sanitizeHistoryUrl(url);
+        return clean!==undefined?origPush.call(window.history,state,title,clean):origPush.call(window.history,state,title);
+      }catch(e){}
+    };
+    window.history.replaceState=function(state,title,url){
+      try{
+        var clean=sanitizeHistoryUrl(url);
+        return clean!==undefined?origRep.call(window.history,state,title,clean):origRep.call(window.history,state,title);
+      }catch(e){}
+    };
+  }
   var origFetch=window.fetch;
   if(origFetch){
     window.fetch=function(input,init){
@@ -282,9 +320,24 @@ function rewriteHtmlForProxy(html, baseUrlObj, appOrigin) {
           init=Object.assign({},init);
           delete init.integrity;
         }
-        if(typeof input==='string'){input=toProxy(input);}
-        else if(input&&typeof URL!=='undefined'&&input instanceof URL){input=toProxy(input.href);}
-        else if(input&&typeof input.url==='string'){
+        var ck=__readVirtualCookies();
+        if(typeof input==='string'){
+          var pu=toProxy(input);
+          if(pu!==input&&pu.indexOf('/api/samco-proxy')!==-1){
+            var h=new Headers((init&&init.headers)||{});
+            if(ck&&!h.has('X-RF-Proxy-Cookie'))h.set('X-RF-Proxy-Cookie',ck);
+            init=Object.assign({},init,{headers:h,credentials:'same-origin'});
+          }
+          input=pu;
+        }else if(input&&typeof URL!=='undefined'&&input instanceof URL){
+          var pu2=toProxy(input.href);
+          if(pu2!==input.href&&pu2.indexOf('/api/samco-proxy')!==-1){
+            var h2=new Headers((init&&init.headers)||{});
+            if(ck&&!h2.has('X-RF-Proxy-Cookie'))h2.set('X-RF-Proxy-Cookie',ck);
+            init=Object.assign({},init,{headers:h2,credentials:'same-origin'});
+          }
+          input=pu2;
+        }else if(input&&typeof input.url==='string'){
           var nu=toProxy(input.url);
           if(nu!==input.url){
             var reqInit={
@@ -302,6 +355,9 @@ function rewriteHtmlForProxy(html, baseUrlObj, appOrigin) {
               if(init.signal)reqInit.signal=init.signal;
               if(init.body!==undefined)reqInit.body=init.body;
             }
+            if(ck&&nu.indexOf('/api/samco-proxy')!==-1&&!reqInit.headers.has('X-RF-Proxy-Cookie')){
+              reqInit.headers.set('X-RF-Proxy-Cookie',ck);
+            }
             if(reqInit.method!=='GET'&&reqInit.method!=='HEAD'&&reqInit.body===undefined&&input.body){
               return input.clone().arrayBuffer().then(function(buf){
                 reqInit.body=buf;
@@ -316,10 +372,33 @@ function rewriteHtmlForProxy(html, baseUrlObj, appOrigin) {
     };
   }
   var origXhrOpen=XMLHttpRequest.prototype.open;
+  var origXhrSetHdr=XMLHttpRequest.prototype.setRequestHeader;
+  var origXhrSend=XMLHttpRequest.prototype.send;
   XMLHttpRequest.prototype.open=function(method,url){
     var args=Array.prototype.slice.call(arguments);
-    try{if(typeof url==='string'){args[1]=toProxy(url);}}catch(e){}
+    try{
+      if(typeof url==='string'){
+        args[1]=toProxy(url);
+        this.__samcoUrl=args[1];
+      }
+      this.__samcoHdrs={};
+    }catch(e){}
     return origXhrOpen.apply(this,args);
+  };
+  XMLHttpRequest.prototype.setRequestHeader=function(k,v){
+    try{if(this.__samcoHdrs)this.__samcoHdrs[String(k).toLowerCase()]=true;}catch(e){}
+    return origXhrSetHdr.call(this,k,v);
+  };
+  XMLHttpRequest.prototype.send=function(body){
+    try{
+      if(this.__samcoUrl&&this.__samcoUrl.indexOf('/api/samco-proxy')!==-1){
+        var ck=__readVirtualCookies();
+        if(ck&&(!this.__samcoHdrs||!this.__samcoHdrs['x-rf-proxy-cookie'])){
+          origXhrSetHdr.call(this,'X-RF-Proxy-Cookie',ck);
+        }
+      }
+    }catch(e){}
+    return origXhrSend.call(this,body);
   };
   if(navigator&&typeof navigator.sendBeacon==='function'){
     var origBeacon=navigator.sendBeacon.bind(navigator);
@@ -333,16 +412,6 @@ function rewriteHtmlForProxy(html, baseUrlObj, appOrigin) {
       navigator.serviceWorker.getRegistrations=function(){return Promise.resolve([]);};
       try{Object.defineProperty(navigator.serviceWorker,'ready',{configurable:true,get:function(){return Promise.resolve(mockReg);}});}catch(e){}
     }catch(e){}
-  }
-  if(window.history){
-    var origPush=window.history.pushState;
-    var origRep=window.history.replaceState;
-    window.history.pushState=function(state,title,url){
-      try{return origPush.call(window.history,state,title,undefined);}catch(e){}
-    };
-    window.history.replaceState=function(state,title,url){
-      try{return origRep.call(window.history,state,title,undefined);}catch(e){}
-    };
   }
   var origWinOpen=window.open;
   if(origWinOpen){
@@ -363,19 +432,34 @@ function rewriteHtmlForProxy(html, baseUrlObj, appOrigin) {
     WrappedWS.CLOSED=OrigWS.CLOSED;
     window.WebSocket=WrappedWS;
   }
-  if(typeof URL!=='undefined'&&typeof URL.createObjectURL==='function'){
-    var origCreateObjUrl=URL.createObjectURL.bind(URL);
+  var origCreateObjUrl=(typeof URL!=='undefined'&&typeof URL.createObjectURL==='function')?URL.createObjectURL.bind(URL):null;
+  if(origCreateObjUrl){
     URL.createObjectURL=function(obj){
       try{
         if(obj&&typeof Blob!=='undefined'&&obj instanceof Blob){
           var t=String(obj.type||'').toLowerCase();
           if(t.indexOf('javascript')!==-1||t.indexOf('ecmascript')!==-1){
-            return origCreateObjUrl(new Blob([WORKER_SHIM,obj],{type:obj.type||'text/javascript'}));
+            var shimmed=origCreateObjUrl(new Blob([WORKER_SHIM,obj],{type:obj.type||'text/javascript'}));
+            __shimmedBlobs[shimmed]=true;
+            return shimmed;
           }
         }
       }catch(e){}
       return origCreateObjUrl(obj);
     };
+  }
+  function wrapWorkerUrl(url){
+    var raw=typeof url==='string'?url:(url&&url.href?url.href:'');
+    if(raw&&raw.indexOf('blob:')===0&&!__shimmedBlobs[raw]&&origCreateObjUrl){
+      var wrapped=origCreateObjUrl(new Blob([WORKER_SHIM+'\\nimportScripts('+JSON.stringify(raw)+');'],{type:'text/javascript'}));
+      __shimmedBlobs[wrapped]=true;
+      return wrapped;
+    }
+    var next=raw?toProxy(raw):url;
+    if(typeof next==='string'&&next.indexOf('/api/samco-proxy')!==-1){
+      next+=(next.indexOf('?')!==-1?'&':'?')+'__samco_worker=1';
+    }
+    return next;
   }
   if(window.Worker){
     var OrigWorker=window.Worker;
@@ -383,10 +467,7 @@ function rewriteHtmlForProxy(html, baseUrlObj, appOrigin) {
       if(typeof url==='string'&&url==='blob://'){
         return opts!==undefined?new OrigWorker(url,opts):new OrigWorker(url);
       }
-      var next=typeof url==='string'?toProxy(url):(url&&url.href?toProxy(url.href):url);
-      if(typeof next==='string'&&next.indexOf('/api/samco-proxy')!==-1){
-        next+=(next.indexOf('?')!==-1?'&':'?')+'__samco_worker=1';
-      }
+      var next=wrapWorkerUrl(url);
       return opts!==undefined?new OrigWorker(next,opts):new OrigWorker(next);
     };
     WrappedWorker.prototype=OrigWorker.prototype;
@@ -395,10 +476,7 @@ function rewriteHtmlForProxy(html, baseUrlObj, appOrigin) {
   if(window.SharedWorker){
     var OrigSharedWorker=window.SharedWorker;
     var WrappedSharedWorker=function(url,opts){
-      var next=typeof url==='string'?toProxy(url):(url&&url.href?toProxy(url.href):url);
-      if(typeof next==='string'&&next.indexOf('/api/samco-proxy')!==-1){
-        next+=(next.indexOf('?')!==-1?'&':'?')+'__samco_worker=1';
-      }
+      var next=wrapWorkerUrl(url);
       return opts!==undefined?new OrigSharedWorker(next,opts):new OrigSharedWorker(next);
     };
     WrappedSharedWorker.prototype=OrigSharedWorker.prototype;
@@ -578,7 +656,10 @@ export default async function handler(req, res) {
             }
         }
 
-        const isolatedCookies = extractPrefixedCookies(req.headers?.cookie, SAMCO_COOKIE_PREFIX);
+        const extraVirtualCookies = typeof req.headers?.['x-rf-proxy-cookie'] === 'string'
+            ? req.headers['x-rf-proxy-cookie']
+            : '';
+        const isolatedCookies = extractPrefixedCookies(req.headers?.cookie, SAMCO_COOKIE_PREFIX, extraVirtualCookies);
         if (isolatedCookies) {
             forwardHeaders['Cookie'] = isolatedCookies;
         }

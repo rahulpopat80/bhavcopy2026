@@ -181,7 +181,8 @@ export function rewritePrefixedSetCookies(setCookieList, prefix, isHttps, scopeP
                 lattr.startsWith('domain=') ||
                 lattr.startsWith('path=') ||
                 lattr.startsWith('samesite=') ||
-                lattr === 'secure'
+                lattr === 'secure' ||
+                lattr === 'partitioned'
             ) {
                 continue;
             }
@@ -191,6 +192,7 @@ export function rewritePrefixedSetCookies(setCookieList, prefix, isHttps, scopeP
         if (isHttps) {
             keptAttrs.push('Secure');
             keptAttrs.push('SameSite=None');
+            keptAttrs.push('Partitioned');
         } else {
             keptAttrs.push('SameSite=Lax');
         }

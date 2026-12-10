@@ -255,10 +255,18 @@ server.on('upgrade', (req, socket, head) => {
     return;
   }
 
+  // Port 5222 is frequently blocked on cloud/office firewalls; WhatsApp serves identical WS over 443
+  if (isWaWs && targetUrl.hostname === 'web.whatsapp.com' && targetUrl.port === '5222') {
+    targetUrl.port = '';
+  }
+
   const subProtocols = req.headers['sec-websocket-protocol']
     ? String(req.headers['sec-websocket-protocol']).split(',').map(p => p.trim()).filter(Boolean)
     : undefined;
-  const wsOrigin = isWaWs ? 'https://web.whatsapp.com' : 'https://web.samco.in';
+  const isSamcoTvWs = !isWaWs && (targetUrl.hostname === 'tv.samco.in' || targetUrl.hostname.startsWith('tvchartsws.'));
+  const wsOrigin = isWaWs
+    ? 'https://web.whatsapp.com'
+    : (isSamcoTvWs ? 'https://tv.samco.in' : 'https://web.samco.in');
   const upstreamHeaders = {
     Origin: wsOrigin,
     'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
@@ -277,7 +285,8 @@ server.on('upgrade', (req, socket, head) => {
   wss.handleUpgrade(req, socket, head, (clientWs) => {
     const upstreamWs = new WebSocket(targetUrl.href, subProtocols, {
       headers: upstreamHeaders,
-      maxPayload: 64 * 1024 * 1024
+      maxPayload: 64 * 1024 * 1024,
+      handshakeTimeout: 12000
     });
 
     const pendingMessages = [];
@@ -297,27 +306,33 @@ server.on('upgrade', (req, socket, head) => {
       return undefined;
     };
 
-    const closeBoth = (code, reason) => {
-      if (closed) return;
-      closed = true;
-      clearInterval(keepAliveTimer);
-      const validCode = safeCloseCode(code);
-      const reasonStr = reason ? String(reason).slice(0, 120) : undefined;
+    const closeSocketCleanly = (ws, validCode, reasonStr) => {
       try {
-        if (clientWs.readyState === WebSocket.OPEN || clientWs.readyState === WebSocket.CONNECTING) {
-          if (validCode !== undefined) clientWs.close(validCode, reasonStr);
-          else clientWs.close();
-        }
-      } catch (_) {}
-      try {
-        if (upstreamWs.readyState === WebSocket.OPEN || upstreamWs.readyState === WebSocket.CONNECTING) {
-          if (validCode !== undefined) upstreamWs.close(validCode, reasonStr);
-          else upstreamWs.close();
+        if (ws.readyState === WebSocket.OPEN) {
+          if (validCode !== undefined) ws.close(validCode, reasonStr);
+          else ws.close();
+        } else if (ws.readyState === WebSocket.CONNECTING) {
+          ws.terminate();
         }
       } catch (_) {}
     };
 
+    const closeBoth = (code, reason) => {
+      if (closed) return;
+      closed = true;
+      clearInterval(keepAliveTimer);
+      pendingMessages.length = 0;
+      const validCode = safeCloseCode(code);
+      const reasonStr = reason ? String(reason).slice(0, 120) : undefined;
+      closeSocketCleanly(clientWs, validCode, reasonStr);
+      closeSocketCleanly(upstreamWs, validCode, reasonStr);
+    };
+
     upstreamWs.on('open', () => {
+      if (closed || clientWs.readyState !== WebSocket.OPEN) {
+        closeSocketCleanly(upstreamWs, 1000, 'Client closed');
+        return;
+      }
       while (pendingMessages.length > 0) {
         const msg = pendingMessages.shift();
         if (upstreamWs.readyState === WebSocket.OPEN) {
@@ -327,12 +342,13 @@ server.on('upgrade', (req, socket, head) => {
     });
 
     upstreamWs.on('message', (data, isBinary) => {
-      if (clientWs.readyState === WebSocket.OPEN) {
+      if (!closed && clientWs.readyState === WebSocket.OPEN) {
         clientWs.send(data, { binary: isBinary });
       }
     });
 
     clientWs.on('message', (data, isBinary) => {
+      if (closed) return;
       if (upstreamWs.readyState === WebSocket.OPEN) {
         upstreamWs.send(data, { binary: isBinary });
       } else if (upstreamWs.readyState === WebSocket.CONNECTING) {
@@ -341,11 +357,18 @@ server.on('upgrade', (req, socket, head) => {
     });
 
     upstreamWs.on('unexpected-response', (_uReq, uRes) => {
-      console.warn(`[WS Proxy] Upstream rejected ${targetUrl.host} with HTTP ${uRes?.statusCode}`);
+      if (!closed) {
+        console.warn(`[WS Proxy] Upstream rejected ${targetUrl.host} with HTTP ${uRes?.statusCode}`);
+      }
       closeBoth(1011, 'Upstream rejected');
     });
     upstreamWs.on('error', (err) => {
-      console.warn(`[WS Proxy] Upstream error ${targetUrl.host}:`, err?.message || err);
+      const msg = String(err?.message || err || '');
+      // When the browser closes or reloads while upstream is still handshaking,
+      // terminating the connecting socket emits an expected close-before-open error.
+      if (!closed && !/closed before the connection was established/i.test(msg)) {
+        console.warn(`[WS Proxy] Upstream error ${targetUrl.host}:`, msg);
+      }
       closeBoth();
     });
     upstreamWs.on('close', (code, reason) => closeBoth(code, reason));

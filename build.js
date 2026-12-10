@@ -7,7 +7,10 @@ const staticFiles = [
   'app.js',
   'rf-option-chain.js',
   'rf-tanstack-grid.js',
+  'rf-i18n.js',
   'rf-tradingview-charts.js',
+  'ai-charts-engine.js',
+  'rf-ai-charts.js',
   'rf-terminal-ui.js',
   'rf-auth-admin.js',
   'style.css',
@@ -15,6 +18,10 @@ const staticFiles = [
   'manifest.json',
   'icon.png',
   'logo.png',
+  'pwa-192x192.png',
+  'pwa-512x512.png',
+  'pwa-maskable-512x512.png',
+  'apple-touch-icon.png',
 ];
 
 fs.mkdirSync(publicDir, { recursive: true });

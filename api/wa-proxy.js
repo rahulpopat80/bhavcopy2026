@@ -146,6 +146,9 @@ function buildWorkerProxyShim(appOrigin) {
         resolved=new URL((resolved.protocol==='https:'?'wss://':'ws://')+resolved.host+resolved.pathname+resolved.search);
       }
       if((resolved.protocol==='wss:'||resolved.protocol==='ws:')&&isAllowedHost(resolved.hostname)&&appOrig){
+        if(resolved.hostname==='web.whatsapp.com'&&resolved.port==='5222'){
+          resolved.port='';
+        }
         var appUrl=new URL(appOrig);
         var proto=appUrl.protocol==='https:'?'wss://':'ws://';
         return proto+appUrl.host+'/api/wa-ws?url='+encodeURIComponent(resolved.href);
@@ -316,6 +319,9 @@ function rewriteHtmlForProxy(html, baseUrlObj, appOrigin) {
         resolved=new URL((resolved.protocol==='https:'?'wss://':'ws://')+resolved.host+resolved.pathname+resolved.search);
       }
       if((resolved.protocol==='wss:'||resolved.protocol==='ws:')&&isAllowedHost(resolved.hostname)){
+        if(resolved.hostname==='web.whatsapp.com'&&resolved.port==='5222'){
+          resolved.port='';
+        }
         var proto=window.location.protocol==='https:'?'wss://':'ws://';
         return proto+window.location.host+'/api/wa-ws?url='+encodeURIComponent(resolved.href);
       }
@@ -466,19 +472,44 @@ function rewriteHtmlForProxy(html, baseUrlObj, appOrigin) {
     WrappedWS.CLOSED=OrigWS.CLOSED;
     window.WebSocket=WrappedWS;
   }
-  if(typeof URL!=='undefined'&&typeof URL.createObjectURL==='function'){
-    var origCreateObjUrl=URL.createObjectURL.bind(URL);
+  if(navigator&&navigator.storage&&typeof navigator.storage.persist==='function'){
+    var origPersist=navigator.storage.persist.bind(navigator.storage);
+    navigator.storage.persist=function(){
+      return origPersist().catch(function(){return false;});
+    };
+  }
+  var __shimmedWaBlobs={};
+  var origCreateObjUrl=(typeof URL!=='undefined'&&typeof URL.createObjectURL==='function')?URL.createObjectURL.bind(URL):null;
+  if(origCreateObjUrl){
     URL.createObjectURL=function(obj){
       try{
         if(obj&&typeof Blob!=='undefined'&&obj instanceof Blob){
           var t=String(obj.type||'').toLowerCase();
           if(t.indexOf('javascript')!==-1||t.indexOf('ecmascript')!==-1){
-            return origCreateObjUrl(new Blob([WORKER_SHIM,obj],{type:obj.type||'text/javascript'}));
+            var shimmed=origCreateObjUrl(new Blob([WORKER_SHIM,obj],{type:obj.type||'text/javascript'}));
+            __shimmedWaBlobs[shimmed]=true;
+            return shimmed;
           }
         }
       }catch(e){}
       return origCreateObjUrl(obj);
     };
+  }
+  function wrapWaWorkerUrl(url){
+    var raw=typeof url==='string'?url:(url&&url.href?url.href:'');
+    if(raw&&raw.indexOf('blob:')===0&&!__shimmedWaBlobs[raw]&&origCreateObjUrl){
+      var wrapped=origCreateObjUrl(new Blob([WORKER_SHIM+'\\nimportScripts('+JSON.stringify(raw)+');'],{type:'text/javascript'}));
+      __shimmedWaBlobs[wrapped]=true;
+      return wrapped;
+    }
+    if(raw&&raw.indexOf('worker_type=MODULE')!==-1){
+      raw=raw.replace(/worker_type=MODULE/g,'worker_type=CLASSIC');
+    }
+    var next=raw?toProxy(raw):url;
+    if(typeof next==='string'&&next.indexOf('/api/wa-proxy')!==-1){
+      next+=(next.indexOf('?')!==-1?'&':'?')+'__wa_worker=1';
+    }
+    return next;
   }
   if(window.Worker){
     var OrigWorker=window.Worker;
@@ -486,14 +517,7 @@ function rewriteHtmlForProxy(html, baseUrlObj, appOrigin) {
       if(typeof url==='string'&&url==='blob://'){
         throw new DOMException('Classic worker forced for proxy','SyntaxError');
       }
-      var raw=typeof url==='string'?url:(url&&url.href?url.href:'');
-      if(raw&&raw.indexOf('worker_type=MODULE')!==-1){
-        raw=raw.replace(/worker_type=MODULE/g,'worker_type=CLASSIC');
-      }
-      var next=raw?toProxy(raw):url;
-      if(typeof next==='string'&&next.indexOf('/api/wa-proxy')!==-1){
-        next+=(next.indexOf('?')!==-1?'&':'?')+'__wa_worker=1';
-      }
+      var next=wrapWaWorkerUrl(url);
       var nextOpts=opts;
       if(opts&&opts.type==='module'){
         nextOpts=Object.assign({},opts,{type:'classic'});
@@ -509,14 +533,7 @@ function rewriteHtmlForProxy(html, baseUrlObj, appOrigin) {
       if(typeof url==='string'&&url==='blob://'){
         throw new DOMException('Classic worker forced for proxy','SyntaxError');
       }
-      var raw=typeof url==='string'?url:(url&&url.href?url.href:'');
-      if(raw&&raw.indexOf('worker_type=MODULE')!==-1){
-        raw=raw.replace(/worker_type=MODULE/g,'worker_type=CLASSIC');
-      }
-      var next=raw?toProxy(raw):url;
-      if(typeof next==='string'&&next.indexOf('/api/wa-proxy')!==-1){
-        next+=(next.indexOf('?')!==-1?'&':'?')+'__wa_worker=1';
-      }
+      var next=wrapWaWorkerUrl(url);
       var nextOpts=opts;
       if(opts&&opts.type==='module'){
         nextOpts=Object.assign({},opts,{type:'classic'});

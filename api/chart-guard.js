@@ -108,33 +108,338 @@ export function sanitizeCandleSeriesOutliers(candles) {
         });
     }
 
+    if (cleaned.length < 5) return cleaned;
+
+    // Step 3: Clamp isolated freak intraday wick spikes (e.g., transient COMEX/MCX feed glitches shooting 1%+ above a flat candle body)
+    // while preserving genuine market breakouts and volatile candles where adjacent bars confirm the move.
+    const spacings = [];
+    for (let i = 1; i < Math.min(cleaned.length, 30); i++) {
+        const dt = cleaned[i].time - cleaned[i - 1].time;
+        if (dt > 0) spacings.push(dt);
+    }
+    const medSpacing = computeMedian(spacings);
+    const isIntraday = !Number.isFinite(medSpacing) || medSpacing < 86400;
+
+    if (isIntraday) {
+        const m = cleaned.length;
+        const maxContGap = Number.isFinite(medSpacing) && medSpacing > 0 ? medSpacing * 4 : 1800;
+
+        // Pass 3a: Repair impossible giant intraday candle bodies / disconnected opens & closes
+        // (including multi-bar flat-ceiling scale-mismatch towers like 2 consecutive giant red bars
+        // opening +1% above prev.close and immediately closing back at prev.close)
+        for (let i = 0; i < m; i++) {
+            const cur = cleaned[i];
+            const prev = i > 0 ? cleaned[i - 1] : null;
+            const next = i + 1 < m ? cleaned[i + 1] : null;
+            const winStart = Math.max(0, i - 10);
+            const winEnd = Math.min(m - 1, i + 10);
+            const neighborRanges = [];
+            for (let j = winStart; j <= winEnd; j++) {
+                if (j === i) continue;
+                const r = cleaned[j].high - cleaned[j].low;
+                if (Number.isFinite(r) && r > 0) neighborRanges.push(r);
+            }
+            const refPrice = (prev && prev.close > 0) ? prev.close : ((cur.open + cur.close) / 2);
+            const rawMedRange = computeMedian(neighborRanges);
+            const medRange = Number.isFinite(rawMedRange) && rawMedRange > 0
+                ? Math.max(rawMedRange, refPrice * 0.0004)
+                : refPrice * 0.0012;
+
+            if (medRange / refPrice > 0.025) continue;
+
+            const isPrevContinuous = Boolean(prev && (cur.time - prev.time) > 0 && (cur.time - prev.time) <= maxContGap);
+            const isNextContinuous = Boolean(next && (next.time - cur.time) > 0 && (next.time - cur.time) <= maxContGap);
+            const maxOpenGap = Math.max(medRange * 3.2, refPrice * 0.0045);
+            const maxBodyJump = Math.max(medRange * 4.8, refPrice * 0.009);
+
+            if (isPrevContinuous) {
+                const openJump = Math.abs(cur.open - prev.close);
+                const closeJump = Math.abs(cur.close - prev.close);
+
+                // Glitched disconnected open with normal close (giant solid tower hanging up/down from prev.close)
+                if (openJump > maxOpenGap && closeJump <= Math.max(medRange * 3.0, refPrice * 0.0045)) {
+                    const prevOpenWasLow = cur.open < cur.close;
+                    cur.open = prev.close;
+                    if (prevOpenWasLow && cur.low < Math.min(cur.open, cur.close) - medRange * 1.5) {
+                        cur.low = Math.min(cur.open, cur.close);
+                    }
+                    if (!prevOpenWasLow && cur.high > Math.max(cur.open, cur.close) + medRange * 1.5) {
+                        cur.high = Math.max(cur.open, cur.close);
+                    }
+                } else if (closeJump > maxBodyJump && openJump <= maxOpenGap) {
+                    // Normal open with isolated glitched close that immediately reverts (or extreme last-bar glitch)
+                    const nextReverted = isNextContinuous && Math.abs(next.close - prev.close) <= maxOpenGap;
+                    const extremeLastBar = (i === m - 1) && closeJump > Math.max(medRange * 6.0, refPrice * 0.015);
+                    if (nextReverted || extremeLastBar) {
+                        const prevCloseWasHigh = cur.close > cur.open;
+                        cur.close = cur.open;
+                        if (prevCloseWasHigh) cur.high = Math.max(cur.open, cur.close);
+                        else cur.low = Math.min(cur.open, cur.close);
+                    }
+                } else if (openJump > maxBodyJump && closeJump > maxBodyJump && isNextContinuous) {
+                    // Entire isolated bar shifted far off-scale while prev & next stayed together
+                    if (Math.abs(next.close - prev.close) <= maxOpenGap) {
+                        cur.open = prev.close;
+                        cur.close = (prev.close + next.open) / 2;
+                        cur.high = Math.max(cur.open, cur.close);
+                        cur.low = Math.min(cur.open, cur.close);
+                    }
+                }
+            }
+            cur.high = Math.max(cur.high, cur.open, cur.close);
+            cur.low = Math.min(cur.low, cur.open, cur.close);
+        }
+
+        // Pass 3b: Clamp freak intraday wick spikes (using neighbor BODY confirmation so consecutive fake wicks never confirm each other)
+        for (let i = 0; i < m; i++) {
+            const cur = cleaned[i];
+            const prev = i > 0 ? cleaned[i - 1] : null;
+            const next = i + 1 < m ? cleaned[i + 1] : null;
+            const bodyTop = Math.max(cur.open, cur.close);
+            const bodyBot = Math.min(cur.open, cur.close);
+            const bodyRef = (cur.open + cur.close) / 2;
+            const body = Math.max(0, bodyTop - bodyBot);
+
+            const winStart = Math.max(0, i - 10);
+            const winEnd = Math.min(m - 1, i + 10);
+            const neighborRanges = [];
+            for (let j = winStart; j <= winEnd; j++) {
+                if (j === i) continue;
+                const r = cleaned[j].high - cleaned[j].low;
+                if (Number.isFinite(r) && r > 0) neighborRanges.push(r);
+            }
+            const rawMedRange = computeMedian(neighborRanges);
+            const medRange = Number.isFinite(rawMedRange) && rawMedRange > 0
+                ? Math.max(rawMedRange, bodyRef * 0.0004)
+                : bodyRef * 0.0012;
+
+            // Only apply tight intraday wick guard when surrounding bars are normal intraday volatility (< 2.5%)
+            if (medRange / bodyRef > 0.025) continue;
+
+            const maxNormalWick = Math.max(medRange * 3.0, body * 3.5, bodyRef * 0.0025);
+            const clampWickCap = Math.max(medRange * 1.25, body * 1.0, bodyRef * 0.001);
+
+            const upperWick = cur.high - bodyTop;
+            if (upperWick > maxNormalWick) {
+                const confirmLevel = bodyTop + upperWick * 0.40;
+                const prevConfirmed = prev && Math.max(prev.open, prev.close) >= confirmLevel;
+                const nextConfirmed = next && Math.max(next.open, next.close) >= confirmLevel;
+                if (!prevConfirmed && !nextConfirmed) {
+                    cur.high = bodyTop + Math.min(upperWick, clampWickCap);
+                }
+            }
+
+            const lowerWick = bodyBot - cur.low;
+            if (lowerWick > maxNormalWick) {
+                const confirmLevel = bodyBot - lowerWick * 0.40;
+                const prevConfirmed = prev && Math.min(prev.open, prev.close) <= confirmLevel;
+                const nextConfirmed = next && Math.min(next.open, next.close) <= confirmLevel;
+                if (!prevConfirmed && !nextConfirmed) {
+                    cur.low = Math.max(bodyRef * 0.5, bodyBot - Math.min(lowerWick, clampWickCap));
+                }
+            }
+        }
+    }
+
     return cleaned;
+}
+
+/**
+ * Pure automatic expiry rollover resolver used across NIFTY 50, SENSEX, BANK NIFTY,
+ * GOLD, GOLD MINI, SILVER, SILVER MINI, COMEX GOLD ($), and COMEX SILVER ($).
+ * Filters out any expired contracts (< todayIso) and automatically rolls to the
+ * active current-month contract whenever a saved expiry expires or disappears.
+ */
+export function resolveAutoRolloverContract(contracts, savedId, todayIso) {
+    const list = Array.isArray(contracts) ? contracts : [];
+    const today = String(todayIso || '').trim();
+    const isIso = (v) => /^\d{4}-\d{2}-\d{2}$/.test(String(v || '').trim());
+
+    const activeContracts = list.filter(c => {
+        if (!c) return false;
+        const exp = String(c.expiry || c.id || '').trim();
+        if (isIso(exp) && today && exp < today) return false;
+        return true;
+    });
+
+    if (activeContracts.length === 0) {
+        return { contract: list[0] || null, activeContracts: list, rolledOver: false };
+    }
+
+    const savedClean = String(savedId || '').trim();
+    const savedExpired = isIso(savedClean) && today && savedClean < today;
+    if (!savedClean || savedClean === 'AUTO' || savedExpired) {
+        return {
+            contract: activeContracts[0],
+            activeContracts,
+            rolledOver: Boolean(savedExpired)
+        };
+    }
+
+    const matched = activeContracts.find(c => String(c.id) === savedClean || String(c.expiry) === savedClean);
+    if (matched) {
+        return { contract: matched, activeContracts, rolledOver: false };
+    }
+
+    // Saved contract is no longer active -> auto-roll to the new current-month contract
+    return {
+        contract: activeContracts[0],
+        activeContracts,
+        rolledOver: true
+    };
+}
+
+/**
+ * Orders MCX commodity contracts so official standard benchmark contracts
+ * (e.g. GOLD 1kg / SILVER 30kg) ALWAYS come before Mini contracts (GOLDM / SILVERM),
+ * even when a Mini contract has an earlier expiry date.
+ * Within benchmark and within Mini, contracts are ordered by earliest expiry ascending.
+ */
+export function orderMcxContractsBenchmarkFirst(contracts, baseSymbol = 'GOLD') {
+    const base = String(baseSymbol || '').trim().toUpperCase();
+    const list = Array.isArray(contracts) ? contracts : [];
+    const byKey = new Map();
+
+    for (let i = 0; i < list.length; i++) {
+        const c = list[i];
+        if (!c) continue;
+        const price = Number(c.price);
+        const expiry = String(c.expiry || c.id || '').trim();
+        if (!Number.isFinite(price) || price <= 0 || !expiry) continue;
+        const contractSymbol = String(c.contractSymbol || base).trim().toUpperCase();
+        const isStandard = contractSymbol === base;
+        const isTen = contractSymbol === `${base}TEN`;
+        // Deduplicate: if both standard & mini/ten exist on the exact same expiry date, keep standard benchmark
+        const existing = byKey.get(expiry);
+        if (!existing || (isStandard && !existing._isStandard)) {
+            byKey.set(expiry, { ...c, contractSymbol, expiry, _isStandard: isStandard, _isTen: isTen });
+        }
+    }
+
+    const ordered = Array.from(byKey.values()).sort((a, b) => {
+        if (a._isStandard !== b._isStandard) return a._isStandard ? -1 : 1;
+        return a.expiry.localeCompare(b.expiry);
+    });
+
+    let markedCurrent = false;
+    return ordered.map(({ _isStandard, _isTen, ...rest }) => {
+        const isCurrentBenchmark = !markedCurrent && (_isStandard || ordered.every(x => !x._isStandard));
+        if (isCurrentBenchmark) markedCurrent = true;
+        const label = _isStandard
+            ? (isCurrentBenchmark ? `${rest.expiry} ★` : rest.expiry)
+            : (_isTen ? `${rest.expiry} (10g)` : `${rest.expiry} (Mini)`);
+        return {
+            ...rest,
+            id: rest.expiry,
+            label,
+            isCurrentBenchmark
+        };
+    });
+}
+
+/**
+ * Pure real-time MCX live tick engine:
+ * - Always snaps immediately to exact official MCX trade price whenever MCX prints a new trade (`mcxChanged`).
+ * - While MCX is OPEN, applies live international bullion (XAU/USD or XAG/USD) × USD/INR micro-delta
+ *   between official MCX prints (clamped strictly within ±0.35% of the official MCX print and softly
+ *   bounded by live MCX bid/ask when available), so Gold & Silver update live every second without ever
+ *   drifting away from the real MCX current-expiry price.
+ * - When MCX is CLOSED, returns exact official MCX last traded close with zero drift.
+ */
+export function computeLiveMcxParityTick({
+    mcxPrice,
+    mcxPrevClose,
+    mcxBid,
+    mcxAsk,
+    mcxState,
+    basePrice,
+    baseFactor,
+    currentFactor,
+    mcxChanged,
+    maxDriftPct = 0.0035
+}) {
+    const officialPrice = Number(mcxPrice);
+    if (!Number.isFinite(officialPrice) || officialPrice <= 0) return null;
+    const prev = (Number.isFinite(Number(mcxPrevClose)) && Number(mcxPrevClose) > 0)
+        ? Number(mcxPrevClose)
+        : officialPrice;
+
+    if (String(mcxState || '').toUpperCase() !== 'OPEN' || mcxChanged) {
+        const snapped = Math.round(officialPrice);
+        const chg = Math.round((snapped - prev) * 100) / 100;
+        const pct = prev > 0 ? Math.round((chg / prev) * 10000) / 100 : 0;
+        return { price: snapped, prevClose: prev, change: chg, changePercent: pct, mode: mcxChanged ? 'MCX_PRINT' : 'MCX_CLOSED' };
+    }
+
+    const anchorPrice = (Number.isFinite(Number(basePrice)) && Number(basePrice) > 0) ? Number(basePrice) : officialPrice;
+    const bFac = Number(baseFactor);
+    const cFac = Number(currentFactor);
+    let livePrice = anchorPrice;
+
+    if (Number.isFinite(bFac) && bFac > 0 && Number.isFinite(cFac) && cFac > 0) {
+        const rawRatio = cFac / bFac;
+        if (Number.isFinite(rawRatio) && Math.abs(rawRatio - 1) <= 0.02) {
+            const clampedRatio = Math.max(1 - maxDriftPct, Math.min(1 + maxDriftPct, rawRatio));
+            livePrice = anchorPrice * clampedRatio;
+        }
+    }
+
+    // If live MCX orderbook bid/ask is tight and valid, keep parity anchored near the real MCX book spread
+    const bid = Number(mcxBid);
+    const ask = Number(mcxAsk);
+    if (Number.isFinite(bid) && Number.isFinite(ask) && bid > 0 && ask >= bid) {
+        const spreadPct = (ask - bid) / anchorPrice;
+        if (spreadPct <= 0.01) {
+            const bookLow = Math.min(anchorPrice, bid) - anchorPrice * 0.0015;
+            const bookHigh = Math.max(anchorPrice, ask) + anchorPrice * 0.0015;
+            livePrice = Math.max(bookLow, Math.min(bookHigh, livePrice));
+        }
+    }
+
+    const rounded = Math.round(livePrice);
+    const chg = Math.round((rounded - prev) * 100) / 100;
+    const pct = prev > 0 ? Math.round((chg / prev) * 10000) / 100 : 0;
+    return { price: rounded, prevClose: prev, change: chg, changePercent: pct, mode: 'MCX_LIVE_PARITY' };
 }
 
 /**
  * Resolves INR metal (GOLD_INR / SILVER_INR) scaling factor, livePrice, and prevClose
  * with multi-tier fallbacks so USD COMEX candles are NEVER returned unscaled for INR symbols.
+ * Prefers live MCX benchmark snapshot (`snapItem`) when available so candles stay 100% locked
+ * to the Market Ribbon & WebSocket stream.
  */
 export function resolveInrMetalScaling({
     symbol,
     comexRef,
     mcxRes,
     snapItem,
+    lastKnownInrPrice,
     liveFxPrice,
     snapUsdInrPrice,
     yahooFxPrice,
     metaPrevClose
 }) {
-    const isGold = symbol === 'GOLD_INR';
+    const symUpper = String(symbol || '').toUpperCase();
+    const isGold = symUpper === 'GOLD_INR' || symUpper === 'GOLDM_INR';
     const gramsMultiplier = isGold ? (10 / 31.1034768) : (1000 / 31.1034768);
+    const indiaDutyMultiplier = 1.092; // India customs duty + GST landed parity (matches live-market.js)
     const refUsd = Number(comexRef);
 
-    // 1. Best live INR price (MCX direct -> live-market snapshot which includes MCX/IBJA/FX parity)
-    const mcxPrice = Number(mcxRes?.price);
+    // 1. Best live INR price: prefer authoritative live-market MCX benchmark snapshot first,
+    //    then direct MCX benchmark probe, then recent last-known MCX anchor so transient hiccups
+    //    NEVER drop scale by ~8.5% to duty-free COMEX parity!
     const snapPrice = Number(snapItem?.price);
-    const bestInrPrice = (Number.isFinite(mcxPrice) && mcxPrice > 0)
-        ? mcxPrice
-        : ((Number.isFinite(snapPrice) && snapPrice > 0) ? snapPrice : null);
+    const snapSource = String(snapItem?.source || '');
+    const snapIsMcx = Number.isFinite(snapPrice) && snapPrice > 0 && /MCX/i.test(snapSource);
+    const mcxPrice = Number(mcxRes?.price);
+    const cachedInr = Number(lastKnownInrPrice);
+    const bestInrPrice = snapIsMcx
+        ? snapPrice
+        : ((Number.isFinite(mcxPrice) && mcxPrice > 0)
+            ? mcxPrice
+            : ((Number.isFinite(snapPrice) && snapPrice > 0)
+                ? snapPrice
+                : ((Number.isFinite(cachedInr) && cachedInr > 0) ? cachedInr : null)));
 
     // 2. Best USD/INR FX rate
     const fxCandidates = [liveFxPrice, snapUsdInrPrice, yahooFxPrice];
@@ -154,21 +459,23 @@ export function resolveInrMetalScaling({
         scaleFactor = bestInrPrice / refUsd;
         resolvedLivePrice = bestInrPrice;
     } else if (fxRate) {
-        scaleFactor = fxRate * gramsMultiplier;
+        scaleFactor = fxRate * gramsMultiplier * indiaDutyMultiplier;
         resolvedLivePrice = (Number.isFinite(refUsd) && refUsd > 0) ? refUsd * scaleFactor : null;
     } else {
-        // Absolute last-resort safe parity fallback so USD prices never leak into an INR chart
+        // Absolute last-resort safe landed parity fallback so USD prices never leak into an INR chart
         const safeFallbackFx = 85.0;
-        scaleFactor = safeFallbackFx * gramsMultiplier;
+        scaleFactor = safeFallbackFx * gramsMultiplier * indiaDutyMultiplier;
         resolvedLivePrice = (Number.isFinite(refUsd) && refUsd > 0) ? refUsd * scaleFactor : null;
     }
 
     // 3. Resolve INR prevClose (NEVER return unscaled USD prevClose!)
-    const mcxPrev = Number(mcxRes?.prevClose);
     const snapPrev = Number(snapItem?.prevClose);
+    const mcxPrev = Number(mcxRes?.prevClose);
     const metaPrevNum = Number(metaPrevClose);
     let resolvedPrevClose = null;
-    if (Number.isFinite(mcxPrev) && mcxPrev > 0 && isPriceScaleConsistent(mcxPrev, resolvedLivePrice, 0.5, 2.0)) {
+    if (snapIsMcx && Number.isFinite(snapPrev) && snapPrev > 0 && isPriceScaleConsistent(snapPrev, resolvedLivePrice, 0.5, 2.0)) {
+        resolvedPrevClose = snapPrev;
+    } else if (Number.isFinite(mcxPrev) && mcxPrev > 0 && isPriceScaleConsistent(mcxPrev, resolvedLivePrice, 0.5, 2.0)) {
         resolvedPrevClose = mcxPrev;
     } else if (Number.isFinite(snapPrev) && snapPrev > 0 && isPriceScaleConsistent(snapPrev, resolvedLivePrice, 0.5, 2.0)) {
         resolvedPrevClose = snapPrev;
@@ -184,3 +491,4 @@ export function resolveInrMetalScaling({
         prevClose: resolvedPrevClose
     };
 }
+
