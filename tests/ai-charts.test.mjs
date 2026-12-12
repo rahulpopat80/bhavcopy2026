@@ -429,14 +429,22 @@ test('enforces 500-1000 pt on Gold/Silver, 300-500 pt on SENSEX, and 50-100 pt o
     let p = 158000;
     for (let i = 0; i < 150; i++) {
         let delta = 0;
-        if (i < 35) delta = -190 + Math.sin(i) * 35;
-        else if (i < 95) delta = 260 + Math.cos(i * 0.25) * 40;
-        else delta = -270 + Math.sin(i * 0.25) * 40;
+        let vol = 2000;
+        if (i < 35) {
+            delta = -190 + Math.sin(i) * 35;
+            vol = 2000;
+        } else if (i < 95) {
+            delta = 260 + Math.cos(i * 0.25) * 40;
+            vol = 4200; // volume surge during breakout
+        } else {
+            delta = -270 + Math.sin(i * 0.25) * 40;
+            vol = 4500;
+        }
         const open = p;
         const close = p + delta;
         const high = Math.max(open, close) + 85;
         const low = Math.min(open, close) - 85;
-        bigMoveSilver.push({ time: t + i * 300, open, high, low, close, volume: 2800 });
+        bigMoveSilver.push({ time: t + i * 300, open, high, low, close, volume: vol });
         p = close;
     }
     const bigRes = engine.generateAiChartSignals(bigMoveSilver, {
@@ -695,7 +703,7 @@ test('buildOptionSuggestionPlan derives live ATM CE/PE option pricing for NIFTY,
         sl1: 128520,
         sl2: 128100
     };
-    assert.equal(engine.getOptionStrikeStep('GOLDM_INR', goldmOc, 129040), 1000);
+    assert.equal(engine.getOptionStrikeStep('GOLDM_INR', goldmOc, 129040), 500);
     const goldmPlan = engine.buildOptionSuggestionPlan(goldmBuySig, goldmOc, 'GOLDM_INR', 'GOLDM');
     assert.equal(goldmPlan.optType, 'CE');
     assert.equal(goldmPlan.contractLabel, 'GOLDM 1,29,000 CE');
@@ -1477,5 +1485,343 @@ test('computeDynamicTargetPlan & buildOptionSuggestionPlan produce unique setup-
     assert.ok(basisSnappedPlan.optPts2 > basisSnappedPlan.optPts1 && basisSnappedPlan.optPts2 <= 750,
         `Basis-snapped historical Silver optPts2 must reflect 900 pt move, got ${basisSnappedPlan.optPts2}`);
 });
+
+test('computeCandleAtmOptionOhlc returns accurate ATM Call & Put Open/High/Low/Close prices for any hovered candle', () => {
+    const { engine } = loadAiEngine();
+
+    const niftyOc = {
+        symbol: 'NIFTY',
+        currency: 'INR',
+        expiry: '2026-12-15',
+        spotPrice: 25719.45,
+        atmStrike: 25700,
+        rows: [
+            { strike: 25650, ceLtp: 215.2, peLtp: 112.4, isAtm: false },
+            { strike: 25700, ceLtp: 180.7, peLtp: 137.3, isAtm: true },
+            { strike: 25750, ceLtp: 151.1, peLtp: 165.8, isAtm: false }
+        ]
+    };
+
+    // 1. Live NIFTY green candle closing at exact OC spot (25719.45) -> ATM 25,700 CE & PE Close match OC LTP
+    const liveBar = { open: 25695, high: 25748, low: 25680, close: 25719.45 };
+    const liveOhlc = engine.computeCandleAtmOptionOhlc(liveBar, niftyOc, '^NSEI', 25719.45, 'NIFTY');
+    assert.equal(liveOhlc.atmStrike, 25700);
+    assert.equal(liveOhlc.ceLabel, 'NIFTY 25,700 CE');
+    assert.equal(liveOhlc.peLabel, 'NIFTY 25,700 PE');
+    assert.equal(liveOhlc.expiryTag, '15DEC2026');
+    assert.equal(liveOhlc.isLiveOc, true);
+    assert.equal(liveOhlc.ce.close, 180.7);
+    assert.equal(liveOhlc.pe.close, 137.3);
+    assert.ok(liveOhlc.ce.low <= liveOhlc.ce.open && liveOhlc.ce.open <= liveOhlc.ce.close && liveOhlc.ce.close <= liveOhlc.ce.high,
+        'CE OHLC on bullish candle must satisfy low <= open <= close <= high');
+    assert.ok(liveOhlc.pe.low <= liveOhlc.pe.close && liveOhlc.pe.close <= liveOhlc.pe.open && liveOhlc.pe.open <= liveOhlc.pe.high,
+        'PE OHLC on bullish candle must move inversely (low <= close <= open <= high)');
+    assert.ok(liveOhlc.ce.diff > 0 && liveOhlc.pe.diff < 0);
+
+    // 2. Earlier NIFTY candle trading around 25,920 -> ATM snaps to 25,900 (ATM when that candle formed!)
+    const histBar = { open: 25895, high: 25945, low: 25885, close: 25920 };
+    const histOhlc = engine.computeCandleAtmOptionOhlc(histBar, niftyOc, '^NSEI', 25719.45, 'NIFTY');
+    assert.equal(histOhlc.atmStrike, 25900);
+    assert.equal(histOhlc.ceLabel, 'NIFTY 25,900 CE');
+    assert.equal(histOhlc.peLabel, 'NIFTY 25,900 PE');
+    assert.ok(histOhlc.ce.close > 150 && histOhlc.ce.close < 220, `Historical ATM CE should stay ATM-calibrated, got ${histOhlc.ce.close}`);
+    assert.ok(histOhlc.pe.close > 110 && histOhlc.pe.close < 180, `Historical ATM PE should stay ATM-calibrated, got ${histOhlc.pe.close}`);
+    assert.ok(histOhlc.ce.low <= Math.min(histOhlc.ce.open, histOhlc.ce.close) && histOhlc.ce.high >= Math.max(histOhlc.ce.open, histOhlc.ce.close));
+    assert.ok(histOhlc.pe.low <= Math.min(histOhlc.pe.open, histOhlc.pe.close) && histOhlc.pe.high >= Math.max(histOhlc.pe.open, histOhlc.pe.close));
+
+    // 3. Bearish MCX SILVERM candle -> CE drops while PE rises sharply
+    const silvermOc = {
+        symbol: 'SILVERM',
+        currency: 'INR',
+        expiry: '2026-12-28',
+        spotPrice: 161100,
+        atmStrike: 161000,
+        rows: [
+            { strike: 160000, ceLtp: 7320, peLtp: 6180, isAtm: false },
+            { strike: 161000, ceLtp: 6800, peLtp: 6697, isAtm: true },
+            { strike: 162000, ceLtp: 6290, peLtp: 7240, isAtm: false }
+        ]
+    };
+    const bearSilverBar = { open: 161240, high: 161360, low: 160720, close: 160840 };
+    const silverOhlc = engine.computeCandleAtmOptionOhlc(bearSilverBar, silvermOc, 'SILVERM_INR', 161100, 'SILVERM');
+    assert.equal(silverOhlc.atmStrike, 161000);
+    assert.equal(silverOhlc.optDecimals, 0);
+    assert.ok(silverOhlc.ce.diff < 0, 'CE must finish negative on red Silver Mini candle');
+    assert.ok(silverOhlc.pe.diff > 0, 'PE must finish positive on red Silver Mini candle');
+    assert.ok(silverOhlc.pe.high >= silverOhlc.pe.close && silverOhlc.pe.open >= silverOhlc.pe.low);
+
+    // 4. Far-month futures chart (>5% basis over live OC) translates seamlessly to active OC strike
+    const farFutBar = { open: 173240, high: 173360, low: 172720, close: 172840 };
+    const farOhlc = engine.computeCandleAtmOptionOhlc(farFutBar, silvermOc, 'SILVERM_INR', 173100, 'SILVERM');
+    assert.equal(farOhlc.atmStrike, 161000);
+    assert.ok(farOhlc.pe.close > 6500 && farOhlc.pe.close < 7500);
+});
+
+test('resolveStampedCandleAtmOptionOhlc permanently freezes closed candles and exports exact Grid 2x2 defaults', () => {
+    const { engine } = loadAiEngine();
+    assert.deepEqual(
+        Array.from(engine.GRID_DEFAULT_SYMBOLS),
+        ['SENSEX', 'NIFTY', 'SILVERM', 'GOLDM'],
+        'Grid (2x2) default panes must be Top-Left SENSEX, Top-Right NIFTY, Bottom-Left SILVERM, Bottom-Right GOLDM'
+    );
+
+    engine.clearCandleOptionStamps();
+    const key = engine.buildCandleOptStampCacheKey({ chartSymbol: '^NSEI', interval: '5m', expiry: '2026-12-15' });
+    const stampMap = engine.loadCandleOptionStampMap(key);
+
+    const ocAtStamp = {
+        symbol: 'NIFTY',
+        currency: 'INR',
+        expiry: '2026-12-15',
+        spotPrice: 25650,
+        atmStrike: 25650,
+        rows: [
+            { strike: 25600, ceLtp: 192.0, peLtp: 112.0, isAtm: false },
+            { strike: 25650, ceLtp: 155.4, peLtp: 146.4, isAtm: true },
+            { strike: 25700, ceLtp: 121.0, peLtp: 185.0, isAtm: false }
+        ]
+    };
+
+    const closedBar = { time: 1796960700, open: 25590.35, high: 25645.75, low: 25551.55, close: 25637.70 };
+    const first = engine.resolveStampedCandleAtmOptionOhlc({
+        bar: closedBar,
+        barTimeSec: closedBar.time,
+        stampMap,
+        stampStorageKey: key,
+        ocData: ocAtStamp,
+        chartSymbol: '^NSEI',
+        liveSpot: 25650,
+        ocSymbol: 'NIFTY',
+        isClosedBar: true,
+        persist: true
+    });
+    assert.ok(first.stampedOhlc, 'Should stamp closed candle ATM Call & Put OHLC');
+    assert.equal(first.stampedOhlc.locked, true);
+
+    // Later live market moves +250 pts and Option Chain prices completely change!
+    const ocMuchLater = {
+        symbol: 'NIFTY',
+        currency: 'INR',
+        expiry: '2026-12-15',
+        spotPrice: 25900,
+        atmStrike: 25900,
+        rows: [
+            { strike: 25650, ceLtp: 340.0, peLtp: 48.0, isAtm: false },
+            { strike: 25900, ceLtp: 148.0, peLtp: 138.0, isAtm: true }
+        ]
+    };
+
+    const second = engine.resolveStampedCandleAtmOptionOhlc({
+        bar: closedBar,
+        barTimeSec: closedBar.time,
+        stampMap,
+        stampStorageKey: key,
+        ocData: ocMuchLater,
+        chartSymbol: '^NSEI',
+        liveSpot: 25900,
+        ocSymbol: 'NIFTY',
+        isClosedBar: true,
+        persist: true
+    });
+    assert.equal(second.didStamp, false, 'Already-stamped closed candle must NOT re-compute');
+    assert.deepEqual(second.stampedOhlc.ce, first.stampedOhlc.ce, 'Stamped closed candle CE O/H/L/C must stay 100% fixed');
+    assert.deepEqual(second.stampedOhlc.pe, first.stampedOhlc.pe, 'Stamped closed candle PE O/H/L/C must stay 100% fixed');
+
+    // Active forming candle: Open locks on start, High/Low expand monotonically, then freeze permanently upon close
+    const liveKey = engine.buildCandleOptStampCacheKey({ chartSymbol: 'SILVERM_INR', interval: '5m', expiry: '2026-12-28' });
+    const liveMap = engine.loadCandleOptionStampMap(liveKey);
+    const silverOc1 = {
+        symbol: 'SILVERM',
+        currency: 'INR',
+        expiry: '2026-12-28',
+        spotPrice: 161000,
+        atmStrike: 161000,
+        rows: [
+            { strike: 160000, ceLtp: 7350, peLtp: 6150 },
+            { strike: 161000, ceLtp: 6800, peLtp: 6700, isAtm: true },
+            { strike: 162000, ceLtp: 6250, peLtp: 7250 }
+        ]
+    };
+    const formingT = 1796961000;
+    const tick1 = engine.resolveStampedCandleAtmOptionOhlc({
+        bar: { time: formingT, open: 161000, high: 161100, low: 160950, close: 161100 },
+        barTimeSec: formingT,
+        stampMap: liveMap,
+        stampStorageKey: liveKey,
+        ocData: silverOc1,
+        chartSymbol: 'SILVERM_INR',
+        liveSpot: 161100,
+        ocSymbol: 'SILVERM',
+        isClosedBar: false,
+        persist: false
+    });
+    const stampedOpenCe = tick1.stampedOhlc.ce.open;
+    const stampedOpenPe = tick1.stampedOhlc.pe.open;
+    const peakHighCe = tick1.stampedOhlc.ce.high;
+
+    // Even if spot drops later in the same candle and far-month basis shifts, Open & intraday peak stay intact
+    const tick2 = engine.resolveStampedCandleAtmOptionOhlc({
+        bar: { time: formingT, open: 161000, high: 161100, low: 160600, close: 160700 },
+        barTimeSec: formingT,
+        stampMap: liveMap,
+        stampStorageKey: liveKey,
+        ocData: { ...silverOc1, spotPrice: 160700 },
+        chartSymbol: 'SILVERM_INR',
+        liveSpot: 160700,
+        ocSymbol: 'SILVERM',
+        isClosedBar: false,
+        persist: false
+    });
+    assert.equal(tick2.stampedOhlc.ce.open, stampedOpenCe, 'Forming candle CE Open remains fixed');
+    assert.equal(tick2.stampedOhlc.pe.open, stampedOpenPe, 'Forming candle PE Open remains fixed');
+    assert.ok(tick2.stampedOhlc.ce.high >= peakHighCe, 'Forming candle CE High preserves earlier intraday peak');
+
+    // Now the candle closes -> freezes forever with its observed Open/High/Low
+    const finalized = engine.resolveStampedCandleAtmOptionOhlc({
+        bar: { time: formingT, open: 161000, high: 161100, low: 160600, close: 160700 },
+        barTimeSec: formingT,
+        stampMap: liveMap,
+        stampStorageKey: liveKey,
+        ocData: silverOc1,
+        chartSymbol: 'SILVERM_INR',
+        liveSpot: 162500,
+        ocSymbol: 'SILVERM',
+        isClosedBar: true,
+        persist: true
+    });
+    assert.equal(finalized.stampedOhlc.locked, true);
+    assert.equal(finalized.stampedOhlc.ce.open, stampedOpenCe);
+    assert.ok(finalized.stampedOhlc.ce.high >= peakHighCe);
+});
+
+test('GOLDM Hover HUD OHLC & Suggestion Window guarantee exact strike & Entry Price parity even after old 1000-step stamps', () => {
+    const { engine } = loadAiEngine();
+    engine.clearCandleOptionStamps();
+
+    const candle0310 = {
+        time: 1796938800,
+        open: 125797,
+        high: 125848,
+        low: 125675,
+        close: 125712
+    };
+
+    const goldmLiveOc = {
+        symbol: 'GOLDM',
+        currency: 'INR',
+        expiry: '2026-12-29',
+        spotPrice: 125300,
+        atmStrike: 125500,
+        rows: [
+            { strike: 124500, ceLtp: 3778, peLtp: 2965, isAtm: false },
+            { strike: 125000, ceLtp: 3501, peLtp: 3192.5, isAtm: false },
+            { strike: 125500, ceLtp: 3240, peLtp: 3422.5, isAtm: true },
+            { strike: 126000, ceLtp: 2979.5, peLtp: 3673, isAtm: false }
+        ]
+    };
+
+    // Even BEFORE live OC arrives, GOLDM fallback step must already be 500 -> 1,25,500 (never 1,26,000!)
+    assert.equal(engine.getOptionStrikeStep('GOLDM_INR', null, 125712), 500);
+
+    // Seed a legacy pre-fix 1000-step stale stamp in map at 1,26,000 PE = ₹3,890
+    const key = engine.buildCandleOptStampCacheKey({ chartSymbol: 'GOLDM_INR', interval: '5m', expiry: '2026-12-29' });
+    const stampMap = engine.loadCandleOptionStampMap(key);
+    stampMap.set(candle0310.time, {
+        barTimeSec: candle0310.time,
+        barO: 125797,
+        barH: 125848,
+        barL: 125675,
+        barC: 125712,
+        atmStrike: 126000,
+        isLiveOc: true,
+        locked: true,
+        isClosed: true,
+        optDecimals: 0,
+        ce: { open: 3522, high: 3555, low: 3442, close: 3466, diff: -56 },
+        pe: { open: 3850, high: 3920, low: 3810, close: 3890, diff: 40 }
+    });
+
+    // When resolved with live 500-step GOLDM OC, stale legacy stamp upgrades cleanly to 1,25,500
+    const res = engine.resolveStampedCandleAtmOptionOhlc({
+        bar: candle0310,
+        barTimeSec: candle0310.time,
+        stampMap,
+        stampStorageKey: key,
+        ocData: goldmLiveOc,
+        chartSymbol: 'GOLDM_INR',
+        liveSpot: 125300,
+        ocSymbol: 'GOLDM',
+        isClosedBar: true,
+        persist: true
+    });
+    assert.ok(res.stampedOhlc);
+    assert.equal(res.stampedOhlc.atmStrike, 125500);
+    assert.equal(res.stampedOhlc.strikeStep, 500);
+    assert.ok(res.stampedOhlc.pe.close >= res.stampedOhlc.pe.low && res.stampedOhlc.pe.close <= res.stampedOhlc.pe.high);
+
+    const plan = engine.buildOptionSuggestionPlan(
+        { id: 'AI_SELL_0310', direction: 'SELL', entry: 125712, tgt1: 125100, tgt2: 124750, sl1: 126150, sl2: 126500 },
+        goldmLiveOc,
+        'GOLDM_INR',
+        'GOLDM',
+        res.stampedOhlc.pe.close,
+        candle0310.close,
+        res.stampedOhlc.atmStrike
+    );
+    assert.equal(plan.contractLabel, 'GOLDM 1,25,500 PE');
+    assert.equal(plan.optEntry, res.stampedOhlc.pe.close, 'Suggestion Entry Price must exactly equal hovered candle stamped PE Close');
+    assert.ok(plan.optEntry >= res.stampedOhlc.pe.low && plan.optEntry <= res.stampedOhlc.pe.high);
+});
+
+test('computeOutcomeLeaderConnector creates separated card-to-outcome-candle lines for TARGET_HIT & SL_HIT', () => {
+    const { engine } = loadAiEngine();
+
+    // 1. Card above candle -> connects bottom edge of card to top of outcome candle, offset from entryX
+    const targetConn = engine.computeOutcomeLeaderConnector({
+        boxLeft: 180,
+        boxTop: 20,
+        boxW: 250,
+        boxH: 130,
+        outX: 280,
+        outHighY: 210,
+        outLowY: 245,
+        outPriceY: 214,
+        entryX: 276,
+        paneW: 700,
+        paneH: 420
+    });
+    assert.ok(targetConn, 'Outcome connector must be returned for visible outcome candle');
+    assert.equal(targetConn.y1, 150, 'Anchor on bottom edge of card above candle');
+    assert.equal(targetConn.x2, 280);
+    assert.equal(targetConn.y2, 208, 'Target arrow lands cleanly above outcome candle top');
+    assert.ok(Math.abs(targetConn.x1 - 276) >= 8, 'Outcome anchor shifts away from entry anchor to avoid overlapping lines');
+
+    // 2. Card below candle -> connects top edge of card to bottom of SL candle
+    const slConn = engine.computeOutcomeLeaderConnector({
+        boxLeft: 200,
+        boxTop: 260,
+        boxW: 220,
+        boxH: 120,
+        outX: 340,
+        outHighY: 110,
+        outLowY: 155,
+        outPriceY: 150,
+        entryX: 240,
+        paneW: 700,
+        paneH: 420
+    });
+    assert.ok(slConn);
+    assert.equal(slConn.y1, 260);
+    assert.equal(slConn.y2, 157);
+
+    // 3. Off-screen outcome candle -> returns null instead of clipped artifact
+    assert.equal(engine.computeOutcomeLeaderConnector({
+        boxLeft: 100, boxTop: 20, boxW: 220, boxH: 120,
+        outX: 745, outHighY: 180, outLowY: 220, outPriceY: 190,
+        entryX: 200, paneW: 700, paneH: 420
+    }), null);
+});
+
+
 
 

@@ -441,7 +441,8 @@ function initEvents() {
     // or Direct AI Charts Mode (?aiCharts=1&layout=single|split|grid|cascade)
     const urlParams = new URLSearchParams(window.location.search);
     const isFullscreenChartMode = urlParams.get('fullscreenChart') === '1';
-    const isAiChartsDirectMode = urlParams.get('aiCharts') === '1';
+    const isAiChartsDirectMode = urlParams.get('aiCharts') === '1' || urlParams.get('tab') === 'ai-charts';
+    const isAiDigitalDirectMode = urlParams.get('aiDigital') === '1' || urlParams.get('tab') === 'ai-digital';
 
     const loginOverlay = document.getElementById('login-screen');
     const mainApp = document.getElementById('main-app');
@@ -507,6 +508,34 @@ function initEvents() {
                 const reqLayout = urlParams.get('layout');
                 if (reqLayout && ['single', 'split', 'grid', 'cascade'].includes(reqLayout)) {
                     window.RfAiCharts.setLayout(reqLayout);
+                }
+            }
+            if (window.RfTerminalUI && typeof window.RfTerminalUI.connectMarketStream === 'function') {
+                window.RfTerminalUI.connectMarketStream();
+            }
+            if (typeof fetchLiveMarket1s === 'function') fetchLiveMarket1s(true);
+            if (!liveMarket1sTimer) {
+                liveMarket1sTimer = setInterval(() => {
+                    if (typeof fetchLiveMarket1s === 'function') fetchLiveMarket1s();
+                }, 500);
+            }
+        }, 0);
+    } else if (isAiDigitalDirectMode) {
+        if (loginOverlay) loginOverlay.classList.add('hidden');
+        if (mainApp) mainApp.classList.remove('hidden');
+        setTimeout(() => {
+            document.querySelectorAll('.nav-btn').forEach(b => b.classList.remove('active'));
+            document.querySelectorAll('#main-app div[id$="-tab-content"]').forEach(el => el.classList.add('hidden'));
+            const tabAid = document.getElementById('tab-ai-digital');
+            const aidPane = document.getElementById('ai-digital-tab-content');
+            if (tabAid) tabAid.classList.add('active');
+            if (aidPane) aidPane.classList.remove('hidden');
+            window.RfTerminalUI?.updateActiveWorkspaceTitle();
+            if (window.RfAiDigital && typeof window.RfAiDigital.init === 'function') {
+                window.RfAiDigital.init();
+                const reqLayout = urlParams.get('layout');
+                if (reqLayout && ['single', 'split', 'grid', 'cascade'].includes(reqLayout)) {
+                    window.RfAiDigital.setLayout(reqLayout);
                 }
             }
             if (window.RfTerminalUI && typeof window.RfTerminalUI.connectMarketStream === 'function') {
@@ -665,6 +694,8 @@ function initEvents() {
     const tabOptionTips  = document.getElementById('tab-option-tips');
     const tabCandleChart = document.getElementById('tab-candle-chart');
     const tabAiCharts    = document.getElementById('tab-ai-charts');
+    const tabAiDigital   = document.getElementById('tab-ai-digital');
+    const tabAiDigitalList = document.getElementById('tab-ai-digital-list');
     const tabSamcoWeb    = document.getElementById('tab-samco-web');
     const tabWhatsappWeb = document.getElementById('tab-whatsapp-web');
     
@@ -685,6 +716,8 @@ function initEvents() {
     const optionTipsTabContent    = document.getElementById('option-tips-tab-content');
     const candleChartTabContent   = document.getElementById('candle-chart-tab-content');
     const aiChartsTabContent      = document.getElementById('ai-charts-tab-content');
+    const aiDigitalTabContent     = document.getElementById('ai-digital-tab-content');
+    const aiDigitalListTabContent = document.getElementById('ai-digital-list-tab-content');
     const samcoWebTabContent      = document.getElementById('samco-web-tab-content');
     const whatsappWebTabContent   = document.getElementById('whatsapp-web-tab-content');
 
@@ -701,12 +734,15 @@ function initEvents() {
         if (!keepWaFullscreen) {
             document.body.classList.remove('wa-fullscreen-mode');
         }
-        [overviewTabContent, researchTabContent, portfolioTabContent, resultsTabContent, watchlistTabContent, morningPicksTabContent, adviceTabContent, volPromoterTabContent, circuitsTabContent, globalIndicesTabContent, intradayTabContent, masterPieceTabContent, callPutTabContent, optionChainTabContent, optionTipsTabContent, candleChartTabContent, aiChartsTabContent, samcoWebTabContent, whatsappWebTabContent, adminTabContent]
+        [overviewTabContent, researchTabContent, portfolioTabContent, resultsTabContent, watchlistTabContent, morningPicksTabContent, adviceTabContent, volPromoterTabContent, circuitsTabContent, globalIndicesTabContent, intradayTabContent, masterPieceTabContent, callPutTabContent, optionChainTabContent, optionTipsTabContent, candleChartTabContent, aiChartsTabContent, aiDigitalTabContent, aiDigitalListTabContent, samcoWebTabContent, whatsappWebTabContent, adminTabContent]
             .forEach(el => el && el.classList.add('hidden'));
-        [tabOverview, tabResearch, tabPortfolio, tabResults, tabWatchlist, tabMorning, tabAdvice, tabVolPromoter, tabCircuits, tabGlobalIndices, tabIntraday, tabMasterPiece, tabCallPut, tabOptionChain, tabOptionTips, tabCandleChart, tabAiCharts, tabSamcoWeb, tabWhatsappWeb, tabAdmin]
+        [tabOverview, tabResearch, tabPortfolio, tabResults, tabWatchlist, tabMorning, tabAdvice, tabVolPromoter, tabCircuits, tabGlobalIndices, tabIntraday, tabMasterPiece, tabCallPut, tabOptionChain, tabOptionTips, tabCandleChart, tabAiCharts, tabAiDigital, tabAiDigitalList, tabSamcoWeb, tabWhatsappWeb, tabAdmin]
             .forEach(el => el && el.classList.remove('active'));
         if (window.RfAiCharts && typeof window.RfAiCharts.pause === 'function') {
             window.RfAiCharts.pause();
+        }
+        if (window.RfAiDigital && typeof window.RfAiDigital.pause === 'function') {
+            window.RfAiDigital.pause();
         }
         if (window.RfAuthAdmin && typeof window.RfAuthAdmin.leaveAdminUrlIfActive === 'function') {
             window.RfAuthAdmin.leaveAdminUrlIfActive();
@@ -911,6 +947,32 @@ function initEvents() {
             window.RfTerminalUI?.updateActiveWorkspaceTitle();
             if (window.RfAiCharts && typeof window.RfAiCharts.init === 'function') {
                 window.RfAiCharts.init();
+            }
+        });
+    }
+
+    if (tabAiDigital && aiDigitalTabContent) {
+        tabAiDigital.addEventListener('click', () => {
+            lastNonSamcoTabBtn = tabAiDigital;
+            hideAllTabs();
+            tabAiDigital.classList.add('active');
+            aiDigitalTabContent.classList.remove('hidden');
+            window.RfTerminalUI?.updateActiveWorkspaceTitle();
+            if (window.RfAiDigital && typeof window.RfAiDigital.init === 'function') {
+                window.RfAiDigital.init();
+            }
+        });
+    }
+
+    if (tabAiDigitalList && aiDigitalListTabContent) {
+        tabAiDigitalList.addEventListener('click', () => {
+            lastNonSamcoTabBtn = tabAiDigitalList;
+            hideAllTabs();
+            tabAiDigitalList.classList.add('active');
+            aiDigitalListTabContent.classList.remove('hidden');
+            window.RfTerminalUI?.updateActiveWorkspaceTitle();
+            if (typeof window.renderAiDigitalListTable === 'function') {
+                window.renderAiDigitalListTable();
             }
         });
     }
@@ -8418,6 +8480,9 @@ function wireHeaderExpirySelectors() {
             if (window.RfAiCharts?.syncSelectedMcxExpiry) {
                 window.RfAiCharts.syncSelectedMcxExpiry(key, sel.value);
             }
+            if (window.RfAiDigital?.syncSelectedMcxExpiry) {
+                window.RfAiDigital.syncSelectedMcxExpiry(key, sel.value);
+            }
             if (typeof candleTabState !== 'undefined' && candleTabState?.symbol && normalizeCandleSymbolInput(candleTabState.symbol) === targetSym && typeof loadCandleChartTab === 'function') {
                 candleSeriesCache?.delete?.(`${targetSym}:${candleTabState.interval}`);
                 loadCandleChartTab(targetSym, candleTabState.interval, true);
@@ -8486,6 +8551,9 @@ function resolveHeaderSelectedContract(key, item) {
         if (targetSym) {
             if (window.RfAiCharts?.syncSelectedMcxExpiry) {
                 window.RfAiCharts.syncSelectedMcxExpiry(key, nextResolvedId);
+            }
+            if (window.RfAiDigital?.syncSelectedMcxExpiry) {
+                window.RfAiDigital.syncSelectedMcxExpiry(key, nextResolvedId);
             }
             if (typeof candleTabState !== 'undefined' && candleTabState?.symbol && normalizeCandleSymbolInput(candleTabState.symbol) === targetSym && typeof loadCandleChartTab === 'function') {
                 candleSeriesCache?.delete?.(`${targetSym}:${candleTabState.interval}`);
@@ -8585,22 +8653,26 @@ window.applyLiveMarketPayload = function(d, opts = {}) {
             hangseng: activeHangSeng
         });
     }
-    // 1C. Push the exact same 2x/s live WebSocket ticks into active AI Charts panes (Gold, Gold Mini, Silver, Silver Mini, Indices)
+    // 1C. Push the exact same 2x/s live WebSocket ticks into active AI Charts & AI DIGITAL panes
+    const aiStreamSnapshot = {
+        '^NSEI': activeNifty,
+        '^BSESN': activeSensex,
+        '^NSEBANK': activeBankNifty,
+        'GOLD_INR': activeGold,
+        'GOLDM_INR': activeGoldMini,
+        'SILVER_INR': activeSilver,
+        'SILVERM_INR': activeSilverMini,
+        'GC=F': activeGoldUsd,
+        'SI=F': activeSilverUsd,
+        'INR=X': d.usdInr,
+        '^IXIC': activeNasdaq,
+        '^HSI': activeHangSeng
+    };
     if (window.RfAiCharts && typeof window.RfAiCharts.applyLiveMarketStream === 'function') {
-        window.RfAiCharts.applyLiveMarketStream(d, {
-            '^NSEI': activeNifty,
-            '^BSESN': activeSensex,
-            '^NSEBANK': activeBankNifty,
-            'GOLD_INR': activeGold,
-            'GOLDM_INR': activeGoldMini,
-            'SILVER_INR': activeSilver,
-            'SILVERM_INR': activeSilverMini,
-            'GC=F': activeGoldUsd,
-            'SI=F': activeSilverUsd,
-            'INR=X': d.usdInr,
-            '^IXIC': activeNasdaq,
-            '^HSI': activeHangSeng
-        });
+        window.RfAiCharts.applyLiveMarketStream(d, aiStreamSnapshot);
+    }
+    if (window.RfAiDigital && typeof window.RfAiDigital.applyLiveMarketStream === 'function') {
+        window.RfAiDigital.applyLiveMarketStream(d, aiStreamSnapshot);
     }
 
     // 2. Update Call Put tab live strip (including separate INR, Mini & USD Gold/Silver cards, NASDAQ & HANG SENG)

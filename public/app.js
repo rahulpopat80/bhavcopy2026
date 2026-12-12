@@ -28,15 +28,20 @@ const firebaseConfig = {
   measurementId: "G-25XHTGD699"
 };
 
-// Initialize Firebase Firestore
+// Initialize Firebase Firestore & Auth
 let db = null;
+let auth = null;
 try {
     firebase.initializeApp(firebaseConfig);
     db = firebase.firestore();
+    if (typeof firebase.auth === 'function') {
+        auth = firebase.auth();
+    }
     console.log("Firebase initialized successfully");
 } catch (e) {
     console.error("Firebase initialization failed:", e);
 }
+window.rfFirebase = { db, auth, config: firebaseConfig };
 
 // Application State
 let state = {
@@ -69,9 +74,10 @@ let state = {
     researchChartInstance: null,
     volumePromoterSource: 'GLOBAL'
 };
+window.state = state;
 
-// Live tick TTL: 450ms (~2x/sec real-time refresh across all stocks & indices), 15s backoff on failed symbols
-const PRICE_CACHE_TTL_MS = 450;
+// Live tick TTL: 400ms (2x/sec real-time refresh across all stocks & indices), 15s backoff on failed symbols
+const PRICE_CACHE_TTL_MS = 400;
 const FAILED_SYMBOL_TTL_MS = 15 * 1000;
 const FETCH_TIMEOUT_MS = 6000;
 const yahooResponseCache = new Map();     // ticker -> { data, timestamp }
@@ -191,21 +197,93 @@ function isTabActive(tabId) {
     return activeTab ? activeTab.id === tabId : false;
 }
 
+function getCurrentDataScope() {
+    let session = null;
+    try {
+        if (window.RfAuthAdmin && typeof window.RfAuthAdmin.getSession === 'function') {
+            session = window.RfAuthAdmin.getSession();
+        }
+    } catch (_) {}
+    if (!session) {
+        try {
+            const rawG = localStorage.getItem('rf_google_session_v2');
+            if (rawG) {
+                const parsed = JSON.parse(rawG);
+                if (parsed && parsed.loggedIn && parsed.authMode === 'google') session = parsed;
+            }
+        } catch (_) {}
+    }
+    if (!session) {
+        try {
+            const rawS = sessionStorage.getItem('rf_auth_session_v2');
+            if (rawS) session = JSON.parse(rawS);
+        } catch (_) {}
+    }
+
+    if (session && session.authMode === 'google' && (session.uid || session.email)) {
+        const rawId = String(session.uid || session.email).trim();
+        const safeId = rawId.replace(/[^a-zA-Z0-9_-]/g, '_');
+        return {
+            mode: 'google',
+            uidKey: safeId,
+            firestoreUid: rawId,
+            portfolioStorageKey: `rf_u_${safeId}_portfolio_v1`,
+            watchlistStorageKey: `rf_u_${safeId}_watchlist_v1`
+        };
+    }
+
+    return {
+        mode: 'device',
+        uidKey: 'device',
+        firestoreUid: null,
+        portfolioStorageKey: 'rf_device_portfolio_v1',
+        watchlistStorageKey: 'rf_device_watchlist_v1'
+    };
+}
+window.getCurrentDataScope = getCurrentDataScope;
+
+window.onRfAuthSessionChanged = function() {
+    portfolioItems = [];
+    watchlistItems = [];
+    if (state && state.portfolioLivePrices && typeof state.portfolioLivePrices.clear === 'function') {
+        state.portfolioLivePrices.clear();
+    }
+    if (typeof loadWatchlistFromStorage === 'function') {
+        loadWatchlistFromStorage();
+    }
+    if (typeof loadPortfolioFromCloud === 'function') {
+        loadPortfolioFromCloud();
+    }
+    if (typeof renderGainersAnalysis === 'function') renderGainersAnalysis();
+    if (typeof renderWatchlist === 'function') renderWatchlist();
+    if (window.RfTerminalUI && typeof window.RfTerminalUI.refreshOverviewWidgets === 'function') {
+        window.RfTerminalUI.refreshOverviewWidgets();
+    }
+};
+
 // FIX: Defer all heavy startup work (Master parsing, Firestore downloads, market fetches, intervals, SW)
 // until AFTER user authentication so the login screen & keyboard inputs never freeze or lag.
 function startDashboardAfterLogin() {
     if (hasStartedDashboard) return;
     hasStartedDashboard = true;
 
-    // Load Watchlist from localStorage + background Firestore sync
+    // Load Watchlist & Portfolio strictly for current Google UID or local device scope
     if (typeof loadWatchlistFromStorage === 'function') {
         loadWatchlistFromStorage();
+    }
+    if (typeof loadPortfolioFromCloud === 'function') {
+        loadPortfolioFromCloud();
     }
 
     // Load Master File from Local Storage after painting UI, then refresh from Cloud in background
     loadMasterOnStartup();
 
-    // Live 2x/sec (~500ms) feed for NIFTY 50, SENSEX, GOLD/10g (INR & USD), SILVER/1kg (INR & USD), NASDAQ, HANG SENG & Advance/Decline
+    // Connect real-time WebSocket stream (2x/sec push) with automatic HTTP fallback
+    if (window.RfTerminalUI && typeof window.RfTerminalUI.connectMarketStream === 'function') {
+        window.RfTerminalUI.connectMarketStream();
+    }
+
+    // Live 2x/sec (500ms) feed fallback for NIFTY 50, SENSEX, GOLD/10g (INR & USD), SILVER/1kg (INR & USD), NASDAQ, HANG SENG & Advance/Decline
     if (typeof fetchLiveMarket1s === 'function') {
         fetchLiveMarket1s();
     }
@@ -217,10 +295,10 @@ function startDashboardAfterLogin() {
         }, 500);
     }
 
-    // Fetch segment indices (Large/Mid/Small Cap leader) every 15s without overwriting 2x/s header prices
+    // Fetch segment indices (Large/Mid/Small Cap leader) every 1s via live NSE/Groww
     fetchMarketIndices();
     if (!marketIndicesTimer) {
-        marketIndicesTimer = setInterval(fetchMarketIndices, 15000);
+        marketIndicesTimer = setInterval(fetchMarketIndices, 1000);
     }
 
     // Central 2x/sec (500ms) live price updater for ALL active stock/index tabs (guarded by in-flight flag)
@@ -288,8 +366,10 @@ function startDashboardAfterLogin() {
                         await fetchCircuitsLivePrices(visibleSymbols);
                     }
                 } else if (tabId === 'tab-global-indices') {
-                    if (typeof fetchGlobalIndices === 'function') {
-                        await fetchGlobalIndices(false);
+                    // Global Indices stream live at 2x/sec via /api/market-stream WS & fetchLiveMarket1s;
+                    // never overwrite live ticks with stale 60s Yahoo cache.
+                    if (!window.RfTerminalUI?.isMarketStreamWsActive() && typeof fetchLiveMarket1s === 'function') {
+                        await fetchLiveMarket1s(false);
                     }
                 } else if (tabId === 'tab-intraday') {
                     const visibleSymbols = Array.from(document.querySelectorAll('#intraday-table tbody tr')).map(tr => {
@@ -310,7 +390,7 @@ function startDashboardAfterLogin() {
         }, 500);
     }
 
-    // 2x/sec live updater for કોલ પુટ (Call Put) Option Chain & Tickertape Market Mood Index
+    // 2x/sec (500ms) live updater for કોલ પુટ (Call Put) Option Chain & Tickertape Market Mood Index
     if (!callPutTimer) {
         callPutTimer = setInterval(() => {
             if (!isTabActive('tab-call-put')) return;
@@ -330,7 +410,7 @@ function startDashboardAfterLogin() {
         }, 500);
     }
 
-    // Live 2x/sec (~500ms) candle updater for active Candle Chart tab or open Research/Price modals
+    // Live 2x/sec (500ms) candle updater for active Candle Chart tab or open Research/Price modals
     if (!candle1sTimer) {
         candle1sTimer = setInterval(() => {
             if (typeof refreshVisibleCandles1s === 'function') {
@@ -339,41 +419,31 @@ function startDashboardAfterLogin() {
         }, 500);
     }
 
-    // Register Service Worker after dashboard startup so login screen paint stays immediate
-    if ('serviceWorker' in navigator) {
-        navigator.serviceWorker.register('./sw.js')
-            .then(reg => console.log('Service Worker Registered Successfully!', reg.scope))
-            .catch(err => console.error('Service Worker Registration Failed:', err));
+    // Immediately hydrate last saved live market snapshot so offline/slow starts show latest prices instantly
+    if (typeof hydrateLastSavedMarketSnapshot === 'function') {
+        hydrateLastSavedMarketSnapshot();
+    }
+
+    // Trigger background offline snapshot prefetch once dashboard starts online
+    if (typeof triggerSwOfflineSnapshotPrefetch === 'function') {
+        setTimeout(() => triggerSwOfflineSnapshotPrefetch(), 2500);
+        if (!window.__rfOfflineSnapshotInterval) {
+            window.__rfOfflineSnapshotInterval = setInterval(() => {
+                if (navigator.onLine) triggerSwOfflineSnapshotPrefetch();
+            }, 5 * 60 * 1000);
+        }
     }
 }
+window.startDashboardAfterLogin = startDashboardAfterLogin;
 
 function initEvents() {
-    // Sync password from Cloud database (with 5s timeout so login never hangs if offline)
-    const cloudPasswordPromise = db
-        ? Promise.race([
-            db.collection('metadata').doc('auth').get().then(doc => {
-                if (doc.exists) {
-                    const cloudPass = doc.data().password;
-                    if (cloudPass) {
-                        localStorage.setItem('appPassword', cloudPass);
-                        return cloudPass;
-                    }
-                }
-                return null;
-            }),
-            new Promise(resolve => setTimeout(() => resolve(null), 5000))
-        ]).catch(err => {
-            console.warn('Could not sync password from Firestore:', err);
-            return null;
-        })
-        : Promise.resolve(null);
-
     // Check Fullscreen Chart New-Tab Mode (?fullscreenChart=1&symbol=...&interval=...)
+    // or Direct AI Charts Mode (?aiCharts=1&layout=single|split|grid|cascade)
     const urlParams = new URLSearchParams(window.location.search);
     const isFullscreenChartMode = urlParams.get('fullscreenChart') === '1';
+    const isAiChartsDirectMode = urlParams.get('aiCharts') === '1' || urlParams.get('tab') === 'ai-charts';
+    const isAiDigitalDirectMode = urlParams.get('aiDigital') === '1' || urlParams.get('tab') === 'ai-digital';
 
-    // Login Screen Check
-    const sessionLoggedIn = sessionStorage.getItem('isLoggedIn');
     const loginOverlay = document.getElementById('login-screen');
     const mainApp = document.getElementById('main-app');
 
@@ -383,27 +453,34 @@ function initEvents() {
         document.body.classList.add('cc-fullscreen-mode');
         setTimeout(() => {
             const fsSym = urlParams.get('symbol') || '^NSEI';
-            const fsTf = urlParams.get('interval') || '10m';
+            const fsTf = urlParams.get('interval') || '5m';
             const fsInd = urlParams.get('ind');
             candleTabState.symbol = normalizeCandleSymbolInput(fsSym);
-            candleTabState.interval = VALID_CANDLE_TFS.includes(fsTf) ? fsTf : '10m';
+            candleTabState.interval = VALID_CANDLE_TFS.includes(fsTf) ? fsTf : '5m';
             if (fsInd) {
                 const activeSet = new Set(fsInd.split(',').filter(Boolean));
-                ['ma', 'rsi', 'macd', 'bb', 'vol', 'vwap'].forEach(k => {
+                ['emaCross', 'supertrend', 'vwap', 'bb', 'vol', 'pivot'].forEach(k => {
                     candleTabState.indicators[k] = activeSet.has(k);
+                    if (candleTabState.indicatorConfig && candleTabState.indicatorConfig[k]) {
+                        candleTabState.indicatorConfig[k].enabled = activeSet.has(k);
+                    }
                 });
                 candleTabState.showBB = candleTabState.indicators.bb;
             }
             document.querySelectorAll('.nav-btn').forEach(b => b.classList.remove('active'));
             const tabCC = document.getElementById('tab-candle-chart');
             const ccPane = document.getElementById('candle-chart-tab-content');
-            document.querySelectorAll('#main-app > div[id$="-tab-content"]').forEach(el => el.classList.add('hidden'));
+            document.querySelectorAll('#main-app div[id$="-tab-content"]').forEach(el => el.classList.add('hidden'));
             if (tabCC) tabCC.classList.add('active');
             if (ccPane) ccPane.classList.remove('hidden');
+            window.RfTerminalUI?.updateActiveWorkspaceTitle();
 
             if (typeof initCandleChartTab === 'function') initCandleChartTab();
             if (typeof loadCandleChartTab === 'function') loadCandleChartTab(true);
-            if (typeof fetchLiveMarket1s === 'function') fetchLiveMarket1s();
+            if (window.RfTerminalUI && typeof window.RfTerminalUI.connectMarketStream === 'function') {
+                window.RfTerminalUI.connectMarketStream();
+            }
+            if (typeof fetchLiveMarket1s === 'function') fetchLiveMarket1s(true);
             if (!liveMarket1sTimer) {
                 liveMarket1sTimer = setInterval(() => {
                     if (typeof fetchLiveMarket1s === 'function') fetchLiveMarket1s();
@@ -415,47 +492,71 @@ function initEvents() {
                 }, 500);
             }
         }, 0);
-    } else if (sessionLoggedIn === 'true') {
-        loginOverlay.classList.add('hidden');
-        mainApp.classList.remove('hidden');
-        setTimeout(startDashboardAfterLogin, 0);
+    } else if (isAiChartsDirectMode) {
+        if (loginOverlay) loginOverlay.classList.add('hidden');
+        if (mainApp) mainApp.classList.remove('hidden');
+        setTimeout(() => {
+            document.querySelectorAll('.nav-btn').forEach(b => b.classList.remove('active'));
+            document.querySelectorAll('#main-app div[id$="-tab-content"]').forEach(el => el.classList.add('hidden'));
+            const tabAi = document.getElementById('tab-ai-charts');
+            const aiPane = document.getElementById('ai-charts-tab-content');
+            if (tabAi) tabAi.classList.add('active');
+            if (aiPane) aiPane.classList.remove('hidden');
+            window.RfTerminalUI?.updateActiveWorkspaceTitle();
+            if (window.RfAiCharts && typeof window.RfAiCharts.init === 'function') {
+                window.RfAiCharts.init();
+                const reqLayout = urlParams.get('layout');
+                if (reqLayout && ['single', 'split', 'grid', 'cascade'].includes(reqLayout)) {
+                    window.RfAiCharts.setLayout(reqLayout);
+                }
+            }
+            if (window.RfTerminalUI && typeof window.RfTerminalUI.connectMarketStream === 'function') {
+                window.RfTerminalUI.connectMarketStream();
+            }
+            if (typeof fetchLiveMarket1s === 'function') fetchLiveMarket1s(true);
+            if (!liveMarket1sTimer) {
+                liveMarket1sTimer = setInterval(() => {
+                    if (typeof fetchLiveMarket1s === 'function') fetchLiveMarket1s();
+                }, 500);
+            }
+        }, 0);
+    } else if (isAiDigitalDirectMode) {
+        if (loginOverlay) loginOverlay.classList.add('hidden');
+        if (mainApp) mainApp.classList.remove('hidden');
+        setTimeout(() => {
+            document.querySelectorAll('.nav-btn').forEach(b => b.classList.remove('active'));
+            document.querySelectorAll('#main-app div[id$="-tab-content"]').forEach(el => el.classList.add('hidden'));
+            const tabAid = document.getElementById('tab-ai-digital');
+            const aidPane = document.getElementById('ai-digital-tab-content');
+            if (tabAid) tabAid.classList.add('active');
+            if (aidPane) aidPane.classList.remove('hidden');
+            window.RfTerminalUI?.updateActiveWorkspaceTitle();
+            if (window.RfAiDigital && typeof window.RfAiDigital.init === 'function') {
+                window.RfAiDigital.init();
+                const reqLayout = urlParams.get('layout');
+                if (reqLayout && ['single', 'split', 'grid', 'cascade'].includes(reqLayout)) {
+                    window.RfAiDigital.setLayout(reqLayout);
+                }
+            }
+            if (window.RfTerminalUI && typeof window.RfTerminalUI.connectMarketStream === 'function') {
+                window.RfTerminalUI.connectMarketStream();
+            }
+            if (typeof fetchLiveMarket1s === 'function') fetchLiveMarket1s(true);
+            if (!liveMarket1sTimer) {
+                liveMarket1sTimer = setInterval(() => {
+                    if (typeof fetchLiveMarket1s === 'function') fetchLiveMarket1s();
+                }, 500);
+            }
+        }, 0);
+    } else if (window.RfAuthAdmin && typeof window.RfAuthAdmin.init === 'function') {
+        window.RfAuthAdmin.init();
     } else {
-        const loginForm = document.getElementById('login-form');
-        const loginError = document.getElementById('login-error');
-        
-        loginForm.addEventListener('submit', async (e) => {
-            e.preventDefault();
-            const usernameInput = document.getElementById('username').value.trim();
-            const passwordInput = document.getElementById('password').value.trim();
-            
-            // FIX: Remove hardcoded default password fallback; read only from synced Firestore/localStorage
-            let currentPassword = localStorage.getItem('appPassword');
-            if (!currentPassword) {
-                currentPassword = await cloudPasswordPromise;
-            }
-            if (!currentPassword) {
-                if (loginError) {
-                    loginError.innerHTML = '<i class="fa-solid fa-triangle-exclamation"></i> Password not configured in cloud. Please contact admin.';
-                    loginError.classList.remove('hidden');
-                }
-                showNotification('Password not set. Please contact admin.', 'error');
-                return;
-            }
-
-            if (usernameInput === 'RAHUL' && passwordInput === currentPassword) {
-                sessionStorage.setItem('isLoggedIn', 'true');
-                loginOverlay.classList.add('hidden');
-                mainApp.classList.remove('hidden');
-                showNotification('Login successful!', 'success');
-                setTimeout(startDashboardAfterLogin, 0);
-            } else {
-                if (loginError) {
-                    loginError.innerHTML = '<i class="fa-solid fa-triangle-exclamation"></i> Invalid username or password!';
-                    loginError.classList.remove('hidden');
-                }
-                showNotification('Login failed! Invalid ID or Password.', 'error');
-            }
-        });
+        const sessionLoggedIn = sessionStorage.getItem('isLoggedIn');
+        if (sessionLoggedIn === 'true') {
+            if (loginOverlay) loginOverlay.classList.add('hidden');
+            if (mainApp) mainApp.classList.remove('hidden');
+            setTimeout(startDashboardAfterLogin, 0);
+        }
     }
 
     // Master Upload
@@ -556,21 +657,27 @@ function initEvents() {
         });
     }
 
-    // Clear Local Storage Button Click
+    // Clear Local Storage Button Click (clears cached Master Bhavcopy data while preserving user accounts & device/UID portfolios)
     const clearStorageBtn = document.getElementById('clear-storage-btn');
     if (clearStorageBtn) {
         clearStorageBtn.addEventListener('click', () => {
             if (confirm('Are you sure you want to clear all saved Master file data from browser storage?')) {
-                localStorage.clear();
-                showNotification('Local storage cleared successfully! Reloading...', 'success');
+                const preservePrefixes = ['rf_google_session', 'rf_device_', 'rf_u_', 'rf_access_control', 'rf_software_', 'rf_app_'];
+                const preserveExact = new Set(['appPassword', 'rf_theme', 'rf_default_tf', 'rf_candle_ind_cfg_v2', 'rf_chart_trendlines_v1']);
+                Object.keys(localStorage).forEach((k) => {
+                    if (preserveExact.has(k) || preservePrefixes.some(p => k.startsWith(p))) return;
+                    localStorage.removeItem(k);
+                });
+                showNotification('Master file browser cache cleared! Reloading...', 'success');
                 setTimeout(() => {
                     location.reload();
-                }, 1500);
+                }, 1200);
             }
         });
     }
 
     // Tab switching logic
+    const tabOverview    = document.getElementById('tab-overview');
     const tabResearch    = document.getElementById('tab-research');
     const tabPortfolio   = document.getElementById('tab-portfolio');
     const tabResults     = document.getElementById('tab-results');
@@ -583,10 +690,16 @@ function initEvents() {
     const tabIntraday    = document.getElementById('tab-intraday');
     const tabMasterPiece = document.getElementById('tab-master-piece');
     const tabCallPut     = document.getElementById('tab-call-put');
+    const tabOptionChain = document.getElementById('tab-option-chain');
     const tabOptionTips  = document.getElementById('tab-option-tips');
     const tabCandleChart = document.getElementById('tab-candle-chart');
+    const tabAiCharts    = document.getElementById('tab-ai-charts');
+    const tabAiDigital   = document.getElementById('tab-ai-digital');
+    const tabAiDigitalList = document.getElementById('tab-ai-digital-list');
     const tabSamcoWeb    = document.getElementById('tab-samco-web');
+    const tabWhatsappWeb = document.getElementById('tab-whatsapp-web');
     
+    const overviewTabContent      = document.getElementById('overview-tab-content');
     const researchTabContent      = document.getElementById('research-tab-content');
     const portfolioTabContent     = document.getElementById('portfolio-tab-content');
     const resultsTabContent       = document.getElementById('results-tab-content');
@@ -599,29 +712,72 @@ function initEvents() {
     const intradayTabContent      = document.getElementById('intraday-tab-content');
     const masterPieceTabContent   = document.getElementById('master-piece-tab-content');
     const callPutTabContent       = document.getElementById('call-put-tab-content');
+    const optionChainTabContent   = document.getElementById('option-chain-tab-content');
     const optionTipsTabContent    = document.getElementById('option-tips-tab-content');
     const candleChartTabContent   = document.getElementById('candle-chart-tab-content');
+    const aiChartsTabContent      = document.getElementById('ai-charts-tab-content');
+    const aiDigitalTabContent     = document.getElementById('ai-digital-tab-content');
+    const aiDigitalListTabContent = document.getElementById('ai-digital-list-tab-content');
     const samcoWebTabContent      = document.getElementById('samco-web-tab-content');
+    const whatsappWebTabContent   = document.getElementById('whatsapp-web-tab-content');
 
-    let lastNonSamcoTabBtn = tabResearch;
-    const hideAllTabs = (keepSamcoFullscreen = false) => {
+    const tabAdmin = document.getElementById('tab-admin');
+    const adminTabContent = document.getElementById('admin-tab-content');
+
+    let lastNonSamcoTabBtn = tabOverview || tabResearch;
+    const hideAllTabs = (activePortal = false) => {
+        const keepSamcoFullscreen = activePortal === true || activePortal === 'samco';
+        const keepWaFullscreen = activePortal === 'wa';
         if (!keepSamcoFullscreen) {
             document.body.classList.remove('samco-fullscreen-mode');
         }
-        [researchTabContent, portfolioTabContent, resultsTabContent, watchlistTabContent, morningPicksTabContent, adviceTabContent, volPromoterTabContent, circuitsTabContent, globalIndicesTabContent, intradayTabContent, masterPieceTabContent, callPutTabContent, optionTipsTabContent, candleChartTabContent, samcoWebTabContent]
+        if (!keepWaFullscreen) {
+            document.body.classList.remove('wa-fullscreen-mode');
+        }
+        [overviewTabContent, researchTabContent, portfolioTabContent, resultsTabContent, watchlistTabContent, morningPicksTabContent, adviceTabContent, volPromoterTabContent, circuitsTabContent, globalIndicesTabContent, intradayTabContent, masterPieceTabContent, callPutTabContent, optionChainTabContent, optionTipsTabContent, candleChartTabContent, aiChartsTabContent, aiDigitalTabContent, aiDigitalListTabContent, samcoWebTabContent, whatsappWebTabContent, adminTabContent]
             .forEach(el => el && el.classList.add('hidden'));
-        [tabResearch, tabPortfolio, tabResults, tabWatchlist, tabMorning, tabAdvice, tabVolPromoter, tabCircuits, tabGlobalIndices, tabIntraday, tabMasterPiece, tabCallPut, tabOptionTips, tabCandleChart, tabSamcoWeb]
+        [tabOverview, tabResearch, tabPortfolio, tabResults, tabWatchlist, tabMorning, tabAdvice, tabVolPromoter, tabCircuits, tabGlobalIndices, tabIntraday, tabMasterPiece, tabCallPut, tabOptionChain, tabOptionTips, tabCandleChart, tabAiCharts, tabAiDigital, tabAiDigitalList, tabSamcoWeb, tabWhatsappWeb, tabAdmin]
             .forEach(el => el && el.classList.remove('active'));
-        const dock = document.getElementById('samco-minimized-dock');
+        if (window.RfAiCharts && typeof window.RfAiCharts.pause === 'function') {
+            window.RfAiCharts.pause();
+        }
+        if (window.RfAiDigital && typeof window.RfAiDigital.pause === 'function') {
+            window.RfAiDigital.pause();
+        }
+        if (window.RfAuthAdmin && typeof window.RfAuthAdmin.leaveAdminUrlIfActive === 'function') {
+            window.RfAuthAdmin.leaveAdminUrlIfActive();
+        }
+        const samcoDock = document.getElementById('samco-minimized-dock');
         const samcoIframe = document.getElementById('samco-web-iframe');
-        if (dock && !keepSamcoFullscreen && samcoIframe && samcoIframe.getAttribute('src')) {
-            dock.classList.remove('hidden');
+        if (samcoDock && !keepSamcoFullscreen && !window.__rfSamcoDockDismissed && samcoIframe && samcoIframe.getAttribute('src')) {
+            samcoDock.classList.remove('hidden');
+        }
+        const waDock = document.getElementById('wa-minimized-dock');
+        const waIframe = document.getElementById('wa-web-iframe');
+        if (waDock && !keepWaFullscreen && !window.__rfWaDockDismissed && waIframe && waIframe.getAttribute('src')) {
+            waDock.classList.remove('hidden');
         }
     };
+    window.__rfHideAllTabs = hideAllTabs;
     window.__rfActivateLastTabFromSamco = () => {
-        const targetBtn = lastNonSamcoTabBtn || tabResearch;
+        const targetBtn = lastNonSamcoTabBtn || tabOverview || tabResearch;
         if (targetBtn) targetBtn.click();
     };
+    window.__rfActivateLastTabFromWa = () => {
+        const targetBtn = lastNonSamcoTabBtn || tabOverview || tabResearch;
+        if (targetBtn) targetBtn.click();
+    };
+
+    if (tabOverview && overviewTabContent) {
+        tabOverview.addEventListener('click', () => {
+            lastNonSamcoTabBtn = tabOverview;
+            hideAllTabs();
+            tabOverview.classList.add('active');
+            overviewTabContent.classList.remove('hidden');
+            window.RfTerminalUI?.updateActiveWorkspaceTitle();
+            window.RfTerminalUI?.refreshOverviewWidgets();
+        });
+    }
 
     if (tabResearch && researchTabContent) {
         tabResearch.addEventListener('click', () => {
@@ -629,6 +785,7 @@ function initEvents() {
             hideAllTabs();
             tabResearch.classList.add('active');
             researchTabContent.classList.remove('hidden');
+            window.RfTerminalUI?.updateActiveWorkspaceTitle();
         });
     }
 
@@ -749,6 +906,18 @@ function initEvents() {
         });
     }
 
+    if (tabOptionChain && optionChainTabContent) {
+        tabOptionChain.addEventListener('click', () => {
+            lastNonSamcoTabBtn = tabOptionChain;
+            hideAllTabs();
+            tabOptionChain.classList.add('active');
+            optionChainTabContent.classList.remove('hidden');
+            if (typeof window.initOptionChainTab === 'function') {
+                window.initOptionChainTab();
+            }
+        });
+    }
+
     if (typeof initCallPutControls === 'function') {
         initCallPutControls();
     }
@@ -760,13 +929,52 @@ function initEvents() {
             tabOptionTips.classList.add('active');
             optionTipsTabContent.classList.remove('hidden');
             if (typeof window.fetchOptionTipsData === 'function') {
-                window.fetchOptionTipsData(true);
+                window.fetchOptionTipsData(false, true);
             }
         });
     }
 
     if (typeof initOptionTipsControls === 'function') {
         initOptionTipsControls();
+    }
+
+    if (tabAiCharts && aiChartsTabContent) {
+        tabAiCharts.addEventListener('click', () => {
+            lastNonSamcoTabBtn = tabAiCharts;
+            hideAllTabs();
+            tabAiCharts.classList.add('active');
+            aiChartsTabContent.classList.remove('hidden');
+            window.RfTerminalUI?.updateActiveWorkspaceTitle();
+            if (window.RfAiCharts && typeof window.RfAiCharts.init === 'function') {
+                window.RfAiCharts.init();
+            }
+        });
+    }
+
+    if (tabAiDigital && aiDigitalTabContent) {
+        tabAiDigital.addEventListener('click', () => {
+            lastNonSamcoTabBtn = tabAiDigital;
+            hideAllTabs();
+            tabAiDigital.classList.add('active');
+            aiDigitalTabContent.classList.remove('hidden');
+            window.RfTerminalUI?.updateActiveWorkspaceTitle();
+            if (window.RfAiDigital && typeof window.RfAiDigital.init === 'function') {
+                window.RfAiDigital.init();
+            }
+        });
+    }
+
+    if (tabAiDigitalList && aiDigitalListTabContent) {
+        tabAiDigitalList.addEventListener('click', () => {
+            lastNonSamcoTabBtn = tabAiDigitalList;
+            hideAllTabs();
+            tabAiDigitalList.classList.add('active');
+            aiDigitalListTabContent.classList.remove('hidden');
+            window.RfTerminalUI?.updateActiveWorkspaceTitle();
+            if (typeof window.renderAiDigitalListTable === 'function') {
+                window.renderAiDigitalListTable();
+            }
+        });
     }
 
     if (tabCandleChart && candleChartTabContent) {
@@ -786,11 +994,22 @@ function initEvents() {
 
     if (tabSamcoWeb && samcoWebTabContent) {
         tabSamcoWeb.addEventListener('click', () => {
-            hideAllTabs(true);
+            hideAllTabs('samco');
             tabSamcoWeb.classList.add('active');
             samcoWebTabContent.classList.remove('hidden');
             if (typeof initSamcoWebTab === 'function') {
                 initSamcoWebTab();
+            }
+        });
+    }
+
+    if (tabWhatsappWeb && whatsappWebTabContent) {
+        tabWhatsappWeb.addEventListener('click', () => {
+            hideAllTabs('wa');
+            tabWhatsappWeb.classList.add('active');
+            whatsappWebTabContent.classList.remove('hidden');
+            if (typeof initWhatsappWebTab === 'function') {
+                initWhatsappWebTab();
             }
         });
     }
@@ -803,9 +1022,20 @@ function initEvents() {
     }
 
 
-    // Portfolio Form Initializations
+    // Portfolio Form & Status Filter Initializations
     setupPortfolioFormCalculations();
     setupPortfolioFormSubmit();
+    const portFilterGroup = document.getElementById('port-status-filter-group');
+    if (portFilterGroup && !portFilterGroup.dataset.wired) {
+        portFilterGroup.dataset.wired = '1';
+        portFilterGroup.addEventListener('click', (e) => {
+            const btn = e.target.closest('.port-filter-btn[data-port-filter]');
+            if (!btn) return;
+            portFilterGroup.querySelectorAll('.port-filter-btn').forEach(b => b.classList.remove('active'));
+            btn.classList.add('active');
+            renderPortfolioTable();
+        });
+    }
 
     // Gainers range toggles
     const toggle1 = document.getElementById('gainer-toggle-1');
@@ -1172,65 +1402,161 @@ function initEvents() {
     }
 
     // ----------------------------------------------------
-    // PWA Service Worker & Install Logic
+    // PWA Service Worker, Auto-Snapshot Sync, Install Prompt & Offline Banner
     // ----------------------------------------------------
-    // Service Worker is registered inside startDashboardAfterLogin() once authenticated.
+    let deferredPrompt = null;
+    const installBtns = [
+        document.getElementById('pwa-install-btn'),
+        document.getElementById('topbar-pwa-install-btn')
+    ].filter(Boolean);
+    const iosModal = document.getElementById('ios-pwa-install-modal');
+    const iosModalClose = document.getElementById('ios-pwa-modal-close');
+    const offlineBanner = document.getElementById('rf-offline-banner');
+    const offlineSavedAtEl = document.getElementById('rf-offline-saved-at');
 
-    // PWA Custom Installation Prompt
-    let deferredPrompt;
-    const installBtn = document.getElementById('pwa-install-btn');
+    const isStandaloneApp =
+        window.matchMedia('(display-mode: standalone)').matches ||
+        window.navigator.standalone === true;
+    const isIOSDevice = /iphone|ipad|ipod/.test((window.navigator.userAgent || '').toLowerCase());
 
-    window.addEventListener('beforeinstallprompt', (e) => {
-        // Prevent Chrome from automatically showing the prompt
-        e.preventDefault();
-        // Stash the event so it can be triggered later.
-        deferredPrompt = e;
-        // Update UI to show the install button
-        if (installBtn) {
-            installBtn.style.display = 'flex';
-        }
-    });
-
-    if (installBtn) {
-        installBtn.addEventListener('click', (e) => {
-            if (!deferredPrompt) return;
-            // Show the prompt
-            deferredPrompt.prompt();
-            // Wait for the user to respond to the prompt
-            deferredPrompt.userChoice.then((choiceResult) => {
-                if (choiceResult.outcome === 'accepted') {
-                    console.log('User accepted the install prompt');
+    function setInstallButtonsVisible(visible, iosMode = false) {
+        installBtns.forEach(btn => {
+            btn.style.display = visible ? 'inline-flex' : 'none';
+            const span = btn.querySelector('span');
+            if (span) {
+                const key = iosMode ? 'pwa_install_ios' : 'pwa_install_app';
+                span.setAttribute('data-i18n', key);
+                if (window.RfI18n && typeof window.RfI18n.t === 'function') {
+                    span.textContent = window.RfI18n.t(key);
                 } else {
-                    console.log('User dismissed the install prompt');
+                    span.textContent = iosMode ? 'Install on iOS' : 'Install App';
                 }
-                deferredPrompt = null;
-                installBtn.style.display = 'none';
-            });
+            }
         });
     }
 
-    // Hide button if app is already installed
-    window.addEventListener('appinstalled', (evt) => {
-        console.log('Rahul Finance App installed successfully!');
-        if (installBtn) {
-            installBtn.style.display = 'none';
+    if (!isStandaloneApp && isIOSDevice) {
+        setInstallButtonsVisible(true, true);
+    }
+
+    window.addEventListener('beforeinstallprompt', (e) => {
+        e.preventDefault();
+        deferredPrompt = e;
+        if (!isStandaloneApp) {
+            setInstallButtonsVisible(true, false);
         }
     });
 
-    // --- CHANGE PASSWORD DIALOG LOGIC ---
+    installBtns.forEach(btn => {
+        btn.addEventListener('click', async () => {
+            if (deferredPrompt) {
+                await deferredPrompt.prompt();
+                const choiceResult = await deferredPrompt.userChoice;
+                if (choiceResult && choiceResult.outcome === 'accepted') {
+                    setInstallButtonsVisible(false);
+                }
+                deferredPrompt = null;
+                return;
+            }
+            if (isIOSDevice && iosModal) {
+                iosModal.classList.remove('hidden');
+            }
+        });
+    });
+
+    if (iosModalClose && iosModal) {
+        iosModalClose.addEventListener('click', () => iosModal.classList.add('hidden'));
+        iosModal.addEventListener('click', (e) => {
+            if (e.target === iosModal) iosModal.classList.add('hidden');
+        });
+    }
+
+    window.addEventListener('appinstalled', () => {
+        deferredPrompt = null;
+        setInstallButtonsVisible(false);
+        if (typeof triggerSwOfflineSnapshotPrefetch === 'function') {
+            triggerSwOfflineSnapshotPrefetch();
+        }
+    });
+
+    function formatOfflineSavedLabel(isoOrEpoch) {
+        if (!isoOrEpoch) return '';
+        try {
+            const d = new Date(isoOrEpoch);
+            if (isNaN(d.getTime())) return '';
+            const lbl = (window.RfI18n && window.RfI18n.t) ? window.RfI18n.t('pwa_last_saved') : 'Last Saved';
+            return `${lbl}: ${d.toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' })}`;
+        } catch (_) {
+            return '';
+        }
+    }
+
+    function updateOfflineConnectivityUI() {
+        const isOnline = navigator.onLine !== false;
+        document.documentElement.setAttribute('data-offline', isOnline ? '0' : '1');
+        if (offlineBanner) {
+            offlineBanner.classList.toggle('hidden', isOnline);
+            if (!isOnline && offlineSavedAtEl) {
+                const savedTs = localStorage.getItem('rf_last_offline_snapshot_at_v1') || '';
+                offlineSavedAtEl.textContent = formatOfflineSavedLabel(savedTs);
+            }
+        }
+        const streamText = document.getElementById('rf-stream-text');
+        if (streamText && !isOnline) {
+            streamText.textContent = (window.RfI18n && window.RfI18n.getLang() === 'gu') ? 'ઓફલાઇન (સેવ ડેટા)' : 'Offline (Cached)';
+        }
+    }
+    window.updateOfflineConnectivityUI = updateOfflineConnectivityUI;
+
+    window.addEventListener('offline', () => {
+        updateOfflineConnectivityUI();
+    });
+    window.addEventListener('online', () => {
+        updateOfflineConnectivityUI();
+        if (typeof flushOfflineSyncQueue === 'function') {
+            flushOfflineSyncQueue();
+        }
+        if (typeof triggerSwOfflineSnapshotPrefetch === 'function') {
+            triggerSwOfflineSnapshotPrefetch();
+        }
+    });
+    updateOfflineConnectivityUI();
+
+    // Register Service Worker immediately on page load so app shell & offline mode activate right away
+    if ('serviceWorker' in navigator) {
+        navigator.serviceWorker.register('/sw.js')
+            .then(async (reg) => {
+                window.__rfSwRegistration = reg;
+                // Register Periodic Background Sync where browser permits (auto-updates offline cache in background)
+                try {
+                    if ('periodicSync' in reg && navigator.permissions) {
+                        const perm = await navigator.permissions.query({ name: 'periodic-background-sync' });
+                        if (perm.state === 'granted') {
+                            await reg.periodicSync.register('rf-market-auto-snapshot', {
+                                minInterval: 15 * 60 * 1000
+                            });
+                        }
+                    }
+                } catch (_) {}
+            })
+            .catch(err => console.warn('Service Worker Registration Failed:', err));
+
+        navigator.serviceWorker.addEventListener('message', (event) => {
+            const msg = event.data || {};
+            if (msg.type === 'RF_OFFLINE_SNAPSHOT_SAVED' && msg.savedAt) {
+                try { localStorage.setItem('rf_last_offline_snapshot_at_v1', msg.savedAt); } catch (_) {}
+                updateOfflineConnectivityUI();
+            } else if (msg.type === 'RF_FLUSH_OFFLINE_QUEUE') {
+                if (typeof flushOfflineSyncQueue === 'function') flushOfflineSyncQueue();
+            }
+        });
+    }
+
+    // --- CHANGE PASSWORD DIALOG LOGIC (Admin-Only Guarded) ---
     const passwordModal = document.getElementById('password-modal');
-    const changePasswordBtn = document.getElementById('change-password-btn');
     const passwordModalCloseBtn = document.getElementById('password-modal-close-btn');
     const changePasswordForm = document.getElementById('change-password-form');
     const changePasswordError = document.getElementById('change-password-error');
-
-    if (changePasswordBtn) {
-        changePasswordBtn.addEventListener('click', () => {
-            if (changePasswordError) changePasswordError.classList.add('hidden');
-            if (changePasswordForm) changePasswordForm.reset();
-            if (passwordModal) passwordModal.classList.remove('hidden');
-        });
-    }
 
     if (passwordModalCloseBtn) {
         passwordModalCloseBtn.addEventListener('click', () => {
@@ -1249,6 +1575,10 @@ function initEvents() {
     if (changePasswordForm) {
         changePasswordForm.addEventListener('submit', async (e) => {
             e.preventDefault();
+            if (window.RfAuthAdmin && !window.RfAuthAdmin.isAdmin()) {
+                showNotification('Only Admins can change software credentials in /admin.', 'error');
+                return;
+            }
             const currentInput = document.getElementById('current-password-input').value;
             const newInput = document.getElementById('new-password-input').value;
             const confirmInput = document.getElementById('confirm-password-input').value;
@@ -1701,6 +2031,10 @@ async function loadMasterOnStartup() {
 
 // Delete Master Excel Data from Firestore
 async function deleteMasterFromCloud() {
+    if (window.RfAuthAdmin && !window.RfAuthAdmin.canMutateCloud()) {
+        showNotification('Viewer role is read-only and cannot delete cloud master data.', 'error');
+        return;
+    }
     if (!db) return;
     try {
         updateCloudSyncUI('connecting', 'Deleting Cloud Data...');
@@ -1783,74 +2117,322 @@ function showFetchStatus(msg, type, isSpinner = false) {
     statusEl.classList.remove('hidden');
 }
 
-// Portfolio Tracker State & Cloud Functions
+// Portfolio Tracker State & Isolated Persistence (Google UID Firestore vs Password Local Device)
 let portfolioItems = [];
 
-async function loadPortfolioFromCloud() {
-    if (!db) {
-        console.error("Firestore not initialized");
-        renderPortfolioTable();
+function getScopedPortfolioCollection(scope) {
+    if (!db || !scope || scope.mode !== 'google' || !scope.firestoreUid) return null;
+    return db.collection('users').doc(scope.firestoreUid).collection('portfolio');
+}
+
+function readLocalScopedPortfolio(scope) {
+    try {
+        const raw = localStorage.getItem(scope.portfolioStorageKey);
+        const parsed = raw ? JSON.parse(raw) : [];
+        return Array.isArray(parsed) ? parsed : [];
+    } catch (_) {
+        return [];
+    }
+}
+
+function writeLocalScopedPortfolio(scope, items) {
+    try {
+        localStorage.setItem(scope.portfolioStorageKey, JSON.stringify(Array.isArray(items) ? items : []));
+    } catch (_) {}
+}
+
+const OFFLINE_SYNC_QUEUE_KEY = 'rf_offline_sync_queue_v1';
+const LAST_LIVE_SNAPSHOT_KEY = 'rf_last_live_market_snapshot_v1';
+let lastSnapshotSavedMs = 0;
+
+function readOfflineSyncQueue() {
+    try {
+        const raw = localStorage.getItem(OFFLINE_SYNC_QUEUE_KEY);
+        const parsed = raw ? JSON.parse(raw) : [];
+        return Array.isArray(parsed) ? parsed : [];
+    } catch (_) {
+        return [];
+    }
+}
+
+function writeOfflineSyncQueue(queue) {
+    try {
+        localStorage.setItem(OFFLINE_SYNC_QUEUE_KEY, JSON.stringify(Array.isArray(queue) ? queue : []));
+    } catch (_) {}
+}
+
+function enqueueOfflineMutation(entry) {
+    const queue = readOfflineSyncQueue();
+    queue.push({ ...entry, queuedAt: Date.now() });
+    writeOfflineSyncQueue(queue);
+    try {
+        if (window.__rfSwRegistration && 'sync' in window.__rfSwRegistration) {
+            window.__rfSwRegistration.sync.register('rf-offline-mutation-sync').catch(() => {});
+        }
+    } catch (_) {}
+}
+
+function triggerSwOfflineSnapshotPrefetch() {
+    if (navigator.onLine === false) return;
+    try {
+        if (navigator.serviceWorker && navigator.serviceWorker.controller) {
+            navigator.serviceWorker.controller.postMessage({ type: 'PREFETCH_OFFLINE_SNAPSHOTS' });
+        }
+    } catch (_) {}
+}
+window.triggerSwOfflineSnapshotPrefetch = triggerSwOfflineSnapshotPrefetch;
+
+function persistLastLiveMarketSnapshot(payload) {
+    if (!payload || typeof payload !== 'object') return;
+    const now = Date.now();
+    if (lastSnapshotSavedMs > 0 && now - lastSnapshotSavedMs < 8000) return;
+    lastSnapshotSavedMs = now;
+    try {
+        const savedAt = new Date(now).toISOString();
+        localStorage.setItem(LAST_LIVE_SNAPSHOT_KEY, JSON.stringify({ savedAt, payload }));
+        localStorage.setItem('rf_last_offline_snapshot_at_v1', savedAt);
+    } catch (_) {}
+}
+
+function hydrateLastSavedMarketSnapshot() {
+    try {
+        const raw = localStorage.getItem(LAST_LIVE_SNAPSHOT_KEY);
+        if (!raw) return false;
+        const parsed = JSON.parse(raw);
+        if (parsed && parsed.payload && typeof window.applyLiveMarketPayload === 'function') {
+            window.applyLiveMarketPayload(parsed.payload, { fromOfflineCache: true });
+            return true;
+        }
+    } catch (_) {}
+    return false;
+}
+window.hydrateLastSavedMarketSnapshot = hydrateLastSavedMarketSnapshot;
+
+async function flushOfflineSyncQueue() {
+    if (navigator.onLine === false) return;
+    const queue = readOfflineSyncQueue();
+    if (queue.length === 0) return;
+    const scope = getCurrentDataScope();
+    if (scope.mode !== 'google') {
+        writeOfflineSyncQueue([]);
         return;
     }
 
+    const remaining = [];
+    for (const op of queue) {
+        if (op.uid && scope.firestoreUid && op.uid !== scope.firestoreUid) {
+            remaining.push(op);
+            continue;
+        }
+        try {
+            if (op.kind === 'portfolio_save') {
+                const colRef = getScopedPortfolioCollection(scope);
+                if (!colRef) { remaining.push(op); continue; }
+                const itemCopy = { ...(op.item || {}) };
+                const oldId = itemCopy.id;
+                delete itemCopy.id;
+                if (oldId && !String(oldId).startsWith('local_') && !String(oldId).startsWith('dev_')) {
+                    await colRef.doc(oldId).set(itemCopy);
+                } else {
+                    const docRef = await colRef.add(itemCopy);
+                    const localList = readLocalScopedPortfolio(scope);
+                    const idx = localList.findIndex(x => x.id === oldId);
+                    if (idx >= 0) {
+                        localList[idx] = { id: docRef.id, ...itemCopy };
+                        writeLocalScopedPortfolio(scope, localList);
+                    }
+                }
+            } else if (op.kind === 'portfolio_delete') {
+                const colRef = getScopedPortfolioCollection(scope);
+                if (colRef && op.id && !String(op.id).startsWith('local_') && !String(op.id).startsWith('dev_')) {
+                    await colRef.doc(op.id).delete();
+                }
+            } else if (op.kind === 'watchlist_add') {
+                const colRef = getScopedWatchlistCollection(scope);
+                if (colRef && op.item) {
+                    await colRef.add({
+                        symbol: op.item.symbol,
+                        addedPrice: op.item.addedPrice,
+                        addedAt: op.item.addedAt
+                    });
+                }
+            } else if (op.kind === 'watchlist_delete') {
+                const colRef = getScopedWatchlistCollection(scope);
+                if (colRef && op.symbol) {
+                    const snap = await colRef.where('symbol', '==', op.symbol).get();
+                    snap.forEach(doc => doc.ref.delete());
+                }
+            }
+        } catch (_) {
+            remaining.push(op);
+        }
+    }
+    writeOfflineSyncQueue(remaining);
+    if (remaining.length < queue.length) {
+        await loadPortfolioFromCloud();
+        showNotification("Offline changes synced to cloud!", "success");
+    }
+}
+window.flushOfflineSyncQueue = flushOfflineSyncQueue;
+
+async function loadPortfolioFromCloud() {
+    const scope = getCurrentDataScope();
+    // Immediately load scoped local storage (instant UI + strict isolation across accounts/devices + 100% offline support)
+    portfolioItems = readLocalScopedPortfolio(scope);
+    portfolioItems.sort((a, b) => String(b.buyDate || '').localeCompare(String(a.buyDate || '')));
+    renderPortfolioTable();
+    if (navigator.onLine !== false) {
+        fetchPortfolioLivePrices();
+    }
+    if (window.RfTerminalUI && typeof window.RfTerminalUI.refreshOverviewWidgets === 'function') {
+        window.RfTerminalUI.refreshOverviewWidgets();
+    }
+
+    // Username & Password logins or offline mode MUST stay strictly local (never stall on Firestore network call)
+    if (scope.mode !== 'google' || navigator.onLine === false) {
+        return;
+    }
+
+    const colRef = getScopedPortfolioCollection(scope);
+    if (!colRef) return;
+
     try {
-        const snap = await db.collection('portfolio').orderBy('buyDate', 'desc').get();
-        portfolioItems = [];
+        const snap = await colRef.orderBy('buyDate', 'desc').get();
+        // Verify scope hasn't changed while awaiting
+        const activeScope = getCurrentDataScope();
+        if (activeScope.mode !== 'google' || activeScope.firestoreUid !== scope.firestoreUid) return;
+
+        const cloudItems = [];
         snap.forEach(doc => {
-            portfolioItems.push({
-                id: doc.id,
-                ...doc.data()
-            });
+            cloudItems.push({ id: doc.id, ...doc.data() });
         });
-        console.log(`Loaded ${portfolioItems.length} portfolio items from Firestore.`);
+
+        // Only replace if cloud returned items OR local had no offline-only pending items
+        const localHasOfflineOnly = portfolioItems.some(it => String(it.id || '').startsWith('local_'));
+        if (cloudItems.length > 0 || !localHasOfflineOnly) {
+            portfolioItems = cloudItems;
+            writeLocalScopedPortfolio(scope, portfolioItems);
+        }
         renderPortfolioTable();
         fetchPortfolioLivePrices();
+        if (window.RfTerminalUI && typeof window.RfTerminalUI.refreshOverviewWidgets === 'function') {
+            window.RfTerminalUI.refreshOverviewWidgets();
+        }
     } catch (e) {
-        console.error("Error loading portfolio:", e);
-        showNotification("Failed to load portfolio items.", "error");
+        console.warn(`[Portfolio] Account Firestore read fallback to UID cache (${scope.uidKey}):`, e.message);
     }
 }
 
 async function savePortfolioItem(item) {
-    if (!db) {
-        showNotification("Firebase Offline. Cannot save transaction.", "error");
+    if (window.RfAuthAdmin && !window.RfAuthAdmin.canMutateCloud()) {
+        showNotification("Viewer role is read-only. Ask an Admin to upgrade your role to Trader or User.", "error");
         return;
     }
 
-    try {
+    const scope = getCurrentDataScope();
+
+    // Password-mode login: strictly per-device persistence in localStorage (works 100% offline & online)
+    if (scope.mode !== 'google') {
+        const current = readLocalScopedPortfolio(scope);
         if (item.id) {
-            const docId = item.id;
-            const itemCopy = { ...item };
-            delete itemCopy.id;
-            await db.collection('portfolio').doc(docId).set(itemCopy);
-            showNotification("Transaction updated successfully!", "success");
+            const idx = current.findIndex(x => x.id === item.id);
+            const updated = { ...item };
+            if (idx >= 0) current[idx] = updated;
+            else current.unshift(updated);
+            showNotification("Transaction updated on this device!", "success");
         } else {
-            await db.collection('portfolio').add(item);
-            showNotification("Transaction added successfully!", "success");
+            const newItem = { ...item, id: `dev_${Date.now()}_${Math.random().toString(36).slice(2, 7)}` };
+            current.unshift(newItem);
+            showNotification("Transaction saved to this device!", "success");
         }
-        loadPortfolioFromCloud();
-    } catch (e) {
-        console.error("Error saving portfolio item:", e);
-        showNotification("Failed to save transaction.", "error");
+        writeLocalScopedPortfolio(scope, current);
+        await loadPortfolioFromCloud();
+        return;
     }
+
+    // Google login: per-Google-account Firestore collection + UID localStorage mirror + offline sync queue
+    const colRef = getScopedPortfolioCollection(scope);
+    const localList = readLocalScopedPortfolio(scope);
+    let syncedCloud = false;
+
+    if (colRef && navigator.onLine !== false) {
+        try {
+            if (item.id && !String(item.id).startsWith('local_')) {
+                const docId = item.id;
+                const itemCopy = { ...item };
+                delete itemCopy.id;
+                await colRef.doc(docId).set(itemCopy);
+                const idx = localList.findIndex(x => x.id === docId);
+                if (idx >= 0) localList[idx] = { id: docId, ...itemCopy };
+                else localList.unshift({ id: docId, ...itemCopy });
+            } else {
+                const itemCopy = { ...item };
+                delete itemCopy.id;
+                const docRef = await colRef.add(itemCopy);
+                const savedEntry = { id: docRef.id, ...itemCopy };
+                const oldIdx = item.id ? localList.findIndex(x => x.id === item.id) : -1;
+                if (oldIdx >= 0) localList[oldIdx] = savedEntry;
+                else localList.unshift(savedEntry);
+            }
+            syncedCloud = true;
+            writeLocalScopedPortfolio(scope, localList);
+            showNotification(item.id ? "Transaction updated for your Google account!" : "Transaction saved to your Google account!", "success");
+        } catch (e) {
+            console.warn("Account Firestore write failed, keeping UID-isolated local copy:", e.message);
+        }
+    }
+
+    if (!syncedCloud) {
+        const localSaved = item.id
+            ? { ...item }
+            : { ...item, id: `local_${Date.now()}_${Math.random().toString(36).slice(2, 6)}` };
+        const idx = localList.findIndex(x => x.id === localSaved.id);
+        if (idx >= 0) localList[idx] = localSaved;
+        else localList.unshift(localSaved);
+        writeLocalScopedPortfolio(scope, localList);
+        enqueueOfflineMutation({ kind: 'portfolio_save', uid: scope.firestoreUid, item: localSaved });
+        showNotification(
+            navigator.onLine === false
+                ? "Saved offline! Will auto-sync when internet reconnects."
+                : "Transaction saved to your account profile!",
+            "success"
+        );
+    }
+
+    await loadPortfolioFromCloud();
 }
+window.savePortfolioItem = savePortfolioItem;
 
 async function deletePortfolioItem(id) {
-    if (!db) {
-        showNotification("Firebase Offline. Cannot delete transaction.", "error");
+    if (window.RfAuthAdmin && !window.RfAuthAdmin.canMutateCloud()) {
+        showNotification("Viewer role is read-only. Cannot delete portfolio items.", "error");
         return;
     }
 
-    if (confirm("Are you sure you want to delete this transaction?")) {
-        try {
-            await db.collection('portfolio').doc(id).delete();
-            showNotification("Transaction deleted successfully!", "success");
-            loadPortfolioFromCloud();
-        } catch (e) {
-            console.error("Error deleting portfolio item:", e);
-            showNotification("Failed to delete transaction.", "error");
+    if (!confirm("Are you sure you want to delete this transaction?")) return;
+
+    const scope = getCurrentDataScope();
+    const filteredLocal = readLocalScopedPortfolio(scope).filter(x => x.id !== id);
+    writeLocalScopedPortfolio(scope, filteredLocal);
+
+    if (scope.mode === 'google') {
+        const colRef = getScopedPortfolioCollection(scope);
+        if (colRef && id && !String(id).startsWith('local_') && !String(id).startsWith('dev_')) {
+            if (navigator.onLine === false) {
+                enqueueOfflineMutation({ kind: 'portfolio_delete', uid: scope.firestoreUid, id });
+            } else {
+                try {
+                    await colRef.doc(id).delete();
+                } catch (e) {
+                    enqueueOfflineMutation({ kind: 'portfolio_delete', uid: scope.firestoreUid, id });
+                    console.warn("Account Firestore delete fallback:", e.message);
+                }
+            }
         }
     }
+
+    showNotification("Transaction deleted successfully!", "success");
+    await loadPortfolioFromCloud();
 }
 
 // Helper to get last known close price from master sheet data for a symbol
@@ -1954,6 +2536,9 @@ function updatePortfolioLiveCellsDOM() {
         footRatio.textContent = `${totalRatio >= 0 ? '+' : ''}${totalRatio.toFixed(2)}%`;
     }
     updatePortfolioSummary(totalInvested, totalProfit, activeCount, soldCount);
+    if (window.RfTvCharts && typeof window.RfTvCharts.renderPortfolioAnalyticsCharts === 'function') {
+        window.RfTvCharts.renderPortfolioAnalyticsCharts(portfolioItems, state.portfolioLivePrices);
+    }
     return true;
 }
 
@@ -2060,9 +2645,24 @@ function renderPortfolioTable() {
 
     const searchInput = document.getElementById('portfolio-search-input');
     const searchVal = searchInput ? searchInput.value.trim().toUpperCase() : '';
-    const filteredItems = searchVal 
-        ? sortedItems.filter(item => item.companySymbol.toUpperCase().includes(searchVal))
-        : sortedItems;
+    const statusFilter = document.querySelector('#port-status-filter-group .port-filter-btn.active')?.dataset?.portFilter || 'ALL';
+    const filteredItems = sortedItems.filter(item => {
+        const hasSold = Boolean(item.sellRate && item.sellDate);
+        if (statusFilter === 'ACTIVE' && hasSold) return false;
+        if (statusFilter === 'SOLD' && !hasSold) return false;
+        if (searchVal && !String(item.companySymbol || '').toUpperCase().includes(searchVal)) return false;
+        return true;
+    });
+
+    if (filteredItems.length === 0) {
+        tbody.innerHTML = `<tr><td colspan="13" style="text-align:center; padding: 2rem; color: var(--text-secondary);">No matching transactions for the selected filter.</td></tr>`;
+        if (tfoot) tfoot.innerHTML = '';
+        if (window.RfTvCharts && typeof window.RfTvCharts.renderPortfolioAnalyticsCharts === 'function') {
+            window.RfTvCharts.renderPortfolioAnalyticsCharts(portfolioItems, state.portfolioLivePrices);
+        }
+        document.getElementById('portfolio-count').textContent = `Showing: 0 / ${portfolioItems.length}`;
+        return;
+    }
 
     let html = '';
     let totalInvested = 0;
@@ -2212,7 +2812,10 @@ function renderPortfolioTable() {
     }
 
     updatePortfolioSummary(totalInvested, totalProfit, activeCount, soldCount);
-    document.getElementById('portfolio-count').textContent = `Holdings: ${portfolioItems.length}`;
+    document.getElementById('portfolio-count').textContent = `Holdings: ${filteredItems.length}${filteredItems.length !== portfolioItems.length ? ' / ' + portfolioItems.length : ''}`;
+    if (window.RfTvCharts && typeof window.RfTvCharts.renderPortfolioAnalyticsCharts === 'function') {
+        window.RfTvCharts.renderPortfolioAnalyticsCharts(portfolioItems, state.portfolioLivePrices);
+    }
 }
 
 function updatePortfolioSummary(invested, profit, active, sold) {
@@ -3945,37 +4548,63 @@ window.showResearchModal = function(symbol) {
     if (window.event) {
         window.event.stopPropagation();
     }
+
+    const cleanSymbol = String(symbol || '').trim().toUpperCase();
+    if (!cleanSymbol) return;
+    symbol = cleanSymbol;
+
+    // Set titles & Research Modal Watchlist button state
+    const titleEl = document.getElementById('research-company-title');
+    if (titleEl) titleEl.textContent = `${symbol} RESEARCH`;
+    const researchModalNode = document.getElementById('research-modal');
+    if (researchModalNode) researchModalNode.dataset.symbol = symbol;
+    if (typeof window.updateResearchWatchlistButton === 'function') {
+        window.updateResearchWatchlistButton(symbol);
+    }
     
-    // Set titles
-    document.getElementById('research-company-title').textContent = `${symbol} RESEARCH`;
-    
-    // Reset contents to loading
-    const descEl = document.getElementById('research-description');
+    // Reset contents to loading (null-safe)
+    const descEl = document.getElementById('research-description') || document.getElementById('research-summary-text');
     const highEl = document.getElementById('research-52w-high');
     const lowEl = document.getElementById('research-52w-low');
-    const badgeEl = document.getElementById('research-sentiment-badge');
-    const adviceEl = document.getElementById('research-sentiment-text');
+    const badgeEl = document.getElementById('research-sentiment-badge') || document.getElementById('research-verdict-badge');
+    const adviceEl = document.getElementById('research-sentiment-text') || document.getElementById('research-verdict-reason');
     
-    descEl.textContent = 'કંપનીની માહિતી મેળવી રહ્યા છીએ...';
-    highEl.textContent = '₹0.00';
-    lowEl.textContent = '₹0.00';
-    badgeEl.textContent = 'Calculating...';
-    badgeEl.style.background = '#64748b';
-    badgeEl.style.color = '#fff';
-    adviceEl.textContent = 'ગણતરી કરી રહ્યા છીએ...';
+    if (descEl) descEl.textContent = 'કંપનીની માહિતી મેળવી રહ્યા છીએ...';
+    if (highEl) highEl.textContent = '₹0.00';
+    if (lowEl) lowEl.textContent = '₹0.00';
+    if (badgeEl) {
+        badgeEl.textContent = 'Calculating...';
+        badgeEl.style.background = '#64748b';
+        badgeEl.style.color = '#fff';
+    }
+    if (adviceEl) adviceEl.textContent = 'ગણતરી કરી રહ્યા છીએ...';
     
     // Reset chart stats
+    const chartLatestEl = document.getElementById('chart-latest-price');
     const chartLivePriceEl = document.getElementById('chart-live-price');
+    const chartHighPriceEl = document.getElementById('chart-high-price');
+    const chartGainValEl = document.getElementById('chart-gain-val');
     const chartDataHighEl = document.getElementById('chart-data-high');
     const chartDataLowEl = document.getElementById('chart-data-low');
+    if (chartLatestEl) chartLatestEl.textContent = '₹0.00';
     if (chartLivePriceEl) chartLivePriceEl.textContent = 'Loading...';
+    if (chartHighPriceEl) chartHighPriceEl.textContent = '₹0.00';
+    if (chartGainValEl) {
+        chartGainValEl.textContent = '+0.00%';
+        chartGainValEl.style.color = 'var(--text-secondary)';
+    }
     if (chartDataHighEl) chartDataHighEl.textContent = 'Loading...';
     if (chartDataLowEl) chartDataLowEl.textContent = 'Loading...';
     
-    // Set external links
-    document.getElementById('link-screener').href = `https://www.screener.in/company/${symbol}/`;
-    document.getElementById('link-tickertape').href = `https://www.tickertape.in/stocks/${symbol}`;
-    document.getElementById('link-moneycontrol').href = `https://www.moneycontrol.com/userview/alerts/editorialSearch?str=${symbol}`;
+    // Set external links safely
+    const linkScreener = document.getElementById('link-screener');
+    const linkTickertape = document.getElementById('link-tickertape');
+    const linkMoneycontrol = document.getElementById('link-moneycontrol');
+    const linkTrendlyne = document.getElementById('link-trendlyne');
+    if (linkScreener) linkScreener.href = `https://www.screener.in/company/${encodeURIComponent(symbol)}/`;
+    if (linkTickertape) linkTickertape.href = `https://www.tickertape.in/stocks/${encodeURIComponent(symbol)}`;
+    if (linkMoneycontrol) linkMoneycontrol.href = `https://www.moneycontrol.com/userview/alerts/editorialSearch?str=${encodeURIComponent(symbol)}`;
+    if (linkTrendlyne) linkTrendlyne.href = `https://trendlyne.com/equity/search/?q=${encodeURIComponent(symbol)}`;
     
     // Draw Historical Chart
     let drawChart = false;
@@ -4011,11 +4640,23 @@ window.showResearchModal = function(symbol) {
                     prices.reverse();
                     drawChart = true;
                     
-                    // Populate Data High / Data Low from master file prices
+                    // Populate Data High / Data Low / 30D stats from master file prices
                     const validPrices = prices.filter(p => p !== null && !isNaN(p));
-                    if (validPrices.length > 0 && chartDataHighEl && chartDataLowEl) {
-                        chartDataHighEl.textContent = `₹${Math.max(...validPrices).toFixed(2)}`;
-                        chartDataLowEl.textContent = `₹${Math.min(...validPrices).toFixed(2)}`;
+                    if (validPrices.length > 0) {
+                        const latestMaster = validPrices[validPrices.length - 1];
+                        const recent30 = validPrices.slice(-30);
+                        const high30 = Math.max(...recent30);
+                        const base30 = recent30[0];
+                        const gain30 = base30 ? ((latestMaster - base30) / base30) * 100 : 0;
+
+                        if (chartLatestEl) chartLatestEl.textContent = `₹${latestMaster.toFixed(2)}`;
+                        if (chartHighPriceEl) chartHighPriceEl.textContent = `₹${high30.toFixed(2)}`;
+                        if (chartGainValEl) {
+                            chartGainValEl.textContent = `${gain30 >= 0 ? '+' : ''}${gain30.toFixed(2)}%`;
+                            chartGainValEl.style.color = gain30 >= 0 ? 'var(--success-color)' : 'var(--danger-color)';
+                        }
+                        if (chartDataHighEl) chartDataHighEl.textContent = `₹${Math.max(...validPrices).toFixed(2)}`;
+                        if (chartDataLowEl) chartDataLowEl.textContent = `₹${Math.min(...validPrices).toFixed(2)}`;
                     }
                 }
             }
@@ -4047,7 +4688,8 @@ window.showResearchModal = function(symbol) {
         : [];
 
     // Show Modal immediately so canvas has measured layout dimensions
-    document.getElementById('research-modal').classList.remove('hidden');
+    const researchModalEl = document.getElementById('research-modal');
+    if (researchModalEl) researchModalEl.classList.remove('hidden');
 
     if (typeof renderModalCandleChart === 'function') {
         renderModalCandleChart('rm', symbol, 'research-price-chart', fallbackCandles);
@@ -4066,16 +4708,16 @@ window.showResearchModal = function(symbol) {
                 .then(res => res.json())
                 .then(transData => {
                     const sentences = transData && transData[0] ? transData[0].map(s => s[0]).join('') : '';
-                    descEl.textContent = sentences || rawDescription;
+                    if (descEl) descEl.textContent = sentences || rawDescription;
                 })
                 .catch(transErr => {
                     console.warn("Translation failed, displaying English description:", transErr);
-                    descEl.textContent = rawDescription;
+                    if (descEl) descEl.textContent = rawDescription;
                 });
         })
         .catch(err => {
             console.warn("DuckDuckGo fetch failed:", err?.message || err);
-            descEl.textContent = `${symbol} એ ભારતીય શેરબજાર (NSE) માં સૂચિબદ્ધ કંપની છે જે ભારતમાં વિવિધ વ્યાપારી પ્રવૃત્તિઓ સાથે સંકળાયેલી છે. વધુ માહિતી માટે નીચે આપેલ લિંક્સની મુલાકાત લો.`;
+            if (descEl) descEl.textContent = `${symbol} એ ભારતીય શેરબજાર (NSE) માં સૂચિબદ્ધ કંપની છે જે ભારતમાં વિવિધ વ્યાપારી પ્રવૃત્તિઓ સાથે સંકળાયેલી છે. વધુ માહિતી માટે નીચે આપેલ લિંક્સની મુલાકાત લો.`;
         });
         
     // 2. Fetch Yahoo Finance Stock Quote Data for Technical Sentiment & 52W High/Low
@@ -4093,8 +4735,8 @@ window.showResearchModal = function(symbol) {
         const currentPrice = meta.regularMarketPrice;
         const longName = meta.longName || symbol;
 
-        if (longName) {
-            document.getElementById('research-company-title').textContent = longName.toUpperCase();
+        if (longName && titleEl) {
+            titleEl.textContent = longName.toUpperCase();
         }
 
         // Populate Live Price in the chart stats strip
@@ -4106,13 +4748,37 @@ window.showResearchModal = function(symbol) {
         // Dynamic client-side calculation of 52-week High and Low from full year data
         let high52 = meta.fiftyTwoWeekHigh;
         let low52 = meta.fiftyTwoWeekLow;
+        let closePrices = [];
 
         try {
             if (result.indicators && result.indicators.quote && result.indicators.quote[0]) {
-                const closePrices = result.indicators.quote[0].close.filter(x => x !== null && x !== undefined && !isNaN(x));
+                closePrices = result.indicators.quote[0].close.filter(x => x !== null && x !== undefined && !isNaN(x));
                 if (closePrices.length > 0) {
                     high52 = Math.max(...closePrices);
                     low52 = Math.min(...closePrices);
+
+                    // Backfill 30-day & latest close stats if master file didn't have this symbol
+                    const latestY = closePrices[closePrices.length - 1];
+                    const recent30 = closePrices.slice(-30);
+                    const high30 = Math.max(...recent30);
+                    const base30 = recent30[0];
+                    const gain30 = base30 ? ((latestY - base30) / base30) * 100 : 0;
+                    if (chartLatestEl && (chartLatestEl.textContent === '₹0.00' || !drawChart)) {
+                        chartLatestEl.textContent = `₹${latestY.toFixed(2)}`;
+                    }
+                    if (chartHighPriceEl && (chartHighPriceEl.textContent === '₹0.00' || !drawChart)) {
+                        chartHighPriceEl.textContent = `₹${high30.toFixed(2)}`;
+                    }
+                    if (chartGainValEl && !drawChart) {
+                        chartGainValEl.textContent = `${gain30 >= 0 ? '+' : ''}${gain30.toFixed(2)}%`;
+                        chartGainValEl.style.color = gain30 >= 0 ? 'var(--success-color)' : 'var(--danger-color)';
+                    }
+                    if (chartDataHighEl && chartDataHighEl.textContent === 'Loading...') {
+                        chartDataHighEl.textContent = `₹${high52.toFixed(2)}`;
+                    }
+                    if (chartDataLowEl && chartDataLowEl.textContent === 'Loading...') {
+                        chartDataLowEl.textContent = `₹${low52.toFixed(2)}`;
+                    }
                 }
             }
         } catch (calcErr) {
@@ -4120,8 +4786,8 @@ window.showResearchModal = function(symbol) {
         }
 
         if (high52 && low52 && currentPrice) {
-            highEl.textContent = `\u20b9${high52.toFixed(2)}`;
-            lowEl.textContent = `\u20b9${low52.toFixed(2)}`;
+            if (highEl) highEl.textContent = `\u20b9${high52.toFixed(2)}`;
+            if (lowEl) lowEl.textContent = `\u20b9${low52.toFixed(2)}`;
 
             const totalRange = high52 - low52;
             const position = currentPrice - low52;
@@ -4143,17 +4809,21 @@ window.showResearchModal = function(symbol) {
                 gujAdvice = `\u0ab8\u0acd\u0a9f\u0acb\u0a95 \u0aae\u0aa7\u0acd\u0aaf\u0aae \u0ab6\u0acd\u0ab0\u0ac7\u0aa3\u0ac0\u0aae\u0abe\u0a82 \u0a9a\u0abe\u0ab2\u0ac0 \u0ab0\u0ab9\u0acd\u0aaf\u0acb \u0a9b\u0ac7. \u0a85\u0aa4\u0acd\u0aaf\u0abe\u0ab0\u0ac7 \u0ab9\u0abe\u0ab2\u0aa8\u0abe \u0ab0\u0acb\u0a95\u0abe\u0aa3\u0aa8\u0ac7 Hold \u0a95\u0ab0\u0ac0 \u0ab0\u0abe\u0a96\u0ab5\u0ac1\u0a82 \u0ab5\u0aa7\u0ac1 \u0aaf\u0acb\u0a97\u0acd\u0aaf \u0ab0\u0ab9\u0ac7\u0ab6\u0ac7. \u0aa8\u0ab5\u0ac0 \u0a96\u0ab0\u0ac0\u0aa6\u0ac0 \u0aae\u0abe\u0a9f\u0ac7 'Buy on Dips' \u0aa8\u0ac0 \u0ab0\u0aa3\u0aa8\u0ac0\u0aa4\u0abf \u0a85\u0aaa\u0aa8\u0abe\u0ab5\u0acb.`;
             }
 
-            badgeEl.textContent = sentiment;
-            badgeEl.style.background = color;
-            badgeEl.style.color = '#ffffff';
-            adviceEl.textContent = gujAdvice;
+            if (badgeEl) {
+                badgeEl.textContent = sentiment;
+                badgeEl.style.background = color;
+                badgeEl.style.color = '#ffffff';
+            }
+            if (adviceEl) adviceEl.textContent = gujAdvice;
         } else {
-            highEl.textContent = 'N/A';
-            lowEl.textContent = 'N/A';
-            badgeEl.textContent = 'Hold';
-            badgeEl.style.background = '#eab308';
-            badgeEl.style.color = '#fff';
-            adviceEl.textContent = '\u0a86 \u0ab8\u0acd\u0a9f\u0acb\u0a95\u0aa8\u0acb \u0aeb\u0ae8 \u0a85\u0aa0\u0ab5\u0abe\u0aa1\u0abf\u0aaf\u0abe\u0aa8\u0acb \u0ab5\u0abf\u0a97\u0aa4\u0ab5\u0abe\u0ab0 \u0aa1\u0ac7\u0a9f\u0abe \u0aa1\u0abe\u0a89\u0aa8\u0ab2\u0acb\u0aa1 \u0aa5\u0a88 \u0ab6\u0a95\u0acd\u0aaf\u0acb \u0aa8\u0aa5\u0ac0. Screener.in \u0a85\u0aa5\u0ab5\u0abe Tickertape.in \u0aa8\u0ac0 \u0aae\u0ac1\u0ab2\u0abe\u0a95\u0abe\u0aa4 \u0ab2\u0acb.';
+            if (highEl) highEl.textContent = 'N/A';
+            if (lowEl) lowEl.textContent = 'N/A';
+            if (badgeEl) {
+                badgeEl.textContent = 'Hold';
+                badgeEl.style.background = '#eab308';
+                badgeEl.style.color = '#fff';
+            }
+            if (adviceEl) adviceEl.textContent = '\u0a86 \u0ab8\u0acd\u0a9f\u0acb\u0a95\u0aa8\u0acb \u0aeb\u0ae8 \u0a85\u0aa0\u0ab5\u0abe\u0aa1\u0abf\u0aaf\u0abe\u0aa8\u0acb \u0ab5\u0abf\u0a97\u0aa4\u0ab5\u0abe\u0ab0 \u0aa1\u0ac7\u0a9f\u0abe \u0aa1\u0abe\u0a89\u0aa8\u0ab2\u0acb\u0aa1 \u0aa5\u0a88 \u0ab6\u0a95\u0acd\u0aaf\u0acb \u0aa8\u0aa5\u0ac0. Screener.in \u0a85\u0aa5\u0ab5\u0abe Tickertape.in \u0aa8\u0ac0 \u0aae\u0ac1\u0ab2\u0abe\u0a95\u0abe\u0aa4 \u0ab2\u0acb.';
         }
     };
 
@@ -4186,14 +4856,18 @@ window.showResearchModal = function(symbol) {
         }
         if (!success) {
             console.warn('All Yahoo Finance sources exhausted for symbol:', symbol);
-            highEl.textContent = 'N/A';
-            lowEl.textContent = 'N/A';
-            badgeEl.textContent = 'Hold';
-            badgeEl.style.background = '#eab308';
-            badgeEl.style.color = '#fff';
-            adviceEl.textContent = 'Yahoo Finance ડેટા હાલ ઉપલબ્ધ નથી. Screener.in અથવા Tickertape.in ની મુલાકાત લો.';
+            if (highEl) highEl.textContent = 'N/A';
+            if (lowEl) lowEl.textContent = 'N/A';
+            if (badgeEl) {
+                badgeEl.textContent = 'Hold';
+                badgeEl.style.background = '#eab308';
+                badgeEl.style.color = '#fff';
+            }
+            if (adviceEl) adviceEl.textContent = 'Yahoo Finance ડેટા હાલ ઉપલબ્ધ નથી. Screener.in અથવા Tickertape.in ની મુલાકાત લો.';
             const liveEl2 = document.getElementById('chart-live-price');
             if (liveEl2) liveEl2.textContent = 'Price unavailable';
+            if (chartDataHighEl && chartDataHighEl.textContent === 'Loading...') chartDataHighEl.textContent = 'N/A';
+            if (chartDataLowEl && chartDataLowEl.textContent === 'Loading...') chartDataLowEl.textContent = 'N/A';
         }
     })();
 };
@@ -4672,90 +5346,134 @@ async function fetchResultsLivePrices(symbols) {
 }
 
 // =====================================================================
-//  WATCHLIST — State, Persistence (Firebase + localStorage fallback)
+//  WATCHLIST — Strictly Isolated (Google UID Firestore vs Password Device)
 // =====================================================================
 
 // In-memory watchlist array: [{symbol, addedPrice, addedAt}]
 let watchlistItems = [];
 
-// Load from Firestore (primary) with localStorage fallback
+function getScopedWatchlistCollection(scope) {
+    if (!db || !scope || scope.mode !== 'google' || !scope.firestoreUid) return null;
+    return db.collection('users').doc(scope.firestoreUid).collection('watchlist');
+}
+
+// Load from scoped Firestore (Google mode) or scoped device localStorage (Password mode)
 async function loadWatchlistFromCloud() {
-    // Try localStorage immediately so UI is instant
+    const scope = getCurrentDataScope();
     try {
-        const saved = localStorage.getItem('rahul_watchlist');
-        if (saved) watchlistItems = JSON.parse(saved);
+        const saved = localStorage.getItem(scope.watchlistStorageKey);
+        watchlistItems = saved ? JSON.parse(saved) : [];
+        if (!Array.isArray(watchlistItems)) watchlistItems = [];
     } catch (_) { watchlistItems = []; }
 
-    if (!db) return; // no Firebase → localStorage only
+    if (typeof renderWatchlist === 'function') renderWatchlist();
+
+    // Username & Password login remains strictly local to this device
+    if (scope.mode !== 'google') return;
+
+    const colRef = getScopedWatchlistCollection(scope);
+    if (!colRef) return;
+
     try {
-        const snap = await db.collection('watchlist').orderBy('addedAt', 'asc').get();
-        if (!snap.empty) {
-            watchlistItems = [];
-            snap.forEach(doc => watchlistItems.push({ id: doc.id, ...doc.data() }));
-            // Sync to localStorage as cache
-            localStorage.setItem('rahul_watchlist', JSON.stringify(watchlistItems));
+        const snap = await colRef.orderBy('addedAt', 'asc').get();
+        const activeScope = getCurrentDataScope();
+        if (activeScope.mode !== 'google' || activeScope.firestoreUid !== scope.firestoreUid) return;
+
+        const cloudList = [];
+        snap.forEach(doc => cloudList.push({ id: doc.id, ...doc.data() }));
+        if (cloudList.length > 0 || watchlistItems.length === 0) {
+            watchlistItems = cloudList;
+            localStorage.setItem(scope.watchlistStorageKey, JSON.stringify(watchlistItems));
+            if (typeof renderWatchlist === 'function') renderWatchlist();
+            if (typeof renderGainersAnalysis === 'function') renderGainersAnalysis();
         }
     } catch (e) {
-        console.warn('Watchlist Firebase load failed, using localStorage:', e.message);
+        console.warn(`Watchlist UID Firestore load fallback (${scope.uidKey}):`, e.message);
     }
 }
 
 // Backward-compatible alias used at startup
 function loadWatchlistFromStorage() {
+    const scope = getCurrentDataScope();
     try {
-        const saved = localStorage.getItem('rahul_watchlist');
+        const saved = localStorage.getItem(scope.watchlistStorageKey);
         watchlistItems = saved ? JSON.parse(saved) : [];
+        if (!Array.isArray(watchlistItems)) watchlistItems = [];
     } catch (e) {
         watchlistItems = [];
     }
-    // Also kick off cloud sync (async, non-blocking)
     loadWatchlistFromCloud();
 }
 
-// Save to Firestore + localStorage
+// Save to scoped UID Firestore + scoped localStorage (100% offline resilient)
 async function saveWatchlistItem(item) {
-    // Save to localStorage immediately
-    try { localStorage.setItem('rahul_watchlist', JSON.stringify(watchlistItems)); } catch (_) {}
-    if (!db) return;
+    const scope = getCurrentDataScope();
+    try { localStorage.setItem(scope.watchlistStorageKey, JSON.stringify(watchlistItems)); } catch (_) {}
+    if (scope.mode !== 'google') return;
+
+    if (navigator.onLine === false) {
+        enqueueOfflineMutation({ kind: 'watchlist_add', uid: scope.firestoreUid, item });
+        return;
+    }
+
+    const colRef = getScopedWatchlistCollection(scope);
+    if (!colRef) return;
     try {
-        const docRef = await db.collection('watchlist').add({
-            symbol:     item.symbol,
+        const docRef = await colRef.add({
+            symbol: item.symbol,
             addedPrice: item.addedPrice,
-            addedAt:    item.addedAt
+            addedAt: item.addedAt
         });
-        item.id = docRef.id; // store Firestore doc ID for later deletion
+        item.id = docRef.id;
+        try { localStorage.setItem(scope.watchlistStorageKey, JSON.stringify(watchlistItems)); } catch (_) {}
     } catch (e) {
-        console.warn('Watchlist Firebase save failed:', e.message);
+        enqueueOfflineMutation({ kind: 'watchlist_add', uid: scope.firestoreUid, item });
+        console.warn('Watchlist account Firebase save fallback:', e.message);
     }
 }
 
 async function deleteWatchlistItem(symbol) {
-    try { localStorage.setItem('rahul_watchlist', JSON.stringify(watchlistItems)); } catch (_) {}
-    if (!db) return;
+    const scope = getCurrentDataScope();
+    try { localStorage.setItem(scope.watchlistStorageKey, JSON.stringify(watchlistItems)); } catch (_) {}
+    if (scope.mode !== 'google') return;
+
+    if (navigator.onLine === false) {
+        enqueueOfflineMutation({ kind: 'watchlist_delete', uid: scope.firestoreUid, symbol });
+        return;
+    }
+
+    const colRef = getScopedWatchlistCollection(scope);
+    if (!colRef) return;
     try {
-        const snap = await db.collection('watchlist').where('symbol', '==', symbol).get();
+        const snap = await colRef.where('symbol', '==', symbol).get();
         snap.forEach(doc => doc.ref.delete());
     } catch (e) {
-        console.warn('Watchlist Firebase delete failed:', e.message);
+        enqueueOfflineMutation({ kind: 'watchlist_delete', uid: scope.firestoreUid, symbol });
+        console.warn('Watchlist account Firebase delete fallback:', e.message);
     }
 }
 
 async function clearWatchlistInCloud() {
-    try { localStorage.removeItem('rahul_watchlist'); } catch (_) {}
-    if (!db) return;
+    const scope = getCurrentDataScope();
+    try { localStorage.removeItem(scope.watchlistStorageKey); } catch (_) {}
+    if (scope.mode !== 'google') return;
+
+    const colRef = getScopedWatchlistCollection(scope);
+    if (!colRef) return;
     try {
-        const snap = await db.collection('watchlist').get();
+        const snap = await colRef.get();
         const batch = db.batch();
         snap.forEach(doc => batch.delete(doc.ref));
         await batch.commit();
     } catch (e) {
-        console.warn('Watchlist Firebase clear failed:', e.message);
+        console.warn('Watchlist account Firebase clear fallback:', e.message);
     }
 }
 
-// Save all to localStorage (called on every change for instant offline access)
+// Save all to scoped localStorage
 function saveWatchlistToStorage() {
-    try { localStorage.setItem('rahul_watchlist', JSON.stringify(watchlistItems)); } catch (_) {}
+    const scope = getCurrentDataScope();
+    try { localStorage.setItem(scope.watchlistStorageKey, JSON.stringify(watchlistItems)); } catch (_) {}
 }
 
 
@@ -4780,6 +5498,7 @@ window.addToWatchlist = function(symbol, addedPrice) {
     renderWatchlist();
     if (typeof renderMorningPicks === 'function') renderMorningPicks();
     if (typeof renderVolumePromoterPicks === 'function') renderVolumePromoterPicks();
+    if (typeof window.updateResearchWatchlistButton === 'function') window.updateResearchWatchlistButton(symbol);
 };
 
 // Remove a stock
@@ -4794,6 +5513,40 @@ window.removeFromWatchlist = function(symbol) {
     renderWatchlist();
     if (typeof renderMorningPicks === 'function') renderMorningPicks();
     if (typeof renderVolumePromoterPicks === 'function') renderVolumePromoterPicks();
+    if (typeof window.updateResearchWatchlistButton === 'function') window.updateResearchWatchlistButton(symbol);
+};
+
+window.updateResearchWatchlistButton = function(symbolOverride = null) {
+    const modal = document.getElementById('research-modal');
+    const btn = document.getElementById('research-watchlist-btn');
+    if (!btn) return;
+    const sym = String(symbolOverride || modal?.dataset?.symbol || '').trim().toUpperCase();
+    if (!sym) return;
+
+    const inWatchlist = watchlistItems.some(w => String(w.symbol || '').trim().toUpperCase() === sym);
+    btn.dataset.symbol = sym;
+    btn.classList.toggle('is-in-watchlist', inWatchlist);
+    btn.innerHTML = inWatchlist
+        ? '<i class="fa-solid fa-star"></i> Watchlist માં છે (Remove)'
+        : '<i class="fa-regular fa-star"></i> Add to Watchlist';
+
+    if (!btn.dataset.wired) {
+        btn.dataset.wired = '1';
+        btn.addEventListener('click', (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            const activeSym = String(btn.dataset.symbol || modal?.dataset?.symbol || '').trim().toUpperCase();
+            if (!activeSym) return;
+            const exists = watchlistItems.some(w => String(w.symbol || '').trim().toUpperCase() === activeSym);
+            if (exists) {
+                window.removeFromWatchlist(activeSym);
+            } else {
+                const liveText = document.getElementById('chart-live-price')?.textContent || document.getElementById('chart-latest-price')?.textContent || '';
+                const parsedPrice = parseFloat(String(liveText).replace(/[^0-9.]/g, '')) || 0;
+                window.addToWatchlist(activeSym, parsedPrice);
+            }
+        });
+    }
 };
 
 // Clear all
@@ -6239,6 +6992,7 @@ window.fetchCircuitsLivePrices = async function(symbols) {
 };
 
 const globalIndicesConfig = [
+    { name: 'SENSEX (India)', ticker: '^BSESN' },
     { name: 'Nifty Bank (India)', ticker: '^NSEBANK' },
     { name: 'Dow Jones (US)', ticker: '^DJI' },
     { name: 'S&P 500 (US)', ticker: '^GSPC' },
@@ -6252,10 +7006,134 @@ const globalIndicesConfig = [
     { name: 'KOSPI (South Korea)', ticker: '^KS11' }
 ];
 
-// FIX: Global Indices with concurrency 5, in-flight guard, localStorage last-known cache fallback (greyed out + timestamp + Refresh button), and clear error when no cache exists
+// Real-time live state for Global Indices (zero-flicker in-place 2x/sec updates + tick flash)
 let isGlobalIndicesFetching = false;
+const globalIndicesLiveMap = new Map(); // ticker -> { name, ticker, price, change, changePct, isOpen, marketState }
+const globalIndicesPrevPriceMap = new Map(); // ticker -> last rendered numeric price
+let globalIndicesLastCacheSaveAt = 0;
+
+function formatGlobalIndexStatusHtml(mState, isCachedFallback) {
+    if (isCachedFallback) {
+        return `<span style="background:rgba(148,163,184,0.12);color:#94a3b8;font-weight:700;padding:0.15rem 0.5rem;border-radius:4px;font-size:0.75rem;">CACHED</span>`;
+    }
+    if (mState === 'OPEN') {
+        return `<span style="background:rgba(16,185,129,0.12);color:var(--success-color);font-weight:700;padding:0.15rem 0.5rem;border-radius:4px;font-size:0.75rem;display:inline-flex;align-items:center;gap:4px;"><span class="live-pulse" style="width:6px;height:6px;box-shadow:0 0 0 0 rgba(16,185,129,0.7);animation:pulse 1.5s infinite;background:#10b981;border-radius:50%;"></span> OPEN</span>`;
+    }
+    if (mState === 'PRE' || mState === 'POST' || mState === 'BREAK') {
+        return `<span style="background:rgba(245,158,11,0.14);color:#f59e0b;font-weight:700;padding:0.15rem 0.5rem;border-radius:4px;font-size:0.75rem;">${mState}</span>`;
+    }
+    return `<span style="background:rgba(148,163,184,0.12);color:var(--text-secondary);font-weight:700;padding:0.15rem 0.5rem;border-radius:4px;font-size:0.75rem;">CLOSED</span>`;
+}
+
+function updateGlobalIndicesLiveClock(isLive = true) {
+    const clockEl = document.getElementById('global-indices-live-clock');
+    if (!clockEl) return;
+    const nowStr = new Date().toLocaleTimeString('en-IN', { hour12: false });
+    if (isLive) {
+        clockEl.innerHTML = `<span class="gi-live-dot"></span> LIVE · ${nowStr}`;
+        clockEl.classList.remove('hidden');
+    } else {
+        clockEl.textContent = `CACHED · ${nowStr}`;
+        clockEl.classList.remove('hidden');
+    }
+}
+
+function mergeGlobalIndicesFromLivePayload(d) {
+    if (!d) return [];
+    const gi = d.globalIndices || {};
+    const directFallbacks = {
+        '^BSESN': d.sensex,
+        '^NSEBANK': d.banknifty,
+        '^IXIC': d.nasdaq,
+        '^HSI': d.hangseng
+    };
+    globalIndicesConfig.forEach(cfg => {
+        const liveItem = gi[cfg.ticker] || directFallbacks[cfg.ticker] || null;
+        if (liveItem && Number.isFinite(Number(liveItem.price)) && Number(liveItem.price) > 0) {
+            const mState = String(liveItem.marketState || (liveItem.isOpen ? 'OPEN' : 'CLOSED')).toUpperCase();
+            const price = Number(liveItem.price);
+            const change = Number.isFinite(Number(liveItem.change)) ? Number(liveItem.change) : 0;
+            const changePct = Number.isFinite(Number(liveItem.changePercent))
+                ? Number(liveItem.changePercent)
+                : (Number.isFinite(Number(liveItem.changePct)) ? Number(liveItem.changePct) : 0);
+            globalIndicesLiveMap.set(cfg.ticker, {
+                name: cfg.name,
+                ticker: cfg.ticker,
+                price,
+                change,
+                changePct,
+                isOpen: mState === 'OPEN',
+                marketState: mState
+            });
+        }
+    });
+
+    const ordered = [];
+    globalIndicesConfig.forEach(cfg => {
+        const row = globalIndicesLiveMap.get(cfg.ticker);
+        if (row) ordered.push(row);
+    });
+    return ordered;
+}
 
 function renderGlobalIndicesRows(tbody, items, isCachedFallback = false, cachedTimestamp = null) {
+    if (!tbody) return;
+
+    // Fast zero-flicker in-place cell patch when live table rows already exist in matching order
+    if (!isCachedFallback && items.length > 0 && tbody.dataset.giMode === 'live') {
+        const existingRows = Array.from(tbody.querySelectorAll('tr[data-gi-ticker]'));
+        const sameStructure = existingRows.length === items.length &&
+            existingRows.every((tr, idx) => tr.dataset.giTicker === items[idx].ticker);
+
+        if (sameStructure) {
+            items.forEach((item, idx) => {
+                const tr = existingRows[idx];
+                const prevPrice = globalIndicesPrevPriceMap.get(item.ticker);
+                const priceNum = Number(item.price);
+                const chgNum = Number(item.change || 0);
+                const pctNum = Number(item.changePct || 0);
+                const sign = chgNum >= 0 ? '+' : '';
+                const color = chgNum >= 0 ? 'var(--success-color)' : 'var(--danger-color)';
+                const mState = String(item.marketState || (item.isOpen ? 'OPEN' : 'CLOSED')).toUpperCase();
+
+                const priceCell = tr.querySelector('.gi-price-cell');
+                const chgCell = tr.querySelector('.gi-chg-cell');
+                const pctCell = tr.querySelector('.gi-pct-cell');
+                const statusCell = tr.querySelector('.gi-status-cell');
+
+                const priceFormatted = priceNum.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+                const chgFormatted = `${sign}${chgNum.toFixed(2)}`;
+                const pctFormatted = `${sign}${pctNum.toFixed(2)}%`;
+
+                if (priceCell && priceCell.textContent !== priceFormatted) {
+                    priceCell.textContent = priceFormatted;
+                    if (Number.isFinite(prevPrice) && prevPrice !== priceNum) {
+                        const cls = priceNum > prevPrice ? 'gi-tick-up' : 'gi-tick-down';
+                        priceCell.classList.remove('gi-tick-up', 'gi-tick-down');
+                        void priceCell.offsetWidth;
+                        priceCell.classList.add(cls);
+                    }
+                }
+                if (chgCell) {
+                    if (chgCell.textContent !== chgFormatted) chgCell.textContent = chgFormatted;
+                    chgCell.style.color = color;
+                }
+                if (pctCell) {
+                    if (pctCell.textContent !== pctFormatted) pctCell.textContent = pctFormatted;
+                    pctCell.style.color = color;
+                }
+                if (statusCell && statusCell.dataset.giState !== mState) {
+                    statusCell.dataset.giState = mState;
+                    statusCell.innerHTML = formatGlobalIndexStatusHtml(mState, false);
+                }
+
+                globalIndicesPrevPriceMap.set(item.ticker, priceNum);
+            });
+            updateGlobalIndicesLiveClock(true);
+            return;
+        }
+    }
+
     let bannerHtml = '';
     if (isCachedFallback) {
         const tsText = cachedTimestamp ? new Date(cachedTimestamp).toLocaleString('en-IN') : 'Previous session';
@@ -6274,29 +7152,35 @@ function renderGlobalIndicesRows(tbody, items, isCachedFallback = false, cachedT
     }
 
     const rowOpacityStyle = isCachedFallback ? 'opacity:0.6; color:#94a3b8;' : '';
+    tbody.dataset.giMode = isCachedFallback ? 'cached' : 'live';
 
     tbody.innerHTML = bannerHtml + items.map(item => {
-        const sign = item.change >= 0 ? '+' : '';
-        const color = isCachedFallback ? '#94a3b8' : (item.change >= 0 ? 'var(--success-color)' : 'var(--danger-color)');
+        const chgNum = Number(item.change || 0);
+        const pctNum = Number(item.changePct || 0);
+        const priceNum = Number(item.price || 0);
+        const sign = chgNum >= 0 ? '+' : '';
+        const color = isCachedFallback ? '#94a3b8' : (chgNum >= 0 ? 'var(--success-color)' : 'var(--danger-color)');
         const nameColor = isCachedFallback ? '#94a3b8' : 'var(--accent-color)';
-        const priceColor = isCachedFallback ? '#94a3b8' : '#fff';
+        const priceColor = isCachedFallback ? '#94a3b8' : 'var(--text-primary)';
+        const mState = String(item.marketState || (item.isOpen ? 'OPEN' : 'CLOSED')).toUpperCase();
+        const statusHtml = formatGlobalIndexStatusHtml(mState, isCachedFallback);
 
-        const statusHtml = isCachedFallback
-            ? `<span style="background:rgba(148,163,184,0.12);color:#94a3b8;font-weight:700;padding:0.15rem 0.5rem;border-radius:4px;font-size:0.75rem;">CACHED</span>`
-            : item.isOpen
-            ? `<span style="background:rgba(16,185,129,0.12);color:var(--success-color);font-weight:700;padding:0.15rem 0.5rem;border-radius:4px;font-size:0.75rem;display:inline-flex;align-items:center;gap:3px;"><span class="live-pulse" style="width:5px;height:5px;box-shadow:0 0 0 0 rgba(16,185,129,0.7);animation:pulse 1.5s infinite;background:#10b981;border-radius:50%;"></span> OPEN</span>`
-            : `<span style="background:rgba(255,255,255,0.06);color:var(--text-secondary);font-weight:700;padding:0.15rem 0.5rem;border-radius:4px;font-size:0.75rem;">CLOSED</span>`;
+        if (!isCachedFallback && Number.isFinite(priceNum) && priceNum > 0) {
+            globalIndicesPrevPriceMap.set(item.ticker, priceNum);
+        }
 
         return `
-            <tr style="${rowOpacityStyle}">
+            <tr data-gi-ticker="${item.ticker}" style="${rowOpacityStyle}">
                 <td><strong style="color:${nameColor};">${item.name}</strong> <span style="font-size:0.75rem; color:var(--text-secondary); margin-left:5px;">(${item.ticker})</span></td>
-                <td style="font-weight:700; font-family:var(--font-family); color:${priceColor};">${Number(item.price).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</td>
-                <td style="font-weight:600; font-family:var(--font-family); color:${color};">${sign}${Number(item.change).toFixed(2)}</td>
-                <td style="font-weight:700; font-family:var(--font-family); color:${color};">${sign}${Number(item.changePct).toFixed(2)}%</td>
-                <td>${statusHtml}</td>
+                <td class="gi-price-cell" style="font-weight:700; font-family:var(--font-family); color:${priceColor};">${priceNum.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</td>
+                <td class="gi-chg-cell" style="font-weight:600; font-family:var(--font-family); color:${color};">${sign}${chgNum.toFixed(2)}</td>
+                <td class="gi-pct-cell" style="font-weight:700; font-family:var(--font-family); color:${color};">${sign}${pctNum.toFixed(2)}%</td>
+                <td class="gi-status-cell" data-gi-state="${mState}">${statusHtml}</td>
             </tr>
         `;
     }).join('');
+
+    updateGlobalIndicesLiveClock(!isCachedFallback);
 }
 
 window.fetchGlobalIndices = async function(showLoading = false) {
@@ -6305,20 +7189,26 @@ window.fetchGlobalIndices = async function(showLoading = false) {
     isGlobalIndicesFetching = true;
 
     try {
-        // Show cached values immediately on initial load if tbody is still empty
-        if (!showLoading && tbody.children.length === 0) {
-            try {
-                const saved = getLocalStorageItem('global_indices_cache');
-                if (saved) {
-                    const parsed = JSON.parse(saved);
-                    if (parsed && Array.isArray(parsed.data) && parsed.data.length > 0) {
-                        renderGlobalIndicesRows(tbody, parsed.data, true, parsed.timestamp);
+        // 1. Paint immediately from live WS/stream memory if available (zero latency, includes SENSEX + all 12 indices)
+        if (!showLoading) {
+            const instantRows = lastLiveMarketPayload
+                ? mergeGlobalIndicesFromLivePayload(lastLiveMarketPayload)
+                : globalIndicesConfig.map(cfg => globalIndicesLiveMap.get(cfg.ticker)).filter(Boolean);
+            if (instantRows.length > 0) {
+                renderGlobalIndicesRows(tbody, instantRows, false, null);
+            } else if (tbody.children.length === 0) {
+                try {
+                    const saved = getLocalStorageItem('global_indices_cache');
+                    if (saved) {
+                        const parsed = JSON.parse(saved);
+                        if (parsed && Array.isArray(parsed.data) && parsed.data.length > 0) {
+                            renderGlobalIndicesRows(tbody, parsed.data, true, parsed.timestamp);
+                        }
                     }
-                }
-            } catch (_) { /* ignore */ }
-        }
-
-        if (showLoading) {
+                } catch (_) { /* ignore */ }
+            }
+        } else {
+            tbody.dataset.giMode = 'loading';
             tbody.innerHTML = `
                 <tr>
                     <td colspan="5" style="text-align:center; padding:3rem; color:var(--text-secondary);">
@@ -6329,43 +7219,64 @@ window.fetchGlobalIndices = async function(showLoading = false) {
             `;
         }
 
-        const fetchedData = [];
-        await preloadBatchLivePrices(globalIndicesConfig.map(i => i.ticker));
-
-        await runWithConcurrency(globalIndicesConfig, 6, async (item) => {
-            try {
-                const response = await fetchYahooFinanceData(item.ticker, showLoading);
-                if (response && response.chart && response.chart.result && response.chart.result[0]) {
-                    const result = response.chart.result[0];
-                    const meta = result.meta;
-                    const price = meta.regularMarketPrice;
-                    const prevClose = meta.previousClose !== undefined ? meta.previousClose : (meta.chartPreviousClose || price);
-                    const change = price - prevClose;
-                    const changePct = prevClose > 0 ? (change / prevClose) * 100 : 0;
-
-                    let isOpen = false;
-                    if (meta.currentTradingPeriod && meta.currentTradingPeriod.regular) {
-                        const now = Math.floor(Date.now() / 1000);
-                        const reg = meta.currentTradingPeriod.regular;
-                        isOpen = now >= reg.start && now <= reg.end;
-                    }
-
-                    fetchedData.push({
-                        name: item.name,
-                        ticker: item.ticker,
-                        price,
-                        change,
-                        changePct,
-                        isOpen
-                    });
+        // 2. Fetch fresh real-time snapshot directly from /api/live-market (never 60s stale Yahoo cache!)
+        try {
+            const res = await fetchWithTimeout('/api/live-market', { cache: 'no-store' }, 4500);
+            if (res.ok) {
+                const livePayload = await res.json();
+                const mergedRows = mergeGlobalIndicesFromLivePayload(livePayload);
+                if (mergedRows.length > 0) {
+                    renderGlobalIndicesRows(tbody, mergedRows, false, null);
                 }
-            } catch (e) {
-                console.warn(`[Global Indices] Failed to fetch ${item.name}:`, e.message);
             }
-        });
+        } catch (err) {
+            console.warn('[Global Indices] /api/live-market fetch warning:', err?.message || err);
+        }
 
-        if (fetchedData.length === 0) {
-            // Check localStorage cache fallback
+        // 3. Only if any ticker is STILL missing (e.g. cold server start), fetch ONLY those missing tickers live
+        const missingConfigs = globalIndicesConfig.filter(cfg => !globalIndicesLiveMap.has(cfg.ticker));
+        if (missingConfigs.length > 0) {
+            await runWithConcurrency(missingConfigs, 6, async (item) => {
+                try {
+                    const response = await fetchYahooFinanceData(item.ticker, true);
+                    if (response && response.chart && response.chart.result && response.chart.result[0]) {
+                        const result = response.chart.result[0];
+                        const meta = result.meta;
+                        const price = Number(meta.regularMarketPrice);
+                        if (!Number.isFinite(price) || price <= 0) return;
+                        const prevClose = meta.previousClose !== undefined ? Number(meta.previousClose) : Number(meta.chartPreviousClose || price);
+                        const change = price - prevClose;
+                        const changePct = prevClose > 0 ? (change / prevClose) * 100 : 0;
+
+                        let isOpen = false;
+                        if (meta.currentTradingPeriod && meta.currentTradingPeriod.regular) {
+                            const now = Math.floor(Date.now() / 1000);
+                            const reg = meta.currentTradingPeriod.regular;
+                            isOpen = now >= reg.start && now <= reg.end;
+                        }
+                        const marketState = String(meta.marketState || (isOpen ? 'OPEN' : 'CLOSED')).toUpperCase();
+
+                        globalIndicesLiveMap.set(item.ticker, {
+                            name: item.name,
+                            ticker: item.ticker,
+                            price,
+                            change,
+                            changePct,
+                            isOpen: marketState === 'OPEN',
+                            marketState
+                        });
+                    }
+                } catch (e) {
+                    console.warn(`[Global Indices] Failed to fetch ${item.name}:`, e.message);
+                }
+            });
+        }
+
+        const orderedData = globalIndicesConfig
+            .map(cfg => globalIndicesLiveMap.get(cfg.ticker))
+            .filter(Boolean);
+
+        if (orderedData.length === 0) {
             try {
                 const saved = getLocalStorageItem('global_indices_cache');
                 if (saved) {
@@ -6377,7 +7288,7 @@ window.fetchGlobalIndices = async function(showLoading = false) {
                 }
             } catch (_) { /* ignore */ }
 
-            // No cache exists at all -> show clear error + Refresh button
+            tbody.dataset.giMode = 'error';
             tbody.innerHTML = `
                 <tr>
                     <td colspan="5" style="text-align:center; padding:2.5rem; color:var(--text-secondary);">
@@ -6393,19 +7304,12 @@ window.fetchGlobalIndices = async function(showLoading = false) {
             return;
         }
 
-        // Maintain consistent configuration order
-        const orderedData = [];
-        globalIndicesConfig.forEach(cfg => {
-            const found = fetchedData.find(d => d.ticker === cfg.ticker);
-            if (found) orderedData.push(found);
-        });
-
-        // Save last successful values + timestamp to localStorage
         try {
             setLocalStorageItem('global_indices_cache', JSON.stringify({
                 data: orderedData,
                 timestamp: Date.now()
             }));
+            globalIndicesLastCacheSaveAt = Date.now();
         } catch (_) { /* ignore quota error */ }
 
         renderGlobalIndicesRows(tbody, orderedData, false, null);
@@ -7317,6 +8221,18 @@ function renderMmiPanel(mmi) {
         const dtStr = mmi.date ? new Date(mmi.date).toLocaleString('en-IN', { dateStyle: 'medium', timeStyle: 'short' }) : '';
         dateEl.textContent = `Source: ${mmi.source || 'tickertape.in/market-mood-index'}${dtStr ? ' • Feed Time: ' + dtStr : ''}`;
     }
+
+    // Render Apache ECharts Radial Gauge when loaded, otherwise show SVG fallback
+    const echartsBox = document.getElementById('cp-mmi-echarts');
+    const svgBox = document.getElementById('cp-mmi-svg');
+    if (echartsBox && window.RfTvCharts && typeof window.echarts !== 'undefined') {
+        echartsBox.classList.remove('hidden');
+        if (svgBox) svgBox.classList.add('hidden');
+        window.RfTvCharts.renderEChartsMmiGauge('cp-mmi-echarts', mmi);
+    } else if (svgBox) {
+        svgBox.classList.remove('hidden');
+        if (echartsBox) echartsBox.classList.add('hidden');
+    }
 }
 
 function renderOptionChainPanel(oc) {
@@ -7341,11 +8257,16 @@ function renderOptionChainPanel(oc) {
     const expEl = document.getElementById('cp-active-expiry');
     const srcEl = document.getElementById('cp-feed-source');
 
+    const isUsd = String(oc.currency || 'INR').toUpperCase() === 'USD';
+    const curSym = isUsd ? '$' : '₹';
+    const numLocale = isUsd ? 'en-US' : 'en-IN';
+
     if (spotEl) {
-        spotEl.textContent = Number(oc.spotPrice).toLocaleString('en-IN', {
+        const formattedSpot = Number(oc.spotPrice).toLocaleString(numLocale, {
             minimumFractionDigits: 2,
             maximumFractionDigits: 2
         });
+        spotEl.textContent = isUsd ? `$${formattedSpot}` : formattedSpot;
     }
     if (spotChgEl) {
         if (oc.spotChange !== null && oc.spotChange !== undefined && oc.spotChangePct !== null) {
@@ -7357,12 +8278,13 @@ function renderOptionChainPanel(oc) {
             spotChgEl.style.color = '#94a3b8';
         }
     }
-    if (atmEl) atmEl.textContent = Number(oc.atmStrike).toLocaleString('en-IN');
+    if (atmEl) atmEl.textContent = `${isUsd ? '$' : ''}${Number(oc.atmStrike).toLocaleString(numLocale)}`;
     if (expEl) expEl.textContent = oc.expiry || '--';
     if (srcEl) srcEl.textContent = oc.source || '--';
 
-    // Sync top header NIFTY / SENSEX widget cleanly on 1s updates
-    if (oc.symbol === 'NIFTY' && Number(oc.spotPrice) > 0) {
+    // Sync top header NIFTY / SENSEX widget cleanly only when viewing Spot
+    const headerSel = window.__rfHeaderSelectedExpiries || {};
+    if (oc.symbol === 'NIFTY' && Number(oc.spotPrice) > 0 && (!headerSel.nifty || headerSel.nifty === 'SPOT')) {
         const nVal = document.getElementById('nifty-val');
         const nChg = document.getElementById('nifty-chg');
         if (nVal) nVal.textContent = Number(oc.spotPrice).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -7371,7 +8293,7 @@ function renderOptionChainPanel(oc) {
             nChg.textContent = `${sign}${Number(oc.spotChange).toFixed(2)} (${sign}${Number(oc.spotChangePct).toFixed(2)}%)`;
             nChg.style.color = oc.spotChange >= 0 ? 'var(--success-color)' : 'var(--danger-color)';
         }
-    } else if (oc.symbol === 'SENSEX' && Number(oc.spotPrice) > 0) {
+    } else if (oc.symbol === 'SENSEX' && Number(oc.spotPrice) > 0 && (!headerSel.sensex || headerSel.sensex === 'SPOT')) {
         const sVal = document.getElementById('sensex-val');
         const sChg = document.getElementById('sensex-chg');
         if (sVal) sVal.textContent = Number(oc.spotPrice).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -7427,11 +8349,11 @@ function renderOptionChainPanel(oc) {
                     <td style="text-align:center; font-weight:700; color:${r.isAtm ? '#22d3ee' : '#cbd5e1'};">${r.levelLabel}</td>
                     <td class="${ceBg}">${zonePill(r.callMoneyness)}</td>
                     <td class="${ceBg}" style="text-align:right; color:#cbd5e1;">${formatCpCompact(r.ceOi)}</td>
-                    <td class="${ceBg}" style="text-align:right; font-weight:600; color:#93c5fd;">₹${Number(r.ceLtp).toFixed(2)}</td>
+                    <td class="${ceBg}" style="text-align:right; font-weight:600; color:#93c5fd;">${curSym}${Number(r.ceLtp).toFixed(2)}</td>
                     <td class="${ceBg}" style="text-align:right; font-weight:700; color:#ffffff;">${formatCpExact(r.ceVolume)}</td>
-                    <td style="text-align:center; font-weight:700; color:${r.isAtm ? '#22d3ee' : '#f8fafc'}; background:#162033;">${Number(r.strike).toLocaleString('en-IN')}</td>
+                    <td style="text-align:center; font-weight:700; color:${r.isAtm ? '#22d3ee' : '#f8fafc'}; background:#162033;">${isUsd ? '$' : ''}${Number(r.strike).toLocaleString(numLocale)}</td>
                     <td class="${peBg}" style="text-align:right; font-weight:700; color:#ffffff;">${formatCpExact(r.peVolume)}</td>
-                    <td class="${peBg}" style="text-align:right; font-weight:600; color:#d8b4fe;">₹${Number(r.peLtp).toFixed(2)}</td>
+                    <td class="${peBg}" style="text-align:right; font-weight:600; color:#d8b4fe;">${curSym}${Number(r.peLtp).toFixed(2)}</td>
                     <td class="${peBg}" style="text-align:right; color:#cbd5e1;">${formatCpCompact(r.peOi)}</td>
                     <td class="${peBg}">${zonePill(r.putMoneyness)}</td>
                 </tr>
@@ -7466,93 +8388,379 @@ function updateTickerPair(valId, chgId, item, opts = {}) {
     }
 }
 
-window.fetchLiveMarket1s = async function() {
+function updateRibbonStateBadge(stateId, item) {
+    const el = document.getElementById(stateId);
+    if (!el || !item) return;
+    const st = String(item.marketState || (item.isOpen ? 'OPEN' : 'CLOSED')).toUpperCase();
+    if (st === 'OPEN') {
+        el.textContent = 'OPEN';
+        el.className = 'index-state st-open';
+    } else if (st === 'PARITY') {
+        el.textContent = 'SPOT PARITY';
+        el.className = 'index-state st-parity';
+    } else {
+        el.textContent = st;
+        el.className = 'index-state st-closed';
+    }
+}
+
+const HEADER_EXPIRY_STORAGE_KEY = 'rf_header_expiries_v2';
+let lastLiveMarketPayload = null;
+window.__rfHeaderSelectedExpiries = (() => {
+    try {
+        const raw = localStorage.getItem(HEADER_EXPIRY_STORAGE_KEY);
+        const parsed = raw ? JSON.parse(raw) : {};
+        return (parsed && typeof parsed === 'object') ? parsed : {};
+    } catch (_) {
+        return {};
+    }
+})();
+
+function saveHeaderSelectedExpiries() {
+    try {
+        localStorage.setItem(HEADER_EXPIRY_STORAGE_KEY, JSON.stringify(window.__rfHeaderSelectedExpiries || {}));
+    } catch (_) {}
+}
+
+const HEADER_KEY_TO_OC_SYMBOL = {
+    nifty: 'NIFTY',
+    sensex: 'SENSEX',
+    banknifty: 'BANKNIFTY',
+    gold: 'GOLD',
+    goldMini: 'GOLDM',
+    silver: 'SILVER',
+    silverMini: 'SILVERM',
+    goldUsd: 'GOLD',
+    silverUsd: 'SILVER',
+    nasdaq: 'NASDAQ',
+    hangseng: 'HANGSENG'
+};
+
+const MCX_HEADER_KEY_TO_CHART_SYM = {
+    gold: 'GOLD_INR',
+    goldMini: 'GOLDM_INR',
+    silver: 'SILVER_INR',
+    silverMini: 'SILVERM_INR'
+};
+
+function syncMatchingOptionChainExpiry(key, value) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(String(value || ''))) return;
+    const ocSym = HEADER_KEY_TO_OC_SYMBOL[key];
+    if (!ocSym) return;
+    const cpSym = document.getElementById('cp-symbol-select')?.value;
+    const cpExp = document.getElementById('cp-expiry-select');
+    if (cpSym === ocSym && cpExp && Array.from(cpExp.options).some(o => o.value === value)) {
+        cpExp.value = value;
+        if (typeof window.fetchCallPutAndMmiData === 'function') window.fetchCallPutAndMmiData(true);
+    }
+    const ocSymEl = document.getElementById('oc-symbol-select');
+    const ocExp = document.getElementById('oc-expiry-select');
+    if (ocSymEl?.value === ocSym && ocExp && Array.from(ocExp.options).some(o => o.value === value)) {
+        ocExp.value = value;
+        if (window.RfOptionChain?.refresh) window.RfOptionChain.refresh(true);
+    }
+}
+
+function wireHeaderExpirySelectors() {
+    if (document.body.dataset.headerExpiryWired) return;
+    document.body.dataset.headerExpiryWired = '1';
+    document.addEventListener('change', (e) => {
+        const sel = e.target.closest('.index-expiry-select[data-expiry-key]');
+        if (!sel) return;
+        const key = sel.dataset.expiryKey;
+        if (!key) return;
+        window.__rfHeaderSelectedExpiries[key] = sel.value;
+        saveHeaderSelectedExpiries();
+        if (lastLiveMarketPayload && typeof window.applyLiveMarketPayload === 'function') {
+            window.applyLiveMarketPayload(lastLiveMarketPayload);
+        }
+        syncMatchingOptionChainExpiry(key, sel.value);
+        const targetSym = MCX_HEADER_KEY_TO_CHART_SYM[key];
+        if (targetSym) {
+            if (window.RfAiCharts?.syncSelectedMcxExpiry) {
+                window.RfAiCharts.syncSelectedMcxExpiry(key, sel.value);
+            }
+            if (window.RfAiDigital?.syncSelectedMcxExpiry) {
+                window.RfAiDigital.syncSelectedMcxExpiry(key, sel.value);
+            }
+            if (typeof candleTabState !== 'undefined' && candleTabState?.symbol && normalizeCandleSymbolInput(candleTabState.symbol) === targetSym && typeof loadCandleChartTab === 'function') {
+                candleSeriesCache?.delete?.(`${targetSym}:${candleTabState.interval}`);
+                loadCandleChartTab(targetSym, candleTabState.interval, true);
+            }
+        }
+    });
+    ['mousedown', 'click', 'dblclick', 'touchstart'].forEach(evtName => {
+        document.addEventListener(evtName, (e) => {
+            if (e.target.closest('.index-expiry-select')) {
+                e.stopPropagation();
+            }
+        }, true);
+    });
+}
+
+function getSelectedMcxExpiryParam(sym) {
+    const clean = String(sym || '').trim().toUpperCase();
+    const key = clean === 'GOLD_INR' ? 'gold'
+        : (clean === 'GOLDM_INR' ? 'goldMini'
+            : (clean === 'SILVER_INR' ? 'silver'
+                : (clean === 'SILVERM_INR' ? 'silverMini' : '')));
+    if (!key) return '';
+    const saved = String(window.__rfHeaderSelectedExpiries?.[key] || '').trim();
+    const todayIstIso = new Date(Date.now() + 19800000).toISOString().slice(0, 10);
+    return (/^\d{4}-\d{2}-\d{2}$/.test(saved) && saved >= todayIstIso) ? saved : '';
+}
+
+const __rfLastResolvedExpiryByKey = new Map();
+
+function resolveHeaderSelectedContract(key, item) {
+    if (!item) return null;
+    const select = document.getElementById(`${key}-expiry-select`);
+    const rawContracts = Array.isArray(item.contracts) ? item.contracts : [];
+    const todayIstIso = new Date(Date.now() + 19800000).toISOString().slice(0, 10);
+    const nonExpired = rawContracts.filter(c => {
+        const exp = String(c?.expiry || c?.id || '');
+        if (/^\d{4}-\d{2}-\d{2}$/.test(exp)) return exp >= todayIstIso;
+        return true;
+    });
+    const contracts = nonExpired.length > 0 ? nonExpired : rawContracts;
+    if (contracts.length === 0) {
+        if (select) {
+            const row = select.closest('.index-expiry-row');
+            if (row) row.classList.add('hidden');
+        }
+        return item;
+    }
+
+    const savedId = window.__rfHeaderSelectedExpiries?.[key];
+    const isExpiredSaved = /^\d{4}-\d{2}-\d{2}$/.test(String(savedId || '')) && String(savedId) < todayIstIso;
+    let matched = !isExpiredSaved ? contracts.find(c => String(c.id) === String(savedId)) : null;
+    if (!matched) {
+        matched = contracts[0];
+        if (savedId && window.__rfHeaderSelectedExpiries) {
+            delete window.__rfHeaderSelectedExpiries[key];
+            saveHeaderSelectedExpiries();
+        }
+    }
+
+    const prevResolvedId = __rfLastResolvedExpiryByKey.get(key);
+    const nextResolvedId = String(matched.id || matched.expiry || '');
+    __rfLastResolvedExpiryByKey.set(key, nextResolvedId);
+    if (prevResolvedId && nextResolvedId && prevResolvedId !== nextResolvedId) {
+        syncMatchingOptionChainExpiry(key, nextResolvedId);
+        const targetSym = MCX_HEADER_KEY_TO_CHART_SYM[key];
+        if (targetSym) {
+            if (window.RfAiCharts?.syncSelectedMcxExpiry) {
+                window.RfAiCharts.syncSelectedMcxExpiry(key, nextResolvedId);
+            }
+            if (window.RfAiDigital?.syncSelectedMcxExpiry) {
+                window.RfAiDigital.syncSelectedMcxExpiry(key, nextResolvedId);
+            }
+            if (typeof candleTabState !== 'undefined' && candleTabState?.symbol && normalizeCandleSymbolInput(candleTabState.symbol) === targetSym && typeof loadCandleChartTab === 'function') {
+                candleSeriesCache?.delete?.(`${targetSym}:${candleTabState.interval}`);
+                loadCandleChartTab(targetSym, candleTabState.interval, true);
+            }
+        }
+    }
+
+    if (select) {
+        const row = select.closest('.index-expiry-row');
+        if (row) row.classList.remove('hidden');
+        const sig = contracts.map(c => `${c.id}|${c.label}`).join(';');
+        if (select.dataset.contractsKey !== sig) {
+            select.dataset.contractsKey = sig;
+            const frag = document.createDocumentFragment();
+            contracts.forEach(c => {
+                frag.appendChild(new Option(String(c.label ?? c.id), String(c.id)));
+            });
+            select.replaceChildren(frag);
+        }
+        if (select.value !== String(matched.id)) {
+            select.value = String(matched.id);
+        }
+    }
+
+    return {
+        ...item,
+        ...matched,
+        contracts
+    };
+}
+
+window.applyLiveMarketPayload = function(d, opts = {}) {
+    if (!d) return;
+    lastLiveMarketPayload = d;
+    if (!opts.fromOfflineCache && typeof persistLastLiveMarketSnapshot === 'function') {
+        persistLastLiveMarketSnapshot(d);
+    }
+    wireHeaderExpirySelectors();
+
+    const gUsdRaw = d.goldUsd || d.gold?.usd;
+    const sUsdRaw = d.silverUsd || d.silver?.usd;
+    const bankNiftyRaw = d.banknifty || d.globalIndices?.['^NSEBANK'];
+
+    const activeNifty = resolveHeaderSelectedContract('nifty', d.nifty);
+    const activeSensex = resolveHeaderSelectedContract('sensex', d.sensex);
+    const activeBankNifty = resolveHeaderSelectedContract('banknifty', bankNiftyRaw);
+    const activeGold = resolveHeaderSelectedContract('gold', d.gold);
+    const activeGoldMini = resolveHeaderSelectedContract('goldMini', d.goldMini);
+    const activeSilver = resolveHeaderSelectedContract('silver', d.silver);
+    const activeSilverMini = resolveHeaderSelectedContract('silverMini', d.silverMini);
+    const activeGoldUsd = resolveHeaderSelectedContract('goldUsd', gUsdRaw);
+    const activeSilverUsd = resolveHeaderSelectedContract('silverUsd', sUsdRaw);
+    const activeNasdaq = resolveHeaderSelectedContract('nasdaq', d.nasdaq);
+    const activeHangSeng = resolveHeaderSelectedContract('hangseng', d.hangseng);
+
+    // 1. Update global header ribbon cards every ~500ms (with selected expiry contract prices)
+    updateTickerPair('nifty-val', 'nifty-chg', activeNifty, { decimals: 2 });
+    updateTickerPair('sensex-val', 'sensex-chg', activeSensex, { decimals: 2 });
+    updateTickerPair('banknifty-val', 'banknifty-chg', activeBankNifty, { decimals: 2 });
+    updateTickerPair('gold-val', 'gold-chg', activeGold, { decimals: 2, prefix: '\u20b9' });
+    updateTickerPair('gold-mini-val', 'gold-mini-chg', activeGoldMini, { decimals: 2, prefix: '\u20b9' });
+    updateTickerPair('silver-val', 'silver-chg', activeSilver, { decimals: 2, prefix: '\u20b9' });
+    updateTickerPair('silver-mini-val', 'silver-mini-chg', activeSilverMini, { decimals: 2, prefix: '\u20b9' });
+    updateTickerPair('gold-usd-val', 'gold-usd-chg', activeGoldUsd, { decimals: 2, prefix: '$' });
+    updateTickerPair('silver-usd-val', 'silver-usd-chg', activeSilverUsd, { decimals: 3, prefix: '$' });
+    updateTickerPair('usdinr-val', 'usdinr-chg', d.usdInr, { decimals: 3, prefix: '\u20b9' });
+    updateTickerPair('nasdaq-val', 'nasdaq-chg', activeNasdaq, { decimals: 2 });
+    updateTickerPair('hangseng-val', 'hangseng-chg', activeHangSeng, { decimals: 2 });
+
+    updateRibbonStateBadge('nifty-state', activeNifty);
+    updateRibbonStateBadge('sensex-state', activeSensex);
+    updateRibbonStateBadge('banknifty-state', activeBankNifty);
+    updateRibbonStateBadge('gold-state', activeGold);
+    updateRibbonStateBadge('gold-mini-state', activeGoldMini);
+    updateRibbonStateBadge('silver-state', activeSilver);
+    updateRibbonStateBadge('silver-mini-state', activeSilverMini);
+    updateRibbonStateBadge('gold-usd-state', activeGoldUsd);
+    updateRibbonStateBadge('silver-usd-state', activeSilverUsd);
+    updateRibbonStateBadge('usdinr-state', d.usdInr);
+    updateRibbonStateBadge('nasdaq-state', activeNasdaq);
+    updateRibbonStateBadge('hangseng-state', activeHangSeng);
+
+    // 1B. Push live WebSocket tick immediately into active Candle Chart (normal tab, fullscreen, or new-tab fullscreen)
+    if (typeof updateActiveBenchmarkCandleFromStream === 'function') {
+        updateActiveBenchmarkCandleFromStream(d, {
+            nifty: activeNifty,
+            sensex: activeSensex,
+            bankNifty: activeBankNifty,
+            gold: activeGold,
+            goldMini: activeGoldMini,
+            silver: activeSilver,
+            silverMini: activeSilverMini,
+            gUsd: activeGoldUsd,
+            sUsd: activeSilverUsd,
+            nasdaq: activeNasdaq,
+            hangseng: activeHangSeng
+        });
+    }
+    // 1C. Push the exact same 2x/s live WebSocket ticks into active AI Charts & AI DIGITAL panes
+    const aiStreamSnapshot = {
+        '^NSEI': activeNifty,
+        '^BSESN': activeSensex,
+        '^NSEBANK': activeBankNifty,
+        'GOLD_INR': activeGold,
+        'GOLDM_INR': activeGoldMini,
+        'SILVER_INR': activeSilver,
+        'SILVERM_INR': activeSilverMini,
+        'GC=F': activeGoldUsd,
+        'SI=F': activeSilverUsd,
+        'INR=X': d.usdInr,
+        '^IXIC': activeNasdaq,
+        '^HSI': activeHangSeng
+    };
+    if (window.RfAiCharts && typeof window.RfAiCharts.applyLiveMarketStream === 'function') {
+        window.RfAiCharts.applyLiveMarketStream(d, aiStreamSnapshot);
+    }
+    if (window.RfAiDigital && typeof window.RfAiDigital.applyLiveMarketStream === 'function') {
+        window.RfAiDigital.applyLiveMarketStream(d, aiStreamSnapshot);
+    }
+
+    // 2. Update Call Put tab live strip (including separate INR, Mini & USD Gold/Silver cards, NASDAQ & HANG SENG)
+    updateTickerPair('cp-live-nifty-val', 'cp-live-nifty-chg', activeNifty, { decimals: 2 });
+    updateTickerPair('cp-live-sensex-val', 'cp-live-sensex-chg', activeSensex, { decimals: 2 });
+    updateTickerPair('cp-live-gold-val', 'cp-live-gold-chg', activeGold, { decimals: 2, prefix: '\u20b9' });
+    updateTickerPair('cp-live-gold-mini-val', 'cp-live-gold-mini-chg', activeGoldMini, { decimals: 2, prefix: '\u20b9' });
+    updateTickerPair('cp-live-silver-val', 'cp-live-silver-chg', activeSilver, { decimals: 2, prefix: '\u20b9' });
+    updateTickerPair('cp-live-silver-mini-val', 'cp-live-silver-mini-chg', activeSilverMini, { decimals: 2, prefix: '\u20b9' });
+    updateTickerPair('cp-live-gold-usd-val', 'cp-live-gold-usd-chg', activeGoldUsd, { decimals: 2, prefix: '$' });
+    updateTickerPair('cp-live-silver-usd-val', 'cp-live-silver-usd-chg', activeSilverUsd, { decimals: 3, prefix: '$' });
+    updateTickerPair('cp-live-nasdaq-val', 'cp-live-nasdaq-chg', activeNasdaq, { decimals: 2 });
+    updateTickerPair('cp-live-hangseng-val', 'cp-live-hangseng-chg', activeHangSeng, { decimals: 2 });
+
+    // 2B. Stream real-time 2x/sec (500ms) live updates into Global Indices (SENSEX + all 11 global markets)
+    if (typeof mergeGlobalIndicesFromLivePayload === 'function') {
+        const liveRows = mergeGlobalIndicesFromLivePayload(d);
+        if (liveRows.length > 0) {
+            const giTabEl = document.getElementById('global-indices-tab-content');
+            const giVisible = isTabActive('tab-global-indices') || (giTabEl && !giTabEl.classList.contains('hidden'));
+            if (giVisible && typeof renderGlobalIndicesRows === 'function') {
+                const giTbody = document.getElementById('global-indices-tbody');
+                if (giTbody) {
+                    renderGlobalIndicesRows(giTbody, liveRows, false, null);
+                }
+            }
+            const nowMs = Date.now();
+            if (!opts.fromOfflineCache && (nowMs - globalIndicesLastCacheSaveAt) > 15000 && liveRows.length >= 6) {
+                globalIndicesLastCacheSaveAt = nowMs;
+                try {
+                    setLocalStorageItem('global_indices_cache', JSON.stringify({
+                        data: liveRows,
+                        timestamp: nowMs
+                    }));
+                } catch (_) { /* ignore quota error */ }
+            }
+        }
+    }
+
+    const setElText = (id, text) => {
+        const el = document.getElementById(id);
+        if (el && text) el.textContent = text;
+    };
+    if (activeGold?.source) setElText('cp-live-gold-src', activeGold.source);
+    if (activeGoldMini?.source) setElText('cp-live-gold-mini-src', activeGoldMini.source);
+    if (activeSilver?.source) setElText('cp-live-silver-src', activeSilver.source);
+    if (activeSilverMini?.source) setElText('cp-live-silver-mini-src', activeSilverMini.source);
+    if (activeGoldUsd?.source) setElText('cp-live-gold-usd-src', activeGoldUsd.source);
+    if (activeSilverUsd?.source) setElText('cp-live-silver-usd-src', activeSilverUsd.source);
+
+    // 3. Update SENSEX 30 & NSE Market Advance/Decline (nseindia.com/market-data/decline)
+    const sBreadth = d.breadth?.sensex30;
+    if (sBreadth) {
+        setElText('cp-sensex-adv', String(sBreadth.advances));
+        setElText('cp-sensex-dec', String(sBreadth.declines));
+        const sTotal = (sBreadth.advances + sBreadth.declines) || 30;
+        const sPct = (sBreadth.advances / sTotal) * 100;
+        setElText('cp-sensex-adv-pct', `Adv ${sPct.toFixed(0)}% / Dec ${(100 - sPct).toFixed(0)}%`);
+        const sBar = document.getElementById('cp-sensex-ad-bar');
+        if (sBar) sBar.style.width = `${sPct.toFixed(1)}%`;
+    }
+
+    const nMarket = d.breadth?.nseMarket;
+    if (nMarket) {
+        setElText('cp-nse-adv', Number(nMarket.advances).toLocaleString('en-IN'));
+        setElText('cp-nse-dec', Number(nMarket.declines).toLocaleString('en-IN'));
+        setElText('cp-nse-unch', Number(nMarket.unchanged).toLocaleString('en-IN'));
+        setElText('cp-nse-total', Number(nMarket.total).toLocaleString('en-IN'));
+        const adTotal = (nMarket.advances + nMarket.declines) || 1;
+        const nPct = (nMarket.advances / adTotal) * 100;
+        const nBar = document.getElementById('cp-nse-ad-bar');
+        if (nBar) nBar.style.width = `${nPct.toFixed(1)}%`;
+        setElText('cp-breadth-time', `Source: nseindia.com/market-data/decline${nMarket.timestamp ? ' • Exchange: ' + nMarket.timestamp : ''}`);
+    }
+
+    // 4. Update Market Overview cards & breadth
+    window.RfTerminalUI?.renderMarketOverview(d);
+};
+
+window.fetchLiveMarket1s = async function(force = false) {
+    if (!force && window.RfTerminalUI?.isMarketStreamWsActive()) return;
     if (isLiveMarket1sInFlight) return;
     isLiveMarket1sInFlight = true;
     try {
         const res = await fetchWithTimeout('/api/live-market', { cache: 'no-store' }, 4000);
         if (!res.ok) return;
         const d = await res.json();
-
-        const gUsd = d.goldUsd || d.gold?.usd;
-        const sUsd = d.silverUsd || d.silver?.usd;
-
-        // 1. Update global header cards every ~500ms (NIFTY 50, SENSEX, GOLD/10g INR, SILVER/kg INR, GOLD $, SILVER $, USD/INR)
-        updateTickerPair('nifty-val', 'nifty-chg', d.nifty, { decimals: 2 });
-        updateTickerPair('sensex-val', 'sensex-chg', d.sensex, { decimals: 2 });
-        updateTickerPair('gold-val', 'gold-chg', d.gold, { decimals: 2, prefix: '\u20b9' });
-        updateTickerPair('silver-val', 'silver-chg', d.silver, { decimals: 2, prefix: '\u20b9' });
-        updateTickerPair('gold-usd-val', 'gold-usd-chg', gUsd, { decimals: 2, prefix: '$' });
-        updateTickerPair('silver-usd-val', 'silver-usd-chg', sUsd, { decimals: 3, prefix: '$' });
-        updateTickerPair('usdinr-val', 'usdinr-chg', d.usdInr, { decimals: 3, prefix: '\u20b9' });
-
-        // 2. Update Call Put tab live strip (including separate INR & USD Gold/Silver cards, NASDAQ & HANG SENG)
-        updateTickerPair('cp-live-nifty-val', 'cp-live-nifty-chg', d.nifty, { decimals: 2 });
-        updateTickerPair('cp-live-sensex-val', 'cp-live-sensex-chg', d.sensex, { decimals: 2 });
-        updateTickerPair('cp-live-gold-val', 'cp-live-gold-chg', d.gold, { decimals: 2, prefix: '\u20b9' });
-        updateTickerPair('cp-live-silver-val', 'cp-live-silver-chg', d.silver, { decimals: 2, prefix: '\u20b9' });
-        updateTickerPair('cp-live-gold-usd-val', 'cp-live-gold-usd-chg', gUsd, { decimals: 2, prefix: '$' });
-        updateTickerPair('cp-live-silver-usd-val', 'cp-live-silver-usd-chg', sUsd, { decimals: 3, prefix: '$' });
-        updateTickerPair('cp-live-nasdaq-val', 'cp-live-nasdaq-chg', d.nasdaq, { decimals: 2 });
-        updateTickerPair('cp-live-hangseng-val', 'cp-live-hangseng-chg', d.hangseng, { decimals: 2 });
-
-        // 2B. If Global Indices tab is active and TradingView globalIndices arrived, stream live 500ms updates into Global Indices rows
-        if (d.globalIndices && isTabActive('tab-global-indices') && typeof globalIndicesConfig !== 'undefined' && typeof renderGlobalIndicesRows === 'function') {
-            const giTbody = document.getElementById('global-indices-tbody');
-            if (giTbody) {
-                const liveRows = [];
-                globalIndicesConfig.forEach(cfg => {
-                    const liveItem = d.globalIndices[cfg.ticker];
-                    if (liveItem && Number.isFinite(Number(liveItem.price))) {
-                        liveRows.push({
-                            name: cfg.name,
-                            ticker: cfg.ticker,
-                            price: Number(liveItem.price),
-                            change: Number(liveItem.change || 0),
-                            changePct: Number(liveItem.changePercent || 0),
-                            isOpen: true
-                        });
-                    }
-                });
-                if (liveRows.length >= 6) {
-                    renderGlobalIndicesRows(giTbody, liveRows, false, null);
-                }
-            }
-        }
-
-        const setElText = (id, text) => {
-            const el = document.getElementById(id);
-            if (el && text) el.textContent = text;
-        };
-        if (d.gold?.source) setElText('cp-live-gold-src', d.gold.source);
-        if (d.silver?.source) setElText('cp-live-silver-src', d.silver.source);
-        if (gUsd?.source) setElText('cp-live-gold-usd-src', gUsd.source);
-        if (sUsd?.source) setElText('cp-live-silver-usd-src', sUsd.source);
-
-        // 3. Update SENSEX 30 & NSE Market Advance/Decline (nseindia.com/market-data/decline)
-        const sBreadth = d.breadth?.sensex30;
-        if (sBreadth) {
-            setElText('cp-sensex-adv', String(sBreadth.advances));
-            setElText('cp-sensex-dec', String(sBreadth.declines));
-            const sTotal = (sBreadth.advances + sBreadth.declines) || 30;
-            const sPct = (sBreadth.advances / sTotal) * 100;
-            setElText('cp-sensex-adv-pct', `Adv ${sPct.toFixed(0)}% / Dec ${(100 - sPct).toFixed(0)}%`);
-            const sBar = document.getElementById('cp-sensex-ad-bar');
-            if (sBar) sBar.style.width = `${sPct.toFixed(1)}%`;
-        }
-
-        const nMarket = d.breadth?.nseMarket;
-        if (nMarket) {
-            setElText('cp-nse-adv', Number(nMarket.advances).toLocaleString('en-IN'));
-            setElText('cp-nse-dec', Number(nMarket.declines).toLocaleString('en-IN'));
-            setElText('cp-nse-unch', Number(nMarket.unchanged).toLocaleString('en-IN'));
-            setElText('cp-nse-total', Number(nMarket.total).toLocaleString('en-IN'));
-            const adTotal = (nMarket.advances + nMarket.declines) || 1;
-            const nPct = (nMarket.advances / adTotal) * 100;
-            const nBar = document.getElementById('cp-nse-ad-bar');
-            if (nBar) nBar.style.width = `${nPct.toFixed(1)}%`;
-            setElText('cp-breadth-time', `Source: nseindia.com/market-data/decline${nMarket.timestamp ? ' • Exchange: ' + nMarket.timestamp : ''}`);
-        }
+        window.applyLiveMarketPayload(d);
     } catch (err) {
         console.warn('[Live Market 2x/s]', err.message);
     } finally {
@@ -7560,11 +8768,13 @@ window.fetchLiveMarket1s = async function() {
     }
 };
 
+let cpRequestSeq = 0;
 window.fetchCallPutAndMmiData = async function(isManual = false) {
     if (isManual && typeof fetchLiveMarket1s === 'function') {
         fetchLiveMarket1s();
     }
-    if (isCallPutFetchInFlight) return;
+    if (isCallPutFetchInFlight && !isManual) return;
+    const mySeq = ++cpRequestSeq;
     isCallPutFetchInFlight = true;
 
     const symSelect = document.getElementById('cp-symbol-select');
@@ -7582,10 +8792,12 @@ window.fetchCallPutAndMmiData = async function(isManual = false) {
             fetchWithTimeout('/api/mmi', { cache: 'no-store' }, 4500)
         ]);
 
+        if (mySeq !== cpRequestSeq) return;
         const errors = [];
 
         if (ocSettled.status === 'fulfilled' && ocSettled.value.ok) {
             const ocJson = await ocSettled.value.json();
+            if (mySeq !== cpRequestSeq) return;
             renderOptionChainPanel(ocJson);
         } else {
             errors.push(`Option Chain (${symbol}) unavailable`);
@@ -7593,6 +8805,7 @@ window.fetchCallPutAndMmiData = async function(isManual = false) {
 
         if (mmiSettled.status === 'fulfilled' && mmiSettled.value.ok) {
             const mmiJson = await mmiSettled.value.json();
+            if (mySeq !== cpRequestSeq) return;
             renderMmiPanel(mmiJson);
         } else {
             errors.push('Market Mood Index (tickertape.in) unavailable');
@@ -7609,16 +8822,18 @@ window.fetchCallPutAndMmiData = async function(isManual = false) {
 
         if (updatedEl) {
             const nowStr = new Date().toLocaleTimeString('en-IN', { hour12: false });
-            updatedEl.textContent = `1s Live • ${nowStr}`;
+            updatedEl.textContent = `2x/s Live • ${nowStr}`;
         }
 
         if (isManual && errors.length === 0 && typeof showNotification === 'function') {
             showNotification(`${symbol} કોલ-પુટ અને MMI અપડેટ થઈ ગયું`, 'success');
         }
     } catch (err) {
-        console.warn('[Call Put 1s Update]', err.message);
+        console.warn('[Call Put 2x/s Update]', err.message);
     } finally {
-        isCallPutFetchInFlight = false;
+        if (mySeq === cpRequestSeq) {
+            isCallPutFetchInFlight = false;
+        }
     }
 };
 
@@ -7642,7 +8857,9 @@ const COMPANY_NAME_DEFAULTS = {
     '^BSESN': 'SENSEX',
     '^NSEBANK': 'BANK NIFTY',
     'GOLD_INR': 'GOLD MCX / 10g (INR ₹)',
+    'GOLDM_INR': 'GOLD MINI MCX / 10g (INR ₹)',
     'SILVER_INR': 'SILVER MCX / 1kg (INR ₹)',
+    'SILVERM_INR': 'SILVER MINI MCX / 1kg (INR ₹)',
     'GC=F': 'GOLD ($ USD)',
     'SI=F': 'SILVER ($ USD)',
     'INR=X': 'USD / INR ($ - ₹)',
@@ -7654,24 +8871,70 @@ const modalChartState = {
     rm: { symbol: '', companyName: '', interval: '5m', showBB: true, fallback: [], candles: [], visibleStartTime: null },
     cm: { symbol: '', companyName: '', interval: '5m', showBB: true, fallback: [], candles: [], visibleStartTime: null }
 };
+const CANDLE_IND_CFG_STORAGE_KEY = 'rf_candle_ind_cfg_v2';
+function createDefaultCandleIndicatorConfig() {
+    return {
+        emaCross: { enabled: true, shortLength: 20, longLength: 60, shortColor: '#22c55e', shortWidth: 2, longColor: '#ef4444', longWidth: 2 },
+        supertrend: { enabled: true, length: 7, factor: 2, upColor: '#22c55e', downColor: '#ef4444', width: 2, showSignals: true },
+        rahulSetup: { enabled: true, signalMode: 'allSupertrend', maxCandlePts: 75, startTimeMin: 570, endTimeMin: 900, buyColor: '#10b981', sellColor: '#ef4444' },
+        vwap: { enabled: true, source: 'hlc3', color: '#facc15', width: 2 },
+        bb: { enabled: true, length: 20, mult: 2, maType: 'SMA', upperColor: '#38bdf8', upperWidth: 1.5, basisColor: '#f59e0b', basisWidth: 1.5, lowerColor: '#38bdf8', lowerWidth: 1.5 },
+        vol: { enabled: true, upColor: '#22c55e', downColor: '#ef4444', heightPct: 16 },
+        pivot: { enabled: true, type: 'Standard', timeframe: 'Auto', pColor: '#facc15', rColor: '#ef4444', sColor: '#22c55e', width: 1 }
+    };
+}
+function loadSavedCandleIndicatorConfig() {
+    const def = createDefaultCandleIndicatorConfig();
+    try {
+        const raw = localStorage.getItem(CANDLE_IND_CFG_STORAGE_KEY);
+        if (!raw) return def;
+        const parsed = JSON.parse(raw);
+        if (!parsed || typeof parsed !== 'object') return def;
+        return {
+            emaCross: { ...def.emaCross, ...(parsed.emaCross || {}) },
+            supertrend: { ...def.supertrend, ...(parsed.supertrend || {}) },
+            rahulSetup: { ...def.rahulSetup, ...(parsed.rahulSetup || {}) },
+            vwap: { ...def.vwap, ...(parsed.vwap || {}) },
+            bb: { ...def.bb, ...(parsed.bb || {}) },
+            vol: { ...def.vol, ...(parsed.vol || {}) },
+            pivot: { ...def.pivot, ...(parsed.pivot || {}) }
+        };
+    } catch (_) {
+        return def;
+    }
+}
+function saveCandleIndicatorConfig(cfg) {
+    try { localStorage.setItem(CANDLE_IND_CFG_STORAGE_KEY, JSON.stringify(cfg)); } catch (_) {}
+}
+const initialIndCfg = loadSavedCandleIndicatorConfig();
+
 const candleTabState = {
     symbol: '^NSEI',
     companyName: 'NIFTY 50',
-    interval: '10m',
-    showBB: true,
+    interval: '5m',
+    showBB: Boolean(initialIndCfg.bb.enabled),
     indicators: {
-        ma: true,
-        rsi: true,
-        macd: true,
-        bb: true,
-        vol: true,
-        vwap: true
+        emaCross: Boolean(initialIndCfg.emaCross.enabled),
+        supertrend: Boolean(initialIndCfg.supertrend.enabled),
+        rahulSetup: Boolean(initialIndCfg.rahulSetup.enabled),
+        vwap: Boolean(initialIndCfg.vwap.enabled),
+        bb: Boolean(initialIndCfg.bb.enabled),
+        vol: Boolean(initialIndCfg.vol.enabled),
+        pivot: Boolean(initialIndCfg.pivot.enabled)
     },
+    indicatorConfig: initialIndCfg,
+    trendLineDrawMode: false,
+    trendLineStyle: { color: '#38bdf8', width: 2 },
     candles: [],
+    loadedSymbol: '',
+    loadedInterval: '',
+    isLoading: false,
+    loadSeq: 0,
     visibleStartTime: null,
     guideFilter: 'all',
     initialized: false
 };
+window.candleTabState = candleTabState;
 
 function normalizeCandleSymbolInput(rawSym) {
     const s = String(rawSym || '').trim().toUpperCase();
@@ -7679,8 +8942,10 @@ function normalizeCandleSymbolInput(rawSym) {
     if (s === 'NIFTY' || s === 'NIFTY 50' || s === 'NIFTY50' || s === '^NSEI') return '^NSEI';
     if (s === 'SENSEX' || s === 'BSE SENSEX' || s === 'BSESN' || s === '^BSESN') return '^BSESN';
     if (s === 'BANKNIFTY' || s === 'BANK NIFTY' || s === 'NIFTY BANK' || s === '^NSEBANK') return '^NSEBANK';
-    if (s === 'GOLD_INR' || s === 'GOLD INR' || s === 'MCX GOLD' || s === 'GOLD /10G' || s === 'GOLD / 10G' || s === 'GOLD (₹)' || s === 'GOLD MCX / 10G (INR ₹)') return 'GOLD_INR';
-    if (s === 'SILVER_INR' || s === 'SILVER INR' || s === 'MCX SILVER' || s === 'SILVER /KG' || s === 'SILVER / 1KG' || s === 'SILVER (₹)' || s === 'SILVER MCX / 1KG (INR ₹)') return 'SILVER_INR';
+    if (s === 'GOLDM_INR' || s === 'GOLDM' || s === 'GOLD MINI' || s === 'GOLD MINI (₹)' || s === 'GOLD MINI /10G' || s === 'GOLD MINI / 10G' || s === 'GOLD MINI (RS.)' || s === 'MCX GOLD MINI' || s === 'GOLD MINI MCX / 10G (INR ₹)') return 'GOLDM_INR';
+    if (s === 'SILVERM_INR' || s === 'SILVERM' || s === 'SILVER MINI' || s === 'SILVER MINI (₹)' || s === 'SILVER MINI /KG' || s === 'SILVER MINI / 1KG' || s === 'SILVER MINI (RS.)' || s === 'MCX SILVER MINI' || s === 'SILVER MINI MCX / 1KG (INR ₹)') return 'SILVERM_INR';
+    if (s === 'GOLD_INR' || s === 'GOLD INR' || s === 'MCX GOLD' || s === 'GOLD /10G' || s === 'GOLD / 10G' || s === 'GOLD (₹)' || s === 'GOLD (RS.)' || s === 'GOLD MCX / 10G (INR ₹)') return 'GOLD_INR';
+    if (s === 'SILVER_INR' || s === 'SILVER INR' || s === 'MCX SILVER' || s === 'SILVER /KG' || s === 'SILVER / 1KG' || s === 'SILVER (₹)' || s === 'SILVER (RS.)' || s === 'SILVER MCX / 1KG (INR ₹)') return 'SILVER_INR';
     if (s === 'GOLD' || s === 'GOLD ($)' || s === 'GOLD ($ USD)' || s === 'GOLD COMEX (USD/OZ)' || s === 'XAU' || s === 'XAUUSD' || s === 'GC=F') return 'GC=F';
     if (s === 'SILVER' || s === 'SILVER ($)' || s === 'SILVER ($ USD)' || s === 'SILVER COMEX (USD/OZ)' || s === 'XAG' || s === 'XAGUSD' || s === 'SI=F') return 'SI=F';
     if (s === 'NASDAQ' || s === 'NASDAQ COMPOSITE' || s === 'IXIC' || s === '^IXIC') return '^IXIC';
@@ -7691,7 +8956,7 @@ function normalizeCandleSymbolInput(rawSym) {
 
 function getCandleCurrencyInfo(symbol) {
     const clean = normalizeCandleSymbolInput(symbol);
-    if (clean === 'GOLD_INR' || clean === 'SILVER_INR') return { prefix: '₹', decimals: 0 };
+    if (clean === 'GOLD_INR' || clean === 'GOLDM_INR' || clean === 'SILVER_INR' || clean === 'SILVERM_INR') return { prefix: '₹', decimals: 0 };
     if (clean === 'SI=F') return { prefix: '$', decimals: 3 };
     if (clean === 'INR=X') return { prefix: '₹', decimals: 3 };
     if (clean === 'GC=F' || clean === '^IXIC') return { prefix: '$', decimals: 2 };
@@ -7706,12 +8971,13 @@ function fmtCandlePrice(val, symbol, compactAxis = false) {
     const dec = compactAxis && num >= 1000 ? 0 : decimals;
     return `${prefix}${num.toLocaleString('en-IN', { minimumFractionDigits: dec, maximumFractionDigits: dec })}`;
 }
+window.fmtCandlePrice = fmtCandlePrice;
 
 window.openSymbolInCandleChart = function(symbol) {
     const clean = normalizeCandleSymbolInput(symbol);
     candleTabState.symbol = clean;
     candleTabState.companyName = resolveCandleCompanyName(clean);
-    if (!candleTabState.interval) candleTabState.interval = '10m';
+    if (!candleTabState.interval) candleTabState.interval = '5m';
 
     // Close any open research/chart modals & exit SAMCO fullscreen cleanly
     const rmModal = document.getElementById('research-modal');
@@ -7719,11 +8985,17 @@ window.openSymbolInCandleChart = function(symbol) {
     if (rmModal) rmModal.classList.add('hidden');
     if (cmModal) cmModal.classList.add('hidden');
     document.body.classList.remove('samco-fullscreen-mode');
+    document.body.classList.remove('wa-fullscreen-mode');
 
     const samcoDock = document.getElementById('samco-minimized-dock');
     const samcoIframe = document.getElementById('samco-web-iframe');
-    if (samcoDock && samcoIframe && samcoIframe.getAttribute('src')) {
+    if (samcoDock && !window.__rfSamcoDockDismissed && samcoIframe && samcoIframe.getAttribute('src')) {
         samcoDock.classList.remove('hidden');
+    }
+    const waDock = document.getElementById('wa-minimized-dock');
+    const waIframe = document.getElementById('wa-web-iframe');
+    if (waDock && !window.__rfWaDockDismissed && waIframe && waIframe.getAttribute('src')) {
+        waDock.classList.remove('hidden');
     }
 
     if (document.body.classList.contains('cc-fullscreen-mode')) {
@@ -7735,9 +9007,10 @@ window.openSymbolInCandleChart = function(symbol) {
     const tabCC = document.getElementById('tab-candle-chart');
     const ccPane = document.getElementById('candle-chart-tab-content');
     document.querySelectorAll('.nav-btn').forEach(b => b.classList.remove('active'));
-    document.querySelectorAll('#main-app > div[id$="-tab-content"]').forEach(el => el.classList.add('hidden'));
+    document.querySelectorAll('#main-app div[id$="-tab-content"]').forEach(el => el.classList.add('hidden'));
     if (tabCC) tabCC.classList.add('active');
     if (ccPane) ccPane.classList.remove('hidden');
+    window.RfTerminalUI?.updateActiveWorkspaceTitle();
 
     if (typeof initCandleChartTab === 'function') initCandleChartTab();
     if (typeof loadCandleChartTab === 'function') loadCandleChartTab(true);
@@ -7747,9 +9020,11 @@ window.openSymbolInCandleChart = function(symbol) {
 };
 
 function wireLivePositionChartDblClick() {
+    wireHeaderExpirySelectors();
     if (document.body.dataset.livePosDblClickWired) return;
     document.body.dataset.livePosDblClickWired = '1';
     document.addEventListener('dblclick', (e) => {
+        if (e.target.closest('.index-expiry-select, .index-expiry-row')) return;
         const trigger = e.target.closest('.live-chart-trigger[data-chart-symbol]');
         if (!trigger) return;
         const sym = trigger.dataset.chartSymbol;
@@ -7765,7 +9040,9 @@ function resolveCandleCompanyName(symbol, apiName = '') {
     if (clean === '^BSESN') return 'SENSEX';
     if (clean === '^NSEBANK') return 'BANK NIFTY';
     if (clean === 'GOLD_INR') return 'GOLD MCX / 10g (INR ₹)';
+    if (clean === 'GOLDM_INR') return 'GOLD MINI MCX / 10g (INR ₹)';
     if (clean === 'SILVER_INR') return 'SILVER MCX / 1kg (INR ₹)';
+    if (clean === 'SILVERM_INR') return 'SILVER MINI MCX / 1kg (INR ₹)';
     if (clean === 'GC=F') return 'GOLD ($ USD)';
     if (clean === 'SI=F') return 'SILVER ($ USD)';
     if (clean === 'INR=X') return 'USD / INR ($ - ₹)';
@@ -7794,10 +9071,10 @@ function buildCandleFullscreenUrl(symbol, interval, indicators) {
     const params = new URLSearchParams();
     params.set('fullscreenChart', '1');
     params.set('symbol', symbol || '^NSEI');
-    params.set('interval', interval || '10m');
+    params.set('interval', interval || '5m');
     if (indicators) {
         const active = Object.entries(indicators).filter(([, v]) => v).map(([k]) => k).join(',');
-        params.set('ind', active || 'bb');
+        params.set('ind', active || 'emaCross,supertrend,vwap,bb,vol,pivot');
     }
     return `${window.location.pathname}?${params.toString()}`;
 }
@@ -7813,6 +9090,7 @@ function openCandleChartFullscreenTab(symbol, interval, indicators) {
     a.click();
     a.remove();
 }
+window.openCandleChartFullscreenTab = openCandleChartFullscreenTab;
 
 function formatCandleLabel(unixSec, tf) {
     const dt = new Date(unixSec * 1000);
@@ -7848,6 +9126,7 @@ function getBucketSecondsForTf(tf) {
 
 function getDefaultMaxBarsForTf(tf, isModal = false) {
     switch (tf) {
+        case '5m': return isModal ? 65 : 85;
         case '10m': return isModal ? 60 : 78;
         case '15m': return isModal ? 65 : 85;
         case '1h': return isModal ? 75 : 100;
@@ -7862,16 +9141,20 @@ function getDefaultMaxBarsForTf(tf, isModal = false) {
     }
 }
 
-async function fetchCandleSeries(symbol, interval = '10m', forceRefresh = false) {
+async function fetchCandleSeries(symbol, interval = '5m', forceRefresh = false) {
     const cleanSym = normalizeCandleSymbolInput(symbol);
-    const tf = VALID_CANDLE_TFS.includes(interval) ? interval : '10m';
+    const tf = VALID_CANDLE_TFS.includes(interval) ? interval : '5m';
     const cacheKey = `${cleanSym}:${tf}`;
     const cached = candleSeriesCache.get(cacheKey);
     if (!forceRefresh && cached && (Date.now() - cached.ts) < 2500) {
-        return cached;
+        return {
+            ...cached,
+            candles: cached.candles.map(c => ({ ...c }))
+        };
     }
 
-    const url = `/api/yahoo?symbol=${encodeURIComponent(cleanSym)}&interval=${encodeURIComponent(tf)}`;
+    const expParam = getSelectedMcxExpiryParam(cleanSym);
+    const url = `/api/yahoo?symbol=${encodeURIComponent(cleanSym)}&interval=${encodeURIComponent(tf)}${expParam ? `&expiry=${encodeURIComponent(expParam)}` : ''}`;
     const res = await fetchWithTimeout(url, { cache: 'no-store' }, 6500);
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const json = await res.json();
@@ -7889,10 +9172,14 @@ async function fetchCandleSeries(symbol, interval = '10m', forceRefresh = false)
         candles: formatted,
         companyName: resolveCandleCompanyName(cleanSym, json.companyName),
         visibleStartTime: json.visibleStartTime || null,
+        prevClose: Number.isFinite(Number(json?.prevClose)) && Number(json.prevClose) > 0 ? Number(json.prevClose) : null,
         ts: Date.now()
     };
     candleSeriesCache.set(cacheKey, payload);
-    return payload;
+    return {
+        ...payload,
+        candles: payload.candles.map(c => ({ ...c }))
+    };
 }
 
 function computeSMAValues(values, period) {
@@ -7977,7 +9264,7 @@ function computeMACDValues(candles, fast = 12, slow = 26, signalPeriod = 9) {
     return { macd, signal, hist };
 }
 
-function computeSessionVWAP(candles) {
+function computeSessionVWAP(candles, source = 'hlc3') {
     const out = new Array(candles.length).fill(null);
     let curDayKey = null;
     let cumTPV = 0;
@@ -7995,7 +9282,12 @@ function computeSessionVWAP(candles) {
             cumTP = 0;
             count = 0;
         }
-        const tp = (c.high + c.low + c.close) / 3;
+        let tp;
+        if (source === 'hl2') tp = (c.high + c.low) / 2;
+        else if (source === 'ohlc4') tp = (c.open + c.high + c.low + c.close) / 4;
+        else if (source === 'close') tp = c.close;
+        else tp = (c.high + c.low + c.close) / 3; // Default (H + L + C) / 3
+
         const vol = Number(c.volume || 0);
         cumTP += tp;
         count += 1;
@@ -8008,28 +9300,153 @@ function computeSessionVWAP(candles) {
     return out;
 }
 
-function computeBollingerBands(candles, period = 20, mult = 2) {
+function computeBollingerBands(candles, period = 20, mult = 2, maType = 'SMA') {
     const upper = new Array(candles.length).fill(null);
     const middle = new Array(candles.length).fill(null);
     const lower = new Array(candles.length).fill(null);
+    const p = Math.max(2, Math.round(Number(period) || 20));
+    const m = Math.max(0.5, Number(mult) || 2);
+    const closes = candles.map(c => c.close);
+    const emaArr = maType === 'EMA' ? computeEMAValues(closes, p) : null;
 
-    for (let i = period - 1; i < candles.length; i++) {
+    for (let i = p - 1; i < candles.length; i++) {
         let sum = 0;
-        for (let j = i - period + 1; j <= i; j++) {
+        for (let j = i - p + 1; j <= i; j++) {
             sum += candles[j].close;
         }
-        const mean = sum / period;
+        const sma = sum / p;
+        const basis = (maType === 'EMA' && emaArr && emaArr[i] !== null) ? emaArr[i] : sma;
         let sq = 0;
-        for (let j = i - period + 1; j <= i; j++) {
-            const diff = candles[j].close - mean;
+        for (let j = i - p + 1; j <= i; j++) {
+            const diff = candles[j].close - basis;
             sq += diff * diff;
         }
-        const std = Math.sqrt(sq / period);
-        middle[i] = mean;
-        upper[i] = mean + mult * std;
-        lower[i] = mean - mult * std;
+        const std = Math.sqrt(sq / p);
+        middle[i] = basis;
+        upper[i] = basis + m * std;
+        lower[i] = basis - m * std;
     }
     return { upper, middle, lower };
+}
+
+function computeSupertrend(candles, length = 7, factor = 2) {
+    const n = candles.length;
+    const line = new Array(n).fill(null);
+    const dir = new Array(n).fill(1);
+    const signals = [];
+    if (n < 2) return { line, dir, signals };
+
+    const p = Math.max(2, Math.round(Number(length) || 7));
+    const mult = Math.max(0.5, Number(factor) || 2);
+    const atrArr = computeATRValues(candles, p);
+    const fUpper = new Array(n).fill(0);
+    const fLower = new Array(n).fill(0);
+
+    const startIdx = Math.min(n - 1, p - 1);
+    for (let i = startIdx; i < n; i++) {
+        const atr = atrArr[i];
+        if (!Number.isFinite(atr) || atr <= 0) continue;
+        const hl2 = (candles[i].high + candles[i].low) / 2;
+        const basicUpper = hl2 + mult * atr;
+        const basicLower = hl2 - mult * atr;
+
+        if (i === startIdx || line[i - 1] === null) {
+            fUpper[i] = basicUpper;
+            fLower[i] = basicLower;
+            dir[i] = candles[i].close >= hl2 ? 1 : -1;
+            line[i] = dir[i] === 1 ? fLower[i] : fUpper[i];
+            continue;
+        }
+
+        fUpper[i] = (basicUpper < fUpper[i - 1] || candles[i - 1].close > fUpper[i - 1]) ? basicUpper : fUpper[i - 1];
+        fLower[i] = (basicLower > fLower[i - 1] || candles[i - 1].close < fLower[i - 1]) ? basicLower : fLower[i - 1];
+
+        let curDir = dir[i - 1];
+        if (curDir === 1) {
+            if (candles[i].close < fLower[i]) curDir = -1;
+        } else {
+            if (candles[i].close > fUpper[i]) curDir = 1;
+        }
+
+        dir[i] = curDir;
+        line[i] = curDir === 1 ? fLower[i] : fUpper[i];
+
+        if (curDir !== dir[i - 1]) {
+            signals.push({
+                index: i,
+                time: candles[i].time,
+                type: curDir === 1 ? 'BUY' : 'SELL',
+                price: candles[i].close,
+                stopLevel: line[i],
+                label: candles[i].label || formatCandleLabel(candles[i].time, '5m')
+            });
+        }
+    }
+    return { line, dir, signals };
+}
+
+function computePivotPoints(candles, type = 'Standard', timeframe = 'Auto') {
+    if (!candles || candles.length === 0) return null;
+    const last = candles[candles.length - 1];
+    const curDay = Math.floor((last.time + 19800) / 86400);
+    let srcBars = timeframe === 'Weekly'
+        ? candles.slice(Math.max(0, candles.length - 65), Math.max(1, candles.length - 12))
+        : candles.filter(c => Math.floor((c.time + 19800) / 86400) < curDay);
+
+    if (srcBars.length > 0 && timeframe !== 'Weekly') {
+        const prevDay = Math.floor((srcBars[srcBars.length - 1].time + 19800) / 86400);
+        const dayBars = srcBars.filter(c => Math.floor((c.time + 19800) / 86400) === prevDay);
+        if (dayBars.length > 0) srcBars = dayBars;
+    }
+    if (srcBars.length === 0) {
+        srcBars = candles.slice(0, Math.max(1, candles.length - 1));
+    }
+
+    let H = -Infinity;
+    let L = Infinity;
+    const C = srcBars[srcBars.length - 1].close;
+    for (const b of srcBars) {
+        if (b.high > H) H = b.high;
+        if (b.low < L) L = b.low;
+    }
+    if (!Number.isFinite(H) || !Number.isFinite(L)) return null;
+    const R = Math.max(0.0001, H - L);
+    const P = (H + L + C) / 3;
+
+    if (type === 'Fibonacci') {
+        return {
+            type: 'Fibonacci',
+            P,
+            R1: P + 0.382 * R,
+            R2: P + 0.618 * R,
+            R3: P + 1.0 * R,
+            S1: P - 0.382 * R,
+            S2: P - 0.618 * R,
+            S3: P - 1.0 * R
+        };
+    }
+    if (type === 'Camarilla') {
+        return {
+            type: 'Camarilla',
+            P,
+            R1: C + (R * 1.1) / 12,
+            R2: C + (R * 1.1) / 6,
+            R3: C + (R * 1.1) / 4,
+            S1: C - (R * 1.1) / 12,
+            S2: C - (R * 1.1) / 6,
+            S3: C - (R * 1.1) / 4
+        };
+    }
+    return {
+        type: 'Standard',
+        P,
+        R1: 2 * P - L,
+        R2: P + R,
+        R3: H + 2 * (P - L),
+        S1: 2 * P - H,
+        S2: P - R,
+        S3: L - 2 * (H - P)
+    };
 }
 
 function computeVolumeSma(candles, period = 20) {
@@ -8297,7 +9714,7 @@ function computeATRValues(candles, period = 14) {
     return out;
 }
 
-function computeTechnicalTradeSignal(candles, bbFull, ema9Full, ema21Full, sma50Full, vwapFull, rsiFull, macdFull, volAvgFull, patternAnalysis) {
+function computeTechnicalTradeSignal(candles, bbFull, emaShortFull, emaLongFull, vwapFull, supertrendObj, volAvgFull, pivotsObj, patternAnalysis, cfg) {
     if (!candles || candles.length === 0) return null;
     const i = candles.length - 1;
     const last = candles[i];
@@ -8305,52 +9722,74 @@ function computeTechnicalTradeSignal(candles, bbFull, ema9Full, ema21Full, sma50
     const atrArr = computeATRValues(candles, 14);
     const atr = Math.max(entry * 0.0012, atrArr[i] || (last.high - last.low) || entry * 0.003);
 
-    const ema9 = ema9Full[i];
-    const ema21 = ema21Full[i];
-    const sma50 = sma50Full[i];
-    const vwap = vwapFull[i];
-    const rsi = rsiFull[i];
-    const macd = macdFull.macd[i];
-    const macdSig = macdFull.signal[i];
-    const macdHist = macdFull.hist[i];
-    const prevHist = i > 0 ? macdFull.hist[i - 1] : null;
-    const bbUp = bbFull.upper[i];
-    const bbMid = bbFull.middle[i];
-    const bbLow = bbFull.lower[i];
-    const avgV = volAvgFull[i] || 0;
+    const sLen = cfg?.emaCross?.shortLength || 20;
+    const lLen = cfg?.emaCross?.longLength || 60;
+    const stLen = cfg?.supertrend?.length || 7;
+    const stFac = cfg?.supertrend?.factor || 2;
+
+    const emaShort = emaShortFull?.[i] ?? null;
+    const emaLong = emaLongFull?.[i] ?? null;
+    const prevShort = i > 0 ? (emaShortFull?.[i - 1] ?? null) : null;
+    const prevLong = i > 0 ? (emaLongFull?.[i - 1] ?? null) : null;
+
+    const vwap = vwapFull?.[i] ?? null;
+    const stDir = supertrendObj?.dir?.[i] ?? null;
+    const stVal = supertrendObj?.line?.[i] ?? null;
+    const stSignals = Array.isArray(supertrendObj?.signals) ? supertrendObj.signals : [];
+    const lastStSig = stSignals.length > 0 ? stSignals[stSignals.length - 1] : null;
+
+    const bbUp = bbFull?.upper?.[i] ?? null;
+    const bbMid = bbFull?.middle?.[i] ?? null;
+    const bbLow = bbFull?.lower?.[i] ?? null;
+    const avgV = volAvgFull?.[i] || 0;
     const hasVol = candles.some(c => c.volume > 0);
     const volRatio = hasVol && avgV > 0 ? last.volume / avgV : 1;
 
     let score = 0;
     const reasons = [];
 
-    // 1. Moving Averages (EMA 9 / EMA 21 / SMA 50)
-    if (ema9 !== null && ema21 !== null) {
-        if (ema9 > ema21 && entry >= ema9) {
-            score += 1.75;
-            reasons.push({ text: 'EMA9 > EMA21 (તેજી ટ્રેન્ડ)', type: 'bull' });
-        } else if (ema9 > ema21) {
-            score += 1.0;
-            reasons.push({ text: 'EMA9 > EMA21 (હકારાત્મક)', type: 'bull' });
-        } else if (ema9 < ema21 && entry <= ema9) {
-            score -= 1.75;
-            reasons.push({ text: 'EMA9 < EMA21 (મંદી ટ્રેન્ડ)', type: 'bear' });
+    // 1. EMA Cross (Short 20 & Long 60 default)
+    if (emaShort !== null && emaLong !== null) {
+        const crossedUp = prevShort !== null && prevLong !== null && prevShort <= prevLong && emaShort > emaLong;
+        const crossedDown = prevShort !== null && prevLong !== null && prevShort >= prevLong && emaShort < emaLong;
+        if (crossedUp) {
+            score += 2.0;
+            reasons.push({ text: `EMA ${sLen}/${lLen} Bullish Cross`, type: 'bull' });
+        } else if (crossedDown) {
+            score -= 2.0;
+            reasons.push({ text: `EMA ${sLen}/${lLen} Bearish Cross`, type: 'bear' });
+        } else if (emaShort > emaLong) {
+            score += entry >= emaShort ? 1.5 : 0.9;
+            reasons.push({ text: `EMA ${sLen} > EMA ${lLen} (તેજી ટ્રેન્ડ)`, type: 'bull' });
         } else {
-            score -= 1.0;
-            reasons.push({ text: 'EMA9 < EMA21 (દબાણ)', type: 'bear' });
-        }
-    }
-    if (sma50 !== null) {
-        if (entry >= sma50) {
-            score += 0.75;
-            reasons.push({ text: 'ભાવ SMA50 ઉપર', type: 'bull' });
-        } else {
-            score -= 0.75;
-            reasons.push({ text: 'ભાવ SMA50 નીચે', type: 'bear' });
+            score -= entry <= emaShort ? 1.5 : 0.9;
+            reasons.push({ text: `EMA ${sLen} < EMA ${lLen} (મંદી ટ્રેન્ડ)`, type: 'bear' });
         }
     }
 
-    // 2. VWAP Intraday
+    // 2. Supertrend (Length 7, Factor 2 default) + Exact Candle Signal
+    if (stDir !== null && stVal !== null) {
+        const recentFlip = lastStSig && (i - lastStSig.index <= 2);
+        if (stDir === 1) {
+            score += recentFlip ? 2.5 : 2.0;
+            reasons.push({
+                text: recentFlip
+                    ? `Supertrend (${stLen},${stFac}) BUY સિગ્નલ!`
+                    : `Supertrend (${stLen},${stFac}) BUY ઝોન`,
+                type: 'bull'
+            });
+        } else {
+            score -= recentFlip ? 2.5 : 2.0;
+            reasons.push({
+                text: recentFlip
+                    ? `Supertrend (${stLen},${stFac}) SELL સિગ્નલ!`
+                    : `Supertrend (${stLen},${stFac}) SELL ઝોન`,
+                type: 'bear'
+            });
+        }
+    }
+
+    // 3. VWAP (H+L+C)/3
     if (vwap !== null) {
         if (entry >= vwap) {
             score += 1.25;
@@ -8361,42 +9800,14 @@ function computeTechnicalTradeSignal(candles, bbFull, ema9Full, ema21Full, sma50
         }
     }
 
-    // 3. RSI (14)
-    if (rsi !== null && rsi !== undefined) {
-        if (rsi <= 32) {
-            score += 1.5;
-            reasons.push({ text: `RSI ${rsi.toFixed(1)} (Oversold બાઉન્સ)`, type: 'bull' });
-        } else if (rsi >= 52 && rsi < 70) {
-            score += 1.0;
-            reasons.push({ text: `RSI ${rsi.toFixed(1)} (બુલિશ મોમેન્ટમ)`, type: 'bull' });
-        } else if (rsi >= 72) {
-            score -= 1.0;
-            reasons.push({ text: `RSI ${rsi.toFixed(1)} (Overbought સાવચેતી)`, type: 'bear' });
-        } else if (rsi <= 48 && rsi > 32) {
-            score -= 1.0;
-            reasons.push({ text: `RSI ${rsi.toFixed(1)} (બેરીશ મોમેન્ટમ)`, type: 'bear' });
-        }
-    }
-
-    // 4. MACD (12, 26, 9)
-    if (macd !== null && macdSig !== null) {
-        if (macd > macdSig) {
-            score += (prevHist !== null && macdHist > prevHist) ? 1.5 : 1.0;
-            reasons.push({ text: 'MACD Bullish Crossover', type: 'bull' });
-        } else {
-            score -= (prevHist !== null && macdHist < prevHist) ? 1.5 : 1.0;
-            reasons.push({ text: 'MACD Bearish Crossover', type: 'bear' });
-        }
-    }
-
-    // 5. Bollinger Bands (20, 2)
+    // 4. Bollinger Bands (Length 20, Mult 2, SMA)
     if (bbUp !== null && bbLow !== null && bbMid !== null) {
         if (entry <= bbLow * 1.002) {
-            score += 0.75;
+            score += 0.8;
             reasons.push({ text: 'Lower BB સપોર્ટ ઝોન', type: 'bull' });
         } else if (entry >= bbUp * 0.998) {
-            score += (rsi && rsi >= 74) ? -0.5 : 0.75;
-            reasons.push({ text: rsi && rsi >= 74 ? 'Upper BB ઓવરબોટ' : 'Upper BB બ્રેકઆઉટ', type: rsi && rsi >= 74 ? 'bear' : 'bull' });
+            score += 0.6;
+            reasons.push({ text: 'Upper BB બ્રેકઆઉટ', type: 'bull' });
         } else if (entry >= bbMid) {
             score += 0.5;
         } else {
@@ -8404,32 +9815,42 @@ function computeTechnicalTradeSignal(candles, bbFull, ema9Full, ema21Full, sma50
         }
     }
 
-    // 6. Volume + Candlestick Pattern
+    // 5. Pivot Table Support/Resistance alignment
+    if (pivotsObj && Number.isFinite(pivotsObj.P)) {
+        if (entry >= pivotsObj.P) {
+            score += 0.65;
+            reasons.push({ text: `Pivot (P) ${pivotsObj.P.toFixed(1)} ઉપર`, type: 'bull' });
+        } else {
+            score -= 0.65;
+            reasons.push({ text: `Pivot (P) ${pivotsObj.P.toFixed(1)} નીચે`, type: 'bear' });
+        }
+    }
+
+    // 6. Volume + Price confirmation
     if (hasVol && volRatio >= 1.25) {
         if (last.close >= last.open) {
-            score += 0.5;
+            score += 0.6;
             reasons.push({ text: `મજબૂત ખરીદી Volume (${volRatio.toFixed(1)}x)`, type: 'bull' });
         } else {
-            score -= 0.5;
+            score -= 0.6;
             reasons.push({ text: `ભારે વેચવાલી Volume (${volRatio.toFixed(1)}x)`, type: 'bear' });
         }
     }
     const dir = patternAnalysis?.verdict?.direction;
-    if (dir === 'BULLISH') score += 0.75;
-    else if (dir === 'BEARISH') score -= 0.75;
+    if (dir === 'BULLISH') score += 0.5;
+    else if (dir === 'BEARISH') score -= 0.5;
 
-    // Classify Action + Compute Swing-aware SL & Targets
     let action = 'WAIT';
     let actionGu = 'રાહ જુઓ (WAIT / SIDEWAYS)';
     let badgeClass = 'cc-sig-wait';
-    let subheadGu = 'ઇન્ડિકેટર્સ મિશ્ર છે — બ્રેકઆઉટ કે સ્પષ્ટ ક્રોસઓવરની રાહ જુઓ.';
+    let subheadGu = 'ઇન્ડિકેટર્સ મિશ્ર છે — Supertrend / EMA ક્રોસની રાહ જુઓ.';
     let biasSide = score >= 0 ? 'BUY' : 'SELL';
 
     if (score >= 3.25) {
         action = 'STRONG BUY';
         actionGu = 'મજબૂત ખરીદી (STRONG BUY)';
         badgeClass = 'cc-sig-buy';
-        subheadGu = 'મોટાભાગના ઇન્ડિકેટર્સ તેજી દર્શાવે છે — Stop Loss સાથે Buy પોઝિશન લઈ શકાય.';
+        subheadGu = 'EMA Cross, Supertrend અને VWAP તેજી દર્શાવે છે — Stop Loss સાથે Buy પોઝિશન લઈ શકાય.';
         biasSide = 'BUY';
     } else if (score >= 1.0) {
         action = 'BUY';
@@ -8441,7 +9862,7 @@ function computeTechnicalTradeSignal(candles, bbFull, ema9Full, ema21Full, sma50
         action = 'STRONG SELL';
         actionGu = 'મજબૂત વેચાણ (STRONG SELL)';
         badgeClass = 'cc-sig-sell';
-        subheadGu = 'મોટાભાગના ઇન્ડિકેટર્સ મંદી દર્શાવે છે — Stop Loss સાથે Sell / Exit પોઝિશન રાખો.';
+        subheadGu = 'EMA Cross, Supertrend અને VWAP મંદી દર્શાવે છે — Stop Loss સાથે Sell / Exit રાખો.';
         biasSide = 'SELL';
     } else if (score <= -1.0) {
         action = 'SELL';
@@ -8467,21 +9888,21 @@ function computeTechnicalTradeSignal(candles, bbFull, ema9Full, ema21Full, sma50
     let target2 = entry;
 
     if (biasSide === 'BUY') {
-        const techFloor = Math.min(swingLow, ema21 || swingLow);
-        const rawRisk = Math.max(entry - techFloor + atr * 0.2, atr * 1.35);
+        const techFloor = Math.min(swingLow, stDir === 1 && stVal ? stVal : (emaShort || swingLow));
+        const rawRisk = Math.max(entry - techFloor + atr * 0.15, atr * 1.35);
         const risk = Math.min(maxRisk, Math.max(minRisk, rawRisk));
         stopLoss = Math.max(0.0001, entry - risk);
         const minT1 = entry + risk * 1.8;
-        target1 = (bbUp && bbUp > entry + risk * 1.1 && bbUp < entry + risk * 3.0) ? Math.max(minT1, bbUp) : minT1;
-        target2 = entry + risk * 2.8;
+        target1 = (pivotsObj?.R1 && pivotsObj.R1 > entry + risk * 1.1 && pivotsObj.R1 < entry + risk * 3.0) ? pivotsObj.R1 : minT1;
+        target2 = (pivotsObj?.R2 && pivotsObj.R2 > target1) ? pivotsObj.R2 : (entry + risk * 2.8);
     } else {
-        const techCeil = Math.max(swingHigh, ema21 || swingHigh);
-        const rawRisk = Math.max(techCeil - entry + atr * 0.2, atr * 1.35);
+        const techCeil = Math.max(swingHigh, stDir === -1 && stVal ? stVal : (emaShort || swingHigh));
+        const rawRisk = Math.max(techCeil - entry + atr * 0.15, atr * 1.35);
         const risk = Math.min(maxRisk, Math.max(minRisk, rawRisk));
         stopLoss = entry + risk;
         const maxT1 = Math.max(0.0001, entry - risk * 1.8);
-        target1 = (bbLow && bbLow < entry - risk * 1.1 && bbLow > entry - risk * 3.0) ? Math.min(maxT1, bbLow) : maxT1;
-        target2 = Math.max(0.0001, entry - risk * 2.8);
+        target1 = (pivotsObj?.S1 && pivotsObj.S1 < entry - risk * 1.1 && pivotsObj.S1 > entry - risk * 3.0) ? pivotsObj.S1 : maxT1;
+        target2 = (pivotsObj?.S2 && pivotsObj.S2 < target1) ? pivotsObj.S2 : Math.max(0.0001, entry - risk * 2.8);
     }
 
     const riskAmt = Math.abs(entry - stopLoss);
@@ -8508,6 +9929,17 @@ function computeTechnicalTradeSignal(candles, bbFull, ema9Full, ema21Full, sma50
         reasons: reasons.slice(0, 6)
     };
 }
+window.computeSMAValues = computeSMAValues;
+window.computeEMAValues = computeEMAValues;
+window.computeRSIValues = computeRSIValues;
+window.computeMACDValues = computeMACDValues;
+window.computeSupertrend = computeSupertrend;
+window.computePivotPoints = computePivotPoints;
+window.computeSessionVWAP = computeSessionVWAP;
+window.computeBollingerBands = computeBollingerBands;
+window.computeVolumeSma = computeVolumeSma;
+window.detectCandlestickPatterns = detectCandlestickPatterns;
+window.computeTechnicalTradeSignal = computeTechnicalTradeSignal;
 
 function renderCandlestickBollingerChart(canvasId, allCandles, options = {}) {
     const canvas = document.getElementById(canvasId);
@@ -8560,42 +9992,42 @@ function renderCandlestickBollingerChart(canvasId, allCandles, options = {}) {
     const recomputeView = (sourceCandles, opts) => {
         const N = sourceCandles.length;
         const closesFull = sourceCandles.map(c => c.close);
-        const bbFull = computeBollingerBands(sourceCandles, 20, 2);
-        const ema9Full = computeEMAValues(closesFull, 9);
-        const ema21Full = computeEMAValues(closesFull, 21);
-        const sma50Full = computeSMAValues(closesFull, 50);
-        const vwapFull = computeSessionVWAP(sourceCandles);
-        const rsiFull = computeRSIValues(sourceCandles, 14);
-        const macdFull = computeMACDValues(sourceCandles, 12, 26, 9);
+        const bbFull = computeBollingerBands(sourceCandles, 20, 2, 'SMA');
+        const emaShortFull = computeEMAValues(closesFull, 20);
+        const emaLongFull = computeEMAValues(closesFull, 60);
+        const vwapFull = computeSessionVWAP(sourceCandles, 'hlc3');
+        const stObj = computeSupertrend(sourceCandles, 7, 2);
+        const pivotObj = computePivotPoints(sourceCandles, 'Standard', 'Auto');
         const volAvgFull = computeVolumeSma(sourceCandles, 20);
         analysis = detectCandlestickPatterns(sourceCandles, bbFull, volAvgFull);
         analysis.tradeSignal = computeTechnicalTradeSignal(
             sourceCandles,
             bbFull,
-            ema9Full,
-            ema21Full,
-            sma50Full,
+            emaShortFull,
+            emaLongFull,
             vwapFull,
-            rsiFull,
-            macdFull,
+            stObj,
             volAvgFull,
+            pivotObj,
             analysis
         );
+        analysis.pivotLevels = pivotObj;
 
-        // Attach latest technical indicator summary to analysis for UI table
         const lastIdx = N - 1;
         analysis.indicators = {
             close: sourceCandles[lastIdx]?.close ?? null,
-            ema9: ema9Full[lastIdx] ?? null,
-            ema21: ema21Full[lastIdx] ?? null,
-            sma50: sma50Full[lastIdx] ?? null,
+            emaShort: emaShortFull[lastIdx] ?? null,
+            emaLong: emaLongFull[lastIdx] ?? null,
+            supertrendVal: stObj.line?.[lastIdx] ?? null,
+            supertrendDir: stObj.dir?.[lastIdx] ?? 1,
             vwap: vwapFull[lastIdx] ?? null,
-            rsi: rsiFull[lastIdx] ?? null,
-            macd: macdFull.macd[lastIdx] ?? null,
-            macdSignal: macdFull.signal[lastIdx] ?? null,
-            macdHist: macdFull.hist[lastIdx] ?? null,
             hasRealVolume: sourceCandles.some(c => c.volume > 0)
         };
+        const ema9Full = emaShortFull;
+        const ema21Full = emaLongFull;
+        const sma50Full = new Array(N).fill(null);
+        const rsiFull = new Array(N).fill(null);
+        const macdFull = { macd: new Array(N).fill(null), signal: new Array(N).fill(null), hist: new Array(N).fill(null) };
 
         if (!userModifiedView) {
             const b = getDefaultBounds(sourceCandles, opts);
@@ -9481,9 +10913,15 @@ function wireCandleZoomControls() {
         const wrap = btn.closest('.cc-zoom-controls');
         const canvasId = wrap?.dataset?.targetCanvas;
         if (!canvasId) return;
+        const action = btn.dataset.action;
+
+        if (canvasId === 'tv-candle-chart-container' && window.RfTvCharts && typeof window.LightweightCharts !== 'undefined') {
+            window.RfTvCharts.zoomChart('tv-candle-chart-container', action);
+            return;
+        }
+
         const canvas = document.getElementById(canvasId);
         if (!canvas) return;
-        const action = btn.dataset.action;
         const curCount = typeof canvas.__ccGetViewCount === 'function' ? canvas.__ccGetViewCount() : 60;
         const panStep = Math.max(4, Math.round(curCount * 0.25));
 
@@ -9530,10 +10968,12 @@ function applyCandleChartAnalysisUI(symbol, interval, candles, analysis) {
         };
 
         setText('cc-stat-close', fmtCandlePrice(v.close, symbol));
-        const rsiBadge = ind.rsi !== null && ind.rsi !== undefined ? `RSI ${ind.rsi.toFixed(1)}` : 'RSI --';
-        const macdBadge = ind.macd !== null && ind.macd !== undefined ? `MACD ${ind.macd >= 0 ? '+' : ''}${ind.macd.toFixed(1)}` : 'MACD --';
-        setText('cc-stat-vol', `${rsiBadge} | ${macdBadge}`);
-        setText('cc-stat-bb', v.bbUpper ? `${v.bbUpper.toFixed(2)} / ${v.bbMid.toFixed(2)} / ${v.bbLower.toFixed(2)}` : '--');
+        const stDirLabel = ind.supertrendDir === 1 ? 'ST BUY' : (ind.supertrendDir === -1 ? 'ST SELL' : 'ST --');
+        const emaBadge = (ind.emaShort !== null && ind.emaLong !== null)
+            ? (ind.emaShort >= ind.emaLong ? 'EMA BULL' : 'EMA BEAR')
+            : 'EMA --';
+        setText('cc-stat-vol', `${stDirLabel} | ${emaBadge}`);
+        setText('cc-stat-bb', ind.bbUpper ? `${ind.bbUpper.toFixed(2)} / ${ind.bbMid.toFixed(2)} / ${ind.bbLower.toFixed(2)}` : (v.bbUpper ? `${v.bbUpper.toFixed(2)} / ${v.bbMid.toFixed(2)} / ${v.bbLower.toFixed(2)}` : '--'));
         setText('cc-stat-meta', `${interval.toUpperCase()} • ${candles.length} Bars`);
 
         // Populate Technical Buy / Sell + Target + Stop Loss Guidance Card
@@ -9563,36 +11003,84 @@ function applyCandleChartAnalysisUI(symbol, interval, candles, analysis) {
             }
         }
 
+        // Populate Pivot Table Levels Strip
+        const pv = analysis.pivotLevels;
+        const pvTitle = document.getElementById('cc-pivot-title');
+        const pvGrid = document.getElementById('cc-pivot-levels-grid');
+        if (pvTitle && pv) {
+            pvTitle.textContent = `PIVOT TABLE (${pv.type || 'Standard'}):`;
+        }
+        if (pvGrid && pv) {
+            pvGrid.innerHTML = `
+                <span class="cc-pv-cell is-sup">S3: ${fmtCandlePrice(pv.S3, symbol)}</span>
+                <span class="cc-pv-cell is-sup">S2: ${fmtCandlePrice(pv.S2, symbol)}</span>
+                <span class="cc-pv-cell is-sup">S1: ${fmtCandlePrice(pv.S1, symbol)}</span>
+                <span class="cc-pv-cell is-pp">P: ${fmtCandlePrice(pv.P, symbol)}</span>
+                <span class="cc-pv-cell is-res">R1: ${fmtCandlePrice(pv.R1, symbol)}</span>
+                <span class="cc-pv-cell is-res">R2: ${fmtCandlePrice(pv.R2, symbol)}</span>
+                <span class="cc-pv-cell is-res">R3: ${fmtCandlePrice(pv.R3, symbol)}</span>
+            `;
+        }
+
         // Populate live indicator reading cells inside Gujarati indicator explanation table
-        if (ind.ema9 !== null && ind.ema21 !== null) {
-            const maTrend = ind.ema9 >= ind.ema21 ? '<span style="color:#34d399;font-weight:700;">Up-Trend (EMA9 &gt; EMA21)</span>' : '<span style="color:#f87171;font-weight:700;">Down-Trend (EMA9 &lt; EMA21)</span>';
-            setHtml('cc-ind-live-ma', `${maTrend}<div style="font-size:0.72rem;color:#94a3b8;">EMA9: ${ind.ema9.toFixed(2)} | EMA21: ${ind.ema21.toFixed(2)}${ind.sma50 ? ' | SMA50: ' + ind.sma50.toFixed(2) : ''}</div>`);
+        const sLen = ind.emaShortLength || 20;
+        const lLen = ind.emaLongLength || 60;
+        if (ind.emaShort !== null && ind.emaLong !== null) {
+            const maTrend = ind.emaShort >= ind.emaLong
+                ? `<span style="color:#34d399;font-weight:700;">Bullish Cross (EMA${sLen} &gt; EMA${lLen})</span>`
+                : `<span style="color:#f87171;font-weight:700;">Bearish Cross (EMA${sLen} &lt; EMA${lLen})</span>`;
+            setHtml('cc-ind-live-emaCross', `${maTrend}<div style="font-size:0.72rem;color:#94a3b8;">Short(${sLen}): ${ind.emaShort.toFixed(2)} | Long(${lLen}): ${ind.emaLong.toFixed(2)}</div>`);
         }
-        if (ind.rsi !== null && ind.rsi !== undefined) {
-            const r = ind.rsi;
-            const rBadge = r >= 70
-                ? '<span style="color:#f87171;font-weight:700;">Overbought (≥70)</span>'
-                : (r <= 30 ? '<span style="color:#34d399;font-weight:700;">Oversold (≤30)</span>' : '<span style="color:#93c5fd;font-weight:700;">Neutral (30–70)</span>');
-            setHtml('cc-ind-live-rsi', `<strong>${r.toFixed(2)}</strong> • ${rBadge}`);
+
+        if (ind.supertrendVal !== null && ind.supertrendVal !== undefined) {
+            const stBadge = ind.supertrendDir === 1
+                ? '<span style="color:#22c55e;font-weight:800;">▲ BUY TREND</span>'
+                : '<span style="color:#ef4444;font-weight:800;">▼ SELL TREND</span>';
+            const lastSig = ind.supertrendLastSignal
+                ? `<div style="font-size:0.72rem;color:#94a3b8;">Last ${ind.supertrendLastSignal.type} @ ${fmtCandlePrice(ind.supertrendLastSignal.price, symbol)} (${ind.supertrendLastSignal.label})</div>`
+                : '';
+            setHtml('cc-ind-live-supertrend', `${stBadge} • <strong>${fmtCandlePrice(ind.supertrendVal, symbol)}</strong>${lastSig}`);
         }
-        if (ind.macd !== null && ind.macdSignal !== null) {
-            const cross = ind.macd >= ind.macdSignal
-                ? '<span style="color:#34d399;font-weight:700;">Bullish Crossover</span>'
-                : '<span style="color:#f87171;font-weight:700;">Bearish Crossover</span>';
-            setHtml('cc-ind-live-macd', `${cross}<div style="font-size:0.72rem;color:#94a3b8;">MACD: ${ind.macd.toFixed(2)} | Signal: ${ind.macdSignal.toFixed(2)}</div>`);
-        }
-        if (v.bbUpper) {
-            const bbPos = v.close >= v.bbUpper ? 'Upper Breakout' : (v.close <= v.bbLower ? 'Lower Support' : 'Inside Bands');
-            setHtml('cc-ind-live-bb', `<strong>${bbPos}</strong><div style="font-size:0.72rem;color:#94a3b8;">U:${v.bbUpper.toFixed(2)} / M:${v.bbMid.toFixed(2)} / L:${v.bbLower.toFixed(2)}</div>`);
-        }
-        setHtml('cc-ind-live-vol', ind.hasRealVolume
-            ? `<strong>${v.volRatio.toFixed(2)}x Avg</strong> (${v.volRatio >= 1.3 ? 'Strong' : 'Normal'})`
-            : '<span style="color:#94a3b8;">Index Spot (Stock પર Volume દેખાશે)</span>');
+
         if (ind.vwap) {
             const vRel = v.close >= ind.vwap
                 ? '<span style="color:#34d399;font-weight:700;">ભાવ VWAP ઉપર (Bullish)</span>'
                 : '<span style="color:#f87171;font-weight:700;">ભાવ VWAP નીચે (Bearish)</span>';
-            setHtml('cc-ind-live-vwap', `<strong>${fmtCandlePrice(ind.vwap, symbol)}</strong> • ${vRel}`);
+            setHtml('cc-ind-live-vwap', `<strong>${fmtCandlePrice(ind.vwap, symbol)}</strong> (${String(ind.vwapSource || 'hlc3').toUpperCase()}) • ${vRel}`);
+        }
+
+        const bbU = ind.bbUpper ?? v.bbUpper;
+        const bbM = ind.bbMid ?? v.bbMid;
+        const bbL = ind.bbLower ?? v.bbLower;
+        if (bbU) {
+            const bbPos = v.close >= bbU ? 'Upper Breakout' : (v.close <= bbL ? 'Lower Support' : 'Inside Bands');
+            setHtml('cc-ind-live-bb', `<strong>${bbPos}</strong><div style="font-size:0.72rem;color:#94a3b8;">U:${bbU.toFixed(2)} / ${ind.bbMaType || 'SMA'}:${bbM.toFixed(2)} / L:${bbL.toFixed(2)}</div>`);
+        }
+
+        setHtml('cc-ind-live-vol', ind.hasRealVolume
+            ? `<strong>${v.volRatio.toFixed(2)}x Avg</strong> (${v.volRatio >= 1.3 ? 'Strong' : 'Normal'})`
+            : '<span style="color:#94a3b8;">Index Spot (Stock પર Volume દેખાશે)</span>');
+
+        if (pv) {
+            const pZone = v.close >= pv.P
+                ? '<span style="color:#34d399;font-weight:700;">Pivot (P) ઉપર</span>'
+                : '<span style="color:#f87171;font-weight:700;">Pivot (P) નીચે</span>';
+            setHtml('cc-ind-live-pivot', `${pZone} • <strong>P: ${fmtCandlePrice(pv.P, symbol)}</strong><div style="font-size:0.72rem;color:#94a3b8;">R1:${pv.R1.toFixed(1)} | S1:${pv.S1.toFixed(1)} (${pv.type})</div>`);
+        }
+
+        const rahulStamps = analysis?.rahulSetup?.staticStamps || [];
+        if (rahulStamps.length > 0) {
+            const lastStamp = rahulStamps[rahulStamps.length - 1];
+            const isCall = lastStamp.type === 'CALL BUY';
+            setHtml(
+                'cc-ind-live-rahulSetup',
+                `<span style="color:${isCall ? '#10b981' : '#ef4444'};font-weight:800;">${isCall ? '🟢 CALL BUY' : '🔴 PUT BUY'}</span> (${rahulStamps.length} Stamps)<div style="font-size:0.72rem;color:#94a3b8;">Entry: ${lastStamp.entry} | T1: ${lastStamp.t1} | T2: ${lastStamp.t2} | SL: ${lastStamp.sl}</div>`
+            );
+        } else {
+            const isStrict = candleTabState.indicatorConfig?.rahulSetup?.signalMode === 'strict5m';
+            setHtml('cc-ind-live-rahulSetup', isStrict
+                ? '<span style="color:#94a3b8;">Strict 5M Filter (9:30–15:00 • EMA 20/60)</span>'
+                : '<span style="color:#94a3b8;">Auto-Active on Supertrend BUY/SELL Signals</span>');
         }
     }
 
@@ -9646,7 +11134,7 @@ window.renderModalCandleChart = async function(modalKey, symbol, canvasId, fallb
         const last = series.candles[series.candles.length - 1];
         if (readoutEl && last) {
             const nowStr = new Date().toLocaleTimeString('en-IN', { hour12: false });
-            readoutEl.textContent = `${st.companyName} (${symbol}) • ${st.interval.toUpperCase()} • 1s Live ${nowStr} | O:${last.open.toFixed(2)} H:${last.high.toFixed(2)} L:${last.low.toFixed(2)} C:${last.close.toFixed(2)}`;
+            readoutEl.textContent = `${st.companyName} (${symbol}) • ${st.interval.toUpperCase()} • 2x/s Live ${nowStr} | O:${last.open.toFixed(2)} H:${last.high.toFixed(2)} L:${last.low.toFixed(2)} C:${last.close.toFixed(2)}`;
         }
     } catch (err) {
         if (Array.isArray(fallbackCandles) && fallbackCandles.length > 0) {
@@ -9762,7 +11250,60 @@ function mergeLiveTickIntoCandles(candles, interval, tickData) {
 
     if (!effectivePrice || effectivePrice <= 0) return false;
 
+    const last = candles[candles.length - 1];
+    if (!last || !Number.isFinite(Number(last.close)) || last.close <= 0) return false;
+
+    // Strict scale-consistency guard: reject corrupted or unit-mismatched ticks (e.g. USD vs INR)
+    const priceRatio = effectivePrice / last.close;
+    if (!Number.isFinite(priceRatio) || priceRatio < 0.85 || priceRatio > 1.15) {
+        return false;
+    }
+
     const bucketSec = getBucketSecondsForTf(interval);
+    // Compute recent local median candle range to calibrate spike guard per script
+    let recentMedRange = last.close * 0.0012;
+    if (candles.length >= 5) {
+        const recentRanges = [];
+        for (let i = Math.max(0, candles.length - 13); i < candles.length - 1; i++) {
+            const r = candles[i].high - candles[i].low;
+            if (Number.isFinite(r) && r > 0) recentRanges.push(r);
+        }
+        if (recentRanges.length > 0) {
+            recentRanges.sort((a, b) => a - b);
+            recentMedRange = recentRanges[Math.floor(recentRanges.length / 2)];
+        }
+    }
+    // Reject impossible intraday single-tick jumps (e.g. transient parity/contract glitch)
+    const tickJumpPct = Math.abs(effectivePrice - last.close) / last.close;
+    const hardWallPct = Math.min(0.015, Math.max(0.009, (recentMedRange * 5.0) / last.close));
+    if (bucketSec < 3600 && tickJumpPct > hardWallPct) {
+        candles.__pendingCandleSpike = null;
+        return false;
+    }
+    // Intraday freak-wick guard: require sustained confirmation before baking a sudden >0.45% jump into OHLC
+    const confirmWallPct = Math.max(0.0045, Math.min(0.0065, (recentMedRange * 2.8) / last.close));
+    if (bucketSec < 3600 && tickJumpPct > confirmWallPct) {
+        const pending = candles.__pendingCandleSpike;
+        const nowMs = Date.now();
+        const matchesPending = Boolean(
+            pending &&
+            (nowMs - pending.firstTs) <= 8000 &&
+            (Math.abs(effectivePrice - pending.price) / pending.price) <= 0.003
+        );
+        if (!matchesPending) {
+            candles.__pendingCandleSpike = { price: effectivePrice, firstTs: nowMs, firstLiveTime: liveTime, count: 1 };
+            return false;
+        }
+        pending.count = (pending.count || 1) + 1;
+        const liveElapsedSec = Math.abs(liveTime - (Number.isFinite(pending.firstLiveTime) ? pending.firstLiveTime : liveTime));
+        const sustained = pending.count >= 3 || (pending.count >= 2 && ((nowMs - pending.firstTs) >= 400 || liveElapsedSec >= 1));
+        if (!sustained) {
+            return false;
+        }
+        candles.__pendingCandleSpike = null;
+    } else if (candles.__pendingCandleSpike) {
+        candles.__pendingCandleSpike = null;
+    }
     let targetBucket;
     if (interval === '1y') {
         // Align to IST day start so live ticks update today's daily candle
@@ -9775,29 +11316,51 @@ function mergeLiveTickIntoCandles(candles, interval, tickData) {
         targetBucket = Math.floor(liveTime / bucketSec) * bucketSec;
     }
 
-    const last = candles[candles.length - 1];
     const isSameDayFor1y = interval === '1y' &&
         Math.floor((last.time + 19800) / 86400) === Math.floor((liveTime + 19800) / 86400);
     const isSameWeekFor5y = interval === '5y' && Math.abs(liveTime - last.time) < 604800;
 
-    if (isSameDayFor1y || isSameWeekFor5y || last.time === targetBucket || liveTime < last.time + bucketSec) {
-        last.high = Math.max(last.high, effectivePrice, latestBar ? Number(latestBar.high || effectivePrice) : effectivePrice);
-        last.low = Math.min(last.low, effectivePrice, latestBar ? Number(latestBar.low || effectivePrice) : effectivePrice);
+    // Only trust latestBar OHLC when it's a real 1m intraday bar (never a full-day Groww OHLC summary)
+    const canUseBarRange = Boolean(
+        latestBar &&
+        !latestBar.isDailySummary &&
+        interval === '1m' &&
+        Number.isFinite(Number(latestBar.high)) &&
+        Number.isFinite(Number(latestBar.low)) &&
+        (Number(latestBar.high) / effectivePrice) <= 1.15 &&
+        (Number(latestBar.low) / effectivePrice) >= 0.85
+    );
+    const tickHigh = canUseBarRange ? Math.max(effectivePrice, Number(latestBar.high)) : effectivePrice;
+    const tickLow = canUseBarRange ? Math.min(effectivePrice, Number(latestBar.low)) : effectivePrice;
+
+    const marketClosed = String(tickData.marketState || '').toUpperCase() === 'CLOSED';
+    const isUnchangedStaleGap = Math.abs(effectivePrice - last.close) < 1e-9 && (liveTime > last.time + bucketSec * 2);
+
+    if (
+        isSameDayFor1y ||
+        isSameWeekFor5y ||
+        last.time === targetBucket ||
+        liveTime < last.time + bucketSec ||
+        marketClosed ||
+        isUnchangedStaleGap
+    ) {
+        last.high = Math.max(last.high, tickHigh);
+        last.low = Math.min(last.low, tickLow);
         last.close = effectivePrice;
         if (tickData.liveVolume && (interval === '1y' || interval === '5y')) {
             last.volume = Math.max(last.volume || 0, Number(tickData.liveVolume));
-        } else if (latestBar && Number.isFinite(Number(latestBar.volume)) && latestBar.volume > 0 && interval === '1m') {
+        } else if (canUseBarRange && Number.isFinite(Number(latestBar.volume)) && latestBar.volume > 0) {
             last.volume = Number(latestBar.volume);
         }
     } else {
-        const newOpen = (latestBar && Number(latestBar.open) > 0 && interval === '1m') ? Number(latestBar.open) : last.close;
+        const newOpen = (canUseBarRange && Number(latestBar.open) > 0) ? Number(latestBar.open) : last.close;
         const newCandle = {
             time: targetBucket,
             open: newOpen,
-            high: Math.max(newOpen, effectivePrice),
-            low: Math.min(newOpen, effectivePrice),
+            high: Math.max(newOpen, tickHigh),
+            low: Math.min(newOpen, tickLow),
             close: effectivePrice,
-            volume: latestBar && Number(latestBar.volume) > 0 ? Number(latestBar.volume) : 0,
+            volume: canUseBarRange && Number(latestBar.volume) > 0 ? Number(latestBar.volume) : 0,
             label: formatCandleLabel(targetBucket, interval)
         };
         candles.push(newCandle);
@@ -9805,10 +11368,165 @@ function mergeLiveTickIntoCandles(candles, interval, tickData) {
     return true;
 }
 
+function updateCandleBannerLiveBadge(symbol, livePrice, prevClose) {
+    const priceEl = document.getElementById('cc-banner-live-price');
+    const chgEl = document.getElementById('cc-banner-live-chg');
+    const num = Number(livePrice);
+    if (priceEl && Number.isFinite(num) && num > 0) {
+        priceEl.textContent = fmtCandlePrice(num, symbol);
+    }
+    if (chgEl && Number.isFinite(num) && num > 0) {
+        const prev = Number(prevClose);
+        if (Number.isFinite(prev) && prev > 0) {
+            const diff = num - prev;
+            const pct = (diff / prev) * 100;
+            const sign = diff >= 0 ? '+' : '';
+            chgEl.textContent = `${sign}${diff.toFixed(2)} (${sign}${pct.toFixed(2)}%)`;
+            chgEl.style.color = diff >= 0 ? '#10b981' : '#f43f5e';
+        } else {
+            chgEl.textContent = '--';
+            chgEl.style.color = '#94a3b8';
+        }
+    }
+}
+
+window.toggleInAppCandleFullscreen = function(forceState) {
+    const next = typeof forceState === 'boolean'
+        ? forceState
+        : !document.body.classList.contains('cc-inapp-fullscreen');
+
+    document.body.classList.toggle('cc-inapp-fullscreen', next);
+
+    try {
+        if (next && !document.fullscreenElement && document.documentElement.requestFullscreen) {
+            const p = document.documentElement.requestFullscreen();
+            if (p && typeof p.catch === 'function') p.catch(() => {});
+        } else if (!next && document.fullscreenElement && document.exitFullscreen) {
+            const p = document.exitFullscreen();
+            if (p && typeof p.catch === 'function') p.catch(() => {});
+        }
+    } catch (_) {}
+
+    const toggleBtn = document.getElementById('cc-fullscreen-toggle-btn');
+    if (toggleBtn) {
+        toggleBtn.innerHTML = next
+            ? '<i data-lucide="minimize-2"></i> Exit Full Screen'
+            : '<i data-lucide="maximize-2"></i> Full Screen';
+        if (window.lucide && typeof window.lucide.createIcons === 'function') {
+            window.lucide.createIcons();
+        }
+    }
+
+    requestAnimationFrame(() => {
+        window.dispatchEvent(new Event('resize'));
+        setTimeout(() => window.dispatchEvent(new Event('resize')), 140);
+    });
+};
+
+function updateActiveBenchmarkCandleFromStream(d, extras = {}) {
+    if (!d) return;
+    const ccActive = isTabActive('tab-candle-chart')
+        || document.body.classList.contains('cc-fullscreen-mode')
+        || document.body.classList.contains('cc-inapp-fullscreen');
+    if (!ccActive || candleTabState.isLoading || !candleTabState.symbol || !Array.isArray(candleTabState.candles) || candleTabState.candles.length === 0) {
+        return;
+    }
+
+    const sym = normalizeCandleSymbolInput(candleTabState.symbol);
+    if (candleTabState.loadedSymbol && candleTabState.loadedSymbol !== sym) {
+        return;
+    }
+    const lookup = {
+        '^NSEI': extras.nifty || d.nifty,
+        '^BSESN': extras.sensex || d.sensex,
+        '^NSEBANK': extras.bankNifty || d.banknifty || d.globalIndices?.['^NSEBANK'],
+        'GOLD_INR': extras.gold || d.gold,
+        'GOLDM_INR': extras.goldMini || d.goldMini,
+        'SILVER_INR': extras.silver || d.silver,
+        'SILVERM_INR': extras.silverMini || d.silverMini,
+        'GC=F': extras.gUsd || d.goldUsd || d.gold?.usd,
+        'SI=F': extras.sUsd || d.silverUsd || d.silver?.usd,
+        'INR=X': d.usdInr,
+        '^IXIC': extras.nasdaq || d.nasdaq,
+        '^HSI': extras.hangseng || d.hangseng
+    };
+    const item = lookup[sym];
+    if (!item || !Number.isFinite(Number(item.price)) || Number(item.price) <= 0) return;
+
+    const livePrice = Number(item.price);
+    const chg = Number(item.change || 0);
+    const prevClose = Number.isFinite(Number(item.prevClose)) && Number(item.prevClose) > 0
+        ? Number(item.prevClose)
+        : (livePrice - chg);
+    const itemEpoch = Number(item.epoch || item.liveTime);
+    const tickData = {
+        livePrice,
+        prevClose,
+        liveTime: (Number.isFinite(itemEpoch) && itemEpoch > 1e8) ? Math.floor(itemEpoch) : Math.floor(Date.now() / 1000),
+        marketState: item.marketState || null
+    };
+
+    updateCandleBannerLiveBadge(sym, livePrice, prevClose);
+    const updated = mergeLiveTickIntoCandles(candleTabState.candles, candleTabState.interval, tickData);
+    if (!updated) return;
+
+    const tvContainer = document.getElementById('tv-candle-chart-container');
+    const canvas = document.getElementById('candle-main-canvas');
+    const opts = {
+        symbol: sym,
+        companyName: candleTabState.companyName || resolveCandleCompanyName(sym),
+        showBB: candleTabState.showBB,
+        indicators: candleTabState.indicators,
+        indicatorConfig: candleTabState.indicatorConfig,
+        trendLineDrawMode: candleTabState.trendLineDrawMode,
+        trendLineStyle: candleTabState.trendLineStyle,
+        onTrendLinesChange: window.updateTrendLineToolbarUI,
+        readoutId: 'cc-hover-readout',
+        interval: candleTabState.interval,
+        maxBars: getDefaultMaxBarsForTf(candleTabState.interval, false),
+        visibleStartTime: candleTabState.visibleStartTime
+    };
+
+    let analysis = null;
+    const useTvChart = Boolean(tvContainer && window.RfTvCharts && typeof window.LightweightCharts !== 'undefined');
+    if (useTvChart) {
+        tvContainer.classList.remove('hidden');
+        if (canvas) canvas.classList.add('hidden');
+        analysis = window.RfTvCharts.renderOrUpdateMainChart('tv-candle-chart-container', candleTabState.candles, opts);
+    } else if (canvas) {
+        canvas.classList.remove('hidden');
+        if (typeof canvas.__ccUpdateData === 'function') {
+            analysis = canvas.__ccUpdateData(candleTabState.candles, opts);
+        }
+    }
+
+    const nowStr = new Date().toLocaleTimeString('en-IN', { hour12: false });
+    const liveBadgeTime = document.getElementById('cc-live-time');
+    if (liveBadgeTime) liveBadgeTime.textContent = `Live 2x/s • ${nowStr}`;
+    const banTfEl = document.getElementById('cc-banner-tf');
+    if (banTfEl) banTfEl.textContent = `${candleTabState.interval.toUpperCase()} • Live 2x/s (${nowStr})`;
+    const readoutEl = document.getElementById('cc-hover-readout');
+    const isHoveringChart = useTvChart
+        ? window.RfTvCharts?.isChartHovering('tv-candle-chart-container')
+        : (canvas && canvas.__ccIsHovering && canvas.__ccIsHovering());
+    if (readoutEl && !isHoveringChart) {
+        const last = candleTabState.candles[candleTabState.candles.length - 1];
+        if (last) {
+            readoutEl.textContent = `Live (${nowStr}) | O:${fmtCandlePrice(last.open, sym)} H:${fmtCandlePrice(last.high, sym)} L:${fmtCandlePrice(last.low, sym)} C:${fmtCandlePrice(last.close, sym)} (ડબલ-ક્લિક = Full Screen)`;
+        }
+    }
+    if (analysis) {
+        applyCandleChartAnalysisUI(sym, candleTabState.interval, candleTabState.candles, analysis);
+        window.RfTerminalUI?.updateOrderTicketSymbolContext(sym, candleTabState.candles, analysis);
+    }
+}
+
 window.refreshVisibleCandles1s = async function() {
     if (isCandle1sInFlight) return;
 
-    const ccTabActive = isTabActive('tab-candle-chart');
+    const ccTabActive = isTabActive('tab-candle-chart')
+        || document.body.classList.contains('cc-fullscreen-mode')
+        || document.body.classList.contains('cc-inapp-fullscreen');
     const rmEl = document.getElementById('research-modal');
     const cmEl = document.getElementById('chart-modal');
     const rmOpen = rmEl && !rmEl.classList.contains('hidden') && modalChartState.rm.symbol;
@@ -9819,14 +11537,21 @@ window.refreshVisibleCandles1s = async function() {
     isCandle1sInFlight = true;
     try {
         const jobs = [];
-        if (ccTabActive && candleTabState.symbol && candleTabState.candles.length > 0) {
-            jobs.push({ type: 'tab', state: candleTabState, canvasId: 'candle-main-canvas', readoutId: 'cc-hover-readout', isModal: false });
+        const activeSym = normalizeCandleSymbolInput(candleTabState.symbol || '');
+        if (
+            ccTabActive &&
+            !candleTabState.isLoading &&
+            candleTabState.symbol &&
+            candleTabState.loadedSymbol === activeSym &&
+            candleTabState.candles.length > 0
+        ) {
+            jobs.push({ type: 'tab', state: candleTabState, expectedSym: activeSym, canvasId: 'candle-main-canvas', readoutId: 'cc-hover-readout', isModal: false });
         }
         if (rmOpen && modalChartState.rm.candles.length > 0) {
-            jobs.push({ type: 'rm', state: modalChartState.rm, canvasId: 'research-price-chart', readoutId: 'rm-hover-readout', isModal: true });
+            jobs.push({ type: 'rm', state: modalChartState.rm, expectedSym: normalizeCandleSymbolInput(modalChartState.rm.symbol), canvasId: 'research-price-chart', readoutId: 'rm-hover-readout', isModal: true });
         }
         if (cmOpen && modalChartState.cm.candles.length > 0) {
-            jobs.push({ type: 'cm', state: modalChartState.cm, canvasId: 'price-chart', readoutId: 'cm-hover-readout', isModal: true });
+            jobs.push({ type: 'cm', state: modalChartState.cm, expectedSym: normalizeCandleSymbolInput(modalChartState.cm.symbol), canvasId: 'price-chart', readoutId: 'cm-hover-readout', isModal: true });
         }
 
         if (jobs.length === 0) return;
@@ -9836,7 +11561,8 @@ window.refreshVisibleCandles1s = async function() {
         const tickResults = new Map();
 
         await Promise.allSettled(uniqueSyms.map(async (sym) => {
-            const url = `/api/yahoo?symbol=${encodeURIComponent(sym)}&tick=1`;
+            const expParam = getSelectedMcxExpiryParam(sym);
+            const url = `/api/yahoo?symbol=${encodeURIComponent(sym)}&tick=1${expParam ? `&expiry=${encodeURIComponent(expParam)}` : ''}`;
             const res = await fetchWithTimeout(url, { cache: 'no-store' }, 3000);
             if (res.ok) {
                 const tickJson = await res.json();
@@ -9847,9 +11573,17 @@ window.refreshVisibleCandles1s = async function() {
         const nowStr = new Date().toLocaleTimeString('en-IN', { hour12: false });
 
         for (const job of jobs) {
+            if (job.type === 'tab' && (candleTabState.isLoading || candleTabState.loadedSymbol !== job.expectedSym)) {
+                continue;
+            }
             const symKey = job.state.symbol.trim().toUpperCase();
             const tickData = tickResults.get(symKey);
             if (!tickData || !tickData.livePrice) continue;
+            if (tickData.resolvedSymbol && normalizeCandleSymbolInput(tickData.resolvedSymbol) !== normalizeCandleSymbolInput(symKey)) {
+                const rawNorm = normalizeCandleSymbolInput(symKey);
+                const resNorm = normalizeCandleSymbolInput(tickData.resolvedSymbol);
+                if (resNorm !== `${rawNorm}.NS` && resNorm !== `${rawNorm}.BO`) continue;
+            }
 
             const updated = mergeLiveTickIntoCandles(job.state.candles, job.state.interval, tickData);
             if (!updated) continue;
@@ -9864,6 +11598,10 @@ window.refreshVisibleCandles1s = async function() {
                 companyName: job.state.companyName || resolveCandleCompanyName(symKey, tickData.companyName),
                 showBB: job.state.showBB,
                 indicators: job.state.indicators || { bb: job.state.showBB, vol: true },
+                indicatorConfig: job.type === 'tab' ? candleTabState.indicatorConfig : undefined,
+                trendLineDrawMode: job.type === 'tab' ? candleTabState.trendLineDrawMode : false,
+                trendLineStyle: job.type === 'tab' ? candleTabState.trendLineStyle : undefined,
+                onTrendLinesChange: job.type === 'tab' ? window.updateTrendLineToolbarUI : undefined,
                 readoutId: job.readoutId,
                 interval: job.state.interval,
                 maxBars: getDefaultMaxBarsForTf(job.state.interval, job.isModal),
@@ -9871,28 +11609,43 @@ window.refreshVisibleCandles1s = async function() {
             };
 
             let analysis = null;
-            if (canvas && typeof canvas.__ccUpdateData === 'function') {
-                analysis = canvas.__ccUpdateData(job.state.candles, opts);
+            const tvContainer = document.getElementById('tv-candle-chart-container');
+            const useTvChart = job.type === 'tab' && tvContainer && window.RfTvCharts && typeof window.LightweightCharts !== 'undefined';
+
+            if (useTvChart) {
+                tvContainer.classList.remove('hidden');
+                if (canvas) canvas.classList.add('hidden');
+                analysis = window.RfTvCharts.renderOrUpdateMainChart('tv-candle-chart-container', job.state.candles, opts);
             } else {
-                analysis = renderCandlestickBollingerChart(job.canvasId, job.state.candles, opts);
+                if (job.type === 'tab' && canvas) canvas.classList.remove('hidden');
+                if (canvas && typeof canvas.__ccUpdateData === 'function') {
+                    analysis = canvas.__ccUpdateData(job.state.candles, opts);
+                } else {
+                    analysis = renderCandlestickBollingerChart(job.canvasId, job.state.candles, opts);
+                }
             }
 
             if (job.type === 'tab') {
+                updateCandleBannerLiveBadge(symKey, tickData.livePrice, tickData.prevClose);
                 const liveBadgeTime = document.getElementById('cc-live-time');
-                if (liveBadgeTime) liveBadgeTime.textContent = `Live 3x/s • ${nowStr}`;
+                if (liveBadgeTime) liveBadgeTime.textContent = `Live 2x/s • ${nowStr}`;
                 const banTfEl = document.getElementById('cc-banner-tf');
-                if (banTfEl) banTfEl.textContent = `${job.state.interval.toUpperCase()} • Live 3x/s (${nowStr})`;
+                if (banTfEl) banTfEl.textContent = `${job.state.interval.toUpperCase()} • Live 2x/s (${nowStr})`;
                 if (analysis) {
                     applyCandleChartAnalysisUI(job.state.symbol, job.state.interval, job.state.candles, analysis);
+                    window.RfTerminalUI?.updateOrderTicketSymbolContext(job.state.symbol, job.state.candles, analysis);
                 }
                 if (typeof refreshTenMinThreeCandleIndicator === 'function') {
                     refreshTenMinThreeCandleIndicator(job.state.symbol, tickData, false);
                 }
                 const readoutEl = document.getElementById('cc-hover-readout');
-                if (readoutEl && (!canvas || !canvas.__ccIsHovering || !canvas.__ccIsHovering())) {
+                const isHoveringChart = useTvChart
+                    ? window.RfTvCharts?.isChartHovering('tv-candle-chart-container')
+                    : (canvas && canvas.__ccIsHovering && canvas.__ccIsHovering());
+                if (readoutEl && !isHoveringChart) {
                     const last = job.state.candles[job.state.candles.length - 1];
                     if (last) {
-                        readoutEl.textContent = `Live (${nowStr}) | O:${last.open.toFixed(2)} H:${last.high.toFixed(2)} L:${last.low.toFixed(2)} C:${last.close.toFixed(2)} (ડબલ-ક્લિક = Full Screen)`;
+                        readoutEl.textContent = `Live (${nowStr}) | O:${fmtCandlePrice(last.open, symKey)} H:${fmtCandlePrice(last.high, symKey)} L:${fmtCandlePrice(last.low, symKey)} C:${fmtCandlePrice(last.close, symKey)} (ડબલ-ક્લિક = Full Screen)`;
                     }
                 }
             } else {
@@ -9900,7 +11653,7 @@ window.refreshVisibleCandles1s = async function() {
                 if (readoutEl && (!canvas || !canvas.__ccIsHovering || !canvas.__ccIsHovering())) {
                     const last = job.state.candles[job.state.candles.length - 1];
                     if (last) {
-                        readoutEl.textContent = `${symKey} (${job.state.interval.toUpperCase()}) • 1s Live ${nowStr} | O:${last.open.toFixed(2)} H:${last.high.toFixed(2)} L:${last.low.toFixed(2)} C:${last.close.toFixed(2)}`;
+                        readoutEl.textContent = `${symKey} (${job.state.interval.toUpperCase()}) • 2x/s Live ${nowStr} | O:${last.open.toFixed(2)} H:${last.high.toFixed(2)} L:${last.low.toFixed(2)} C:${last.close.toFixed(2)}`;
                     }
                 }
                 // Sync modal live price badge in real time every second
@@ -10063,7 +11816,7 @@ function renderCandlePatternGuide(filter = 'all') {
 function populateCandleSymbolDatalist() {
     const dl = document.getElementById('cc-symbol-datalist');
     if (!dl) return;
-    const defaults = ['NIFTY 50', 'SENSEX', 'BANK NIFTY', 'GOLD (₹)', 'SILVER (₹)', 'GOLD ($)', 'SILVER ($)', 'USD / INR ($ - ₹)', 'GOLD_INR', 'SILVER_INR', 'GC=F', 'SI=F', 'INR=X', 'RELIANCE', 'TCS', 'HDFCBANK', 'ICICIBANK', 'SBIN', 'INFY', 'ITC', 'TATAMOTORS', 'BHARTIARTL', '^NSEI', '^BSESN', '^NSEBANK'];
+    const defaults = ['NIFTY 50', 'SENSEX', 'BANK NIFTY', 'GOLD (₹)', 'GOLD MINI (₹)', 'SILVER (₹)', 'SILVER MINI (₹)', 'GOLD ($)', 'SILVER ($)', 'USD / INR ($ - ₹)', 'NASDAQ', 'HANG SENG', 'GOLD_INR', 'GOLDM_INR', 'SILVER_INR', 'SILVERM_INR', 'GC=F', 'SI=F', 'INR=X', '^NSEI', '^BSESN', '^NSEBANK', '^IXIC', '^HSI', 'RELIANCE', 'TCS', 'HDFCBANK', 'ICICIBANK', 'SBIN', 'INFY', 'ITC', 'TATAMOTORS', 'BHARTIARTL'];
     const set = new Set(defaults);
     if (Array.isArray(state.processedMasterData) && state.symbolColIndex !== -1) {
         for (let i = 1; i < Math.min(state.processedMasterData.length, 400); i++) {
@@ -10372,10 +12125,37 @@ window.refreshTenMinThreeCandleIndicator = async function(symbol, tickData = nul
     }
 };
 
+window.updateTrendLineToolbarUI = function(countOverride = null, isDrawActive = null, pendingPt = null) {
+    const drawBtn = document.getElementById('cc-trendline-draw-btn');
+    const countEl = document.getElementById('cc-trendline-count');
+    const hintEl = document.getElementById('cc-trendline-hint');
+    const active = typeof isDrawActive === 'boolean' ? isDrawActive : candleTabState.trendLineDrawMode;
+    candleTabState.trendLineDrawMode = active;
+
+    if (drawBtn) {
+        drawBtn.classList.toggle('is-active', active);
+    }
+    if (countEl) {
+        const cnt = countOverride !== null
+            ? countOverride
+            : (window.RfTvCharts?.getTrendLinesForSymbol?.(candleTabState.symbol)?.length || 0);
+        countEl.textContent = String(cnt);
+    }
+    if (hintEl) {
+        if (active) {
+            hintEl.classList.remove('hidden');
+            hintEl.textContent = pendingPt ? 'Point 2 પર ક્લિક કરો' : 'Point 1 પર ક્લિક કરો';
+        } else {
+            hintEl.classList.add('hidden');
+        }
+    }
+};
+
 function syncCandleControlsFromState() {
     const symInput = document.getElementById('cc-symbol-input');
     const tfGroup = document.getElementById('cc-timeframe-group');
     const fsLink = document.getElementById('cc-open-fullscreen-link');
+    const cfg = candleTabState.indicatorConfig || createDefaultCandleIndicatorConfig();
 
     if (symInput) {
         symInput.value = resolveCandleCompanyName(candleTabState.symbol);
@@ -10388,21 +12168,230 @@ function syncCandleControlsFromState() {
     document.querySelectorAll('#cc-quick-picks .cc-quick-btn').forEach(b => {
         b.classList.toggle('active', b.dataset.sym === candleTabState.symbol);
     });
+
     const indMap = {
-        ma: 'cc-ind-ma',
-        rsi: 'cc-ind-rsi',
-        macd: 'cc-ind-macd',
+        emaCross: 'cc-ind-emaCross',
+        supertrend: 'cc-ind-supertrend',
+        rahulSetup: 'cc-ind-rahulSetup',
+        vwap: 'cc-ind-vwap',
         bb: 'cc-bb-toggle',
         vol: 'cc-ind-vol',
-        vwap: 'cc-ind-vwap'
+        pivot: 'cc-ind-pivot'
     };
     Object.entries(indMap).forEach(([k, id]) => {
         const el = document.getElementById(id);
-        if (el) el.checked = Boolean(candleTabState.indicators[k]);
+        const enabled = cfg[k] ? Boolean(cfg[k].enabled) : Boolean(candleTabState.indicators[k]);
+        candleTabState.indicators[k] = enabled;
+        if (el) el.checked = enabled;
     });
+
+    // Update dynamic chip & legend labels to reflect custom lengths/sources/pivot mode
+    const lblEma = document.getElementById('cc-lbl-emaCross');
+    if (lblEma) lblEma.textContent = `EMA Cross (${cfg.emaCross.shortLength}, ${cfg.emaCross.longLength})`;
+    const lblSt = document.getElementById('cc-lbl-supertrend');
+    if (lblSt) lblSt.textContent = `Supertrend (${cfg.supertrend.length}, ${cfg.supertrend.factor})`;
+    const isStrictRahul = cfg.rahulSetup?.signalMode === 'strict5m';
+    const lblRahul = document.getElementById('cc-lbl-rahulSetup');
+    if (lblRahul) lblRahul.textContent = isStrictRahul
+        ? `Rahul's Indicator (5M • ≤${cfg.rahulSetup?.maxCandlePts || 75})`
+        : `Rahul's Indicator (All BUY/SELL)`;
+    const vwapNames = { hlc3: '(H+L+C)/3', hl2: '(H+L)/2', ohlc4: '(O+H+L+C)/4', close: 'Close' };
+    const lblVwap = document.getElementById('cc-lbl-vwap');
+    if (lblVwap) lblVwap.textContent = `VWAP ${vwapNames[cfg.vwap.source] || '(H+L+C)/3'}`;
+    const lblBb = document.getElementById('cc-lbl-bb');
+    if (lblBb) lblBb.textContent = `Bollinger (${cfg.bb.length}, ${cfg.bb.mult}, ${cfg.bb.maType})`;
+    const lblPv = document.getElementById('cc-lbl-pivot');
+    if (lblPv) lblPv.textContent = `Pivot (${cfg.pivot.type})`;
+
+    const legEma = document.getElementById('cc-leg-ema');
+    if (legEma) legEma.textContent = `EMA Cross (${cfg.emaCross.shortLength}/${cfg.emaCross.longLength})`;
+    const legSt = document.getElementById('cc-leg-st');
+    if (legSt) legSt.textContent = `Supertrend (${cfg.supertrend.length},${cfg.supertrend.factor}) BUY/SELL`;
+    const legRahul = document.getElementById('cc-leg-rahul');
+    if (legRahul) legRahul.textContent = isStrictRahul
+        ? `Rahul's 5M Stamps (≤${cfg.rahulSetup?.maxCandlePts || 75} pts)`
+        : `Rahul's Stamps (All Supertrend BUY/SELL)`;
+    const legVwap = document.getElementById('cc-leg-vwap');
+    if (legVwap) legVwap.textContent = `VWAP (${String(cfg.vwap.source || 'hlc3').toUpperCase()})`;
+    const legBb = document.getElementById('cc-leg-bb');
+    if (legBb) legBb.textContent = `BB (${cfg.bb.length},${cfg.bb.mult} ${cfg.bb.maType})`;
+
+    window.updateTrendLineToolbarUI();
+
     if (fsLink) {
         fsLink.href = buildCandleFullscreenUrl(candleTabState.symbol, candleTabState.interval, candleTabState.indicators);
     }
+}
+
+function redrawCandleChartWithCurrentConfig() {
+    saveCandleIndicatorConfig(candleTabState.indicatorConfig);
+    syncCandleControlsFromState();
+    if (candleTabState.candles.length > 0) {
+        const tvContainer = document.getElementById('tv-candle-chart-container');
+        const canvas = document.getElementById('candle-main-canvas');
+        const opts = {
+            symbol: candleTabState.symbol,
+            companyName: candleTabState.companyName || resolveCandleCompanyName(candleTabState.symbol),
+            showBB: candleTabState.indicatorConfig.bb.enabled,
+            indicators: candleTabState.indicators,
+            indicatorConfig: candleTabState.indicatorConfig,
+            trendLineDrawMode: candleTabState.trendLineDrawMode,
+            trendLineStyle: candleTabState.trendLineStyle,
+            onTrendLinesChange: window.updateTrendLineToolbarUI,
+            readoutId: 'cc-hover-readout',
+            interval: candleTabState.interval,
+            maxBars: getDefaultMaxBarsForTf(candleTabState.interval, false),
+            visibleStartTime: candleTabState.visibleStartTime
+        };
+        let analysis = null;
+        if (tvContainer && window.RfTvCharts && typeof window.LightweightCharts !== 'undefined') {
+            tvContainer.classList.remove('hidden');
+            if (canvas) canvas.classList.add('hidden');
+            analysis = window.RfTvCharts.renderOrUpdateMainChart('tv-candle-chart-container', candleTabState.candles, opts);
+        } else {
+            if (canvas) canvas.classList.remove('hidden');
+            if (canvas && typeof canvas.__ccUpdateData === 'function') {
+                analysis = canvas.__ccUpdateData(candleTabState.candles, opts);
+            } else {
+                analysis = renderCandlestickBollingerChart('candle-main-canvas', candleTabState.candles, opts);
+            }
+        }
+        if (analysis) {
+            applyCandleChartAnalysisUI(candleTabState.symbol, candleTabState.interval, candleTabState.candles, analysis);
+            window.RfTerminalUI?.updateOrderTicketSymbolContext(candleTabState.symbol, candleTabState.candles, analysis);
+        }
+    }
+}
+
+function renderIndicatorSettingsDrawerTab(tabKey) {
+    const bodyEl = document.getElementById('cc-ind-drawer-body');
+    const tabsEl = document.getElementById('cc-ind-drawer-tabs');
+    if (!bodyEl) return;
+
+    if (tabsEl) {
+        tabsEl.querySelectorAll('.cc-ind-dtab').forEach(b => b.classList.toggle('active', b.dataset.tab === tabKey));
+    }
+
+    const cfg = candleTabState.indicatorConfig;
+    const widthOptions = (sel) => [1, 1.5, 2, 3, 4, 5, 6].map(w => `<option value="${w}" ${Number(sel) === w ? 'selected' : ''}>${w}px</option>`).join('');
+
+    let html = '';
+    if (tabKey === 'emaCross') {
+        const c = cfg.emaCross;
+        html = `
+            <div class="cc-ind-field"><label>Short EMA Length</label><input type="number" min="2" max="200" data-cfg="emaCross.shortLength" value="${c.shortLength}"></div>
+            <div class="cc-ind-field"><label>Long EMA Length</label><input type="number" min="3" max="400" data-cfg="emaCross.longLength" value="${c.longLength}"></div>
+            <div class="cc-ind-field"><label>Short Line Color</label><input type="color" data-cfg="emaCross.shortColor" value="${c.shortColor}"></div>
+            <div class="cc-ind-field"><label>Short Width</label><select data-cfg="emaCross.shortWidth">${widthOptions(c.shortWidth)}</select></div>
+            <div class="cc-ind-field"><label>Long Line Color</label><input type="color" data-cfg="emaCross.longColor" value="${c.longColor}"></div>
+            <div class="cc-ind-field"><label>Long Width</label><select data-cfg="emaCross.longWidth">${widthOptions(c.longWidth)}</select></div>
+        `;
+    } else if (tabKey === 'supertrend') {
+        const c = cfg.supertrend;
+        html = `
+            <div class="cc-ind-field"><label>ATR Length</label><input type="number" min="2" max="100" data-cfg="supertrend.length" value="${c.length}"></div>
+            <div class="cc-ind-field"><label>Factor (Multiplier)</label><input type="number" min="0.5" max="15" step="0.1" data-cfg="supertrend.factor" value="${c.factor}"></div>
+            <div class="cc-ind-field"><label>Up (BUY) Color</label><input type="color" data-cfg="supertrend.upColor" value="${c.upColor}"></div>
+            <div class="cc-ind-field"><label>Down (SELL) Color</label><input type="color" data-cfg="supertrend.downColor" value="${c.downColor}"></div>
+            <div class="cc-ind-field"><label>Line Width</label><select data-cfg="supertrend.width">${widthOptions(c.width)}</select></div>
+            <div class="cc-ind-field"><label>Big BUY/SELL Signals</label><select data-cfg="supertrend.showSignals"><option value="true" ${c.showSignals ? 'selected' : ''}>Show On Candle</option><option value="false" ${!c.showSignals ? 'selected' : ''}>Hide</option></select></div>
+        `;
+    } else if (tabKey === 'vwap') {
+        const c = cfg.vwap;
+        html = `
+            <div class="cc-ind-field"><label>VWAP Source</label><select data-cfg="vwap.source">
+                <option value="hlc3" ${c.source === 'hlc3' ? 'selected' : ''}>(H + L + C) / 3</option>
+                <option value="hl2" ${c.source === 'hl2' ? 'selected' : ''}>(H + L) / 2</option>
+                <option value="ohlc4" ${c.source === 'ohlc4' ? 'selected' : ''}>(O + H + L + C) / 4</option>
+                <option value="close" ${c.source === 'close' ? 'selected' : ''}>Close</option>
+            </select></div>
+            <div class="cc-ind-field"><label>Line Color</label><input type="color" data-cfg="vwap.color" value="${c.color}"></div>
+            <div class="cc-ind-field"><label>Line Width</label><select data-cfg="vwap.width">${widthOptions(c.width)}</select></div>
+        `;
+    } else if (tabKey === 'bb') {
+        const c = cfg.bb;
+        html = `
+            <div class="cc-ind-field"><label>Length</label><input type="number" min="2" max="200" data-cfg="bb.length" value="${c.length}"></div>
+            <div class="cc-ind-field"><label>StdDev Mult</label><input type="number" min="0.5" max="6" step="0.1" data-cfg="bb.mult" value="${c.mult}"></div>
+            <div class="cc-ind-field"><label>Basis MA Type</label><select data-cfg="bb.maType"><option value="SMA" ${c.maType === 'SMA' ? 'selected' : ''}>SMA</option><option value="EMA" ${c.maType === 'EMA' ? 'selected' : ''}>EMA</option></select></div>
+            <div class="cc-ind-field"><label>Upper Color</label><input type="color" data-cfg="bb.upperColor" value="${c.upperColor}"></div>
+            <div class="cc-ind-field"><label>Upper Width</label><select data-cfg="bb.upperWidth">${widthOptions(c.upperWidth)}</select></div>
+            <div class="cc-ind-field"><label>Basis (Mid) Color</label><input type="color" data-cfg="bb.basisColor" value="${c.basisColor}"></div>
+            <div class="cc-ind-field"><label>Basis Width</label><select data-cfg="bb.basisWidth">${widthOptions(c.basisWidth)}</select></div>
+            <div class="cc-ind-field"><label>Lower Color</label><input type="color" data-cfg="bb.lowerColor" value="${c.lowerColor}"></div>
+            <div class="cc-ind-field"><label>Lower Width</label><select data-cfg="bb.lowerWidth">${widthOptions(c.lowerWidth)}</select></div>
+        `;
+    } else if (tabKey === 'vol') {
+        const c = cfg.vol;
+        html = `
+            <div class="cc-ind-field"><label>Up Volume Color</label><input type="color" data-cfg="vol.upColor" value="${c.upColor}"></div>
+            <div class="cc-ind-field"><label>Down Volume Color</label><input type="color" data-cfg="vol.downColor" value="${c.downColor}"></div>
+            <div class="cc-ind-field"><label>Pane Height (%)</label><input type="number" min="8" max="35" data-cfg="vol.heightPct" value="${c.heightPct}"></div>
+        `;
+    } else if (tabKey === 'pivot') {
+        const c = cfg.pivot;
+        html = `
+            <div class="cc-ind-field"><label>Pivot Type</label><select data-cfg="pivot.type">
+                <option value="Standard" ${c.type === 'Standard' ? 'selected' : ''}>Standard (Traditional)</option>
+                <option value="Fibonacci" ${c.type === 'Fibonacci' ? 'selected' : ''}>Fibonacci</option>
+                <option value="Camarilla" ${c.type === 'Camarilla' ? 'selected' : ''}>Camarilla</option>
+            </select></div>
+            <div class="cc-ind-field"><label>Timeframe Basis</label><select data-cfg="pivot.timeframe">
+                <option value="Auto" ${c.timeframe === 'Auto' ? 'selected' : ''}>Auto (Prev Session)</option>
+                <option value="Daily" ${c.timeframe === 'Daily' ? 'selected' : ''}>Daily</option>
+                <option value="Weekly" ${c.timeframe === 'Weekly' ? 'selected' : ''}>Weekly</option>
+            </select></div>
+            <div class="cc-ind-field"><label>Pivot (P) Color</label><input type="color" data-cfg="pivot.pColor" value="${c.pColor}"></div>
+            <div class="cc-ind-field"><label>Resistance (R) Color</label><input type="color" data-cfg="pivot.rColor" value="${c.rColor}"></div>
+            <div class="cc-ind-field"><label>Support (S) Color</label><input type="color" data-cfg="pivot.sColor" value="${c.sColor}"></div>
+            <div class="cc-ind-field"><label>Line Width</label><select data-cfg="pivot.width">${widthOptions(c.width)}</select></div>
+        `;
+    } else if (tabKey === 'rahulSetup') {
+        const c = cfg.rahulSetup || { signalMode: 'allSupertrend', maxCandlePts: 75, startTimeMin: 570, endTimeMin: 900, buyColor: '#10b981', sellColor: '#ef4444' };
+        const sMode = c.signalMode === 'strict5m' ? 'strict5m' : 'allSupertrend';
+        html = `
+            <div class="cc-ind-field"><label>Signal Scope</label><select data-cfg="rahulSetup.signalMode">
+                <option value="allSupertrend" ${sMode === 'allSupertrend' ? 'selected' : ''}>All Supertrend BUY/SELL Signals (Auto)</option>
+                <option value="strict5m" ${sMode === 'strict5m' ? 'selected' : ''}>Strict 5M Filter (EMA 20/60 + Time + Pts)</option>
+            </select></div>
+            <div class="cc-ind-field"><label>Max Signal Candle (Pts)</label><input type="number" min="5" max="5000" data-cfg="rahulSetup.maxCandlePts" value="${c.maxCandlePts}"></div>
+            <div class="cc-ind-field"><label>Market Start (IST)</label><select data-cfg="rahulSetup.startTimeMin">
+                <option value="555" ${Number(c.startTimeMin) === 555 ? 'selected' : ''}>09:15 AM</option>
+                <option value="570" ${Number(c.startTimeMin) === 570 ? 'selected' : ''}>09:30 AM (Default)</option>
+                <option value="585" ${Number(c.startTimeMin) === 585 ? 'selected' : ''}>09:45 AM</option>
+                <option value="600" ${Number(c.startTimeMin) === 600 ? 'selected' : ''}>10:00 AM</option>
+            </select></div>
+            <div class="cc-ind-field"><label>Market End (IST)</label><select data-cfg="rahulSetup.endTimeMin">
+                <option value="870" ${Number(c.endTimeMin) === 870 ? 'selected' : ''}>02:30 PM</option>
+                <option value="900" ${Number(c.endTimeMin) === 900 ? 'selected' : ''}>03:00 PM (Default)</option>
+                <option value="915" ${Number(c.endTimeMin) === 915 ? 'selected' : ''}>03:15 PM</option>
+                <option value="930" ${Number(c.endTimeMin) === 930 ? 'selected' : ''}>03:30 PM</option>
+            </select></div>
+            <div class="cc-ind-field"><label>CALL BUY Stamp Color</label><input type="color" data-cfg="rahulSetup.buyColor" value="${c.buyColor}"></div>
+            <div class="cc-ind-field"><label>PUT BUY Stamp Color</label><input type="color" data-cfg="rahulSetup.sellColor" value="${c.sellColor}"></div>
+        `;
+    }
+
+    bodyEl.innerHTML = html;
+
+    bodyEl.querySelectorAll('[data-cfg]').forEach(inp => {
+        const evtName = inp.type === 'number' ? 'change' : (inp.tagName === 'SELECT' ? 'change' : 'input');
+        inp.addEventListener(evtName, () => {
+            const path = inp.dataset.cfg.split('.');
+            const group = path[0];
+            const prop = path[1];
+            if (!candleTabState.indicatorConfig[group]) return;
+            let val = inp.value;
+            if (inp.type === 'number' || prop.endsWith('Width') || prop === 'width' || prop === 'heightPct' || prop === 'startTimeMin' || prop === 'endTimeMin') {
+                val = Number(val);
+                if (!Number.isFinite(val)) return;
+            } else if (val === 'true' || val === 'false') {
+                val = val === 'true';
+            }
+            candleTabState.indicatorConfig[group][prop] = val;
+            redrawCandleChartWithCurrentConfig();
+        });
+    });
 }
 
 window.initCandleChartTab = function() {
@@ -10412,6 +12401,13 @@ window.initCandleChartTab = function() {
         return;
     }
     candleTabState.initialized = true;
+    try {
+        const isFs = document.body.classList.contains('cc-fullscreen-mode');
+        const savedTf = localStorage.getItem('rf_default_tf');
+        if (!isFs && savedTf && VALID_CANDLE_TFS.includes(savedTf)) {
+            candleTabState.interval = savedTf;
+        }
+    } catch (_) {}
     populateCandleSymbolDatalist();
     renderCandlePatternGuide(candleTabState.guideFilter);
     syncCandleControlsFromState();
@@ -10444,55 +12440,122 @@ window.initCandleChartTab = function() {
             btn.addEventListener('click', () => {
                 tfGroup.querySelectorAll('.cc-tf-btn').forEach(b => b.classList.remove('active'));
                 btn.classList.add('active');
-                candleTabState.interval = btn.dataset.tf || '10m';
+                candleTabState.interval = btn.dataset.tf || '5m';
                 syncCandleControlsFromState();
                 window.loadCandleChartTab(true);
             });
         });
     }
 
-    const redrawWithIndicators = () => {
-        syncCandleControlsFromState();
-        if (candleTabState.candles.length > 0) {
-            const canvas = document.getElementById('candle-main-canvas');
-            const opts = {
-                symbol: candleTabState.symbol,
-                companyName: candleTabState.companyName || resolveCandleCompanyName(candleTabState.symbol),
-                showBB: candleTabState.indicators.bb,
-                indicators: candleTabState.indicators,
-                readoutId: 'cc-hover-readout',
-                interval: candleTabState.interval,
-                maxBars: getDefaultMaxBarsForTf(candleTabState.interval, false),
-                visibleStartTime: candleTabState.visibleStartTime
-            };
-            let analysis = null;
-            if (canvas && typeof canvas.__ccUpdateData === 'function') {
-                analysis = canvas.__ccUpdateData(candleTabState.candles, opts);
-            } else {
-                analysis = renderCandlestickBollingerChart('candle-main-canvas', candleTabState.candles, opts);
-            }
-            if (analysis) applyCandleChartAnalysisUI(candleTabState.symbol, candleTabState.interval, candleTabState.candles, analysis);
-        }
-    };
-
     const indCheckboxes = [
-        ['ma', 'cc-ind-ma'],
-        ['rsi', 'cc-ind-rsi'],
-        ['macd', 'cc-ind-macd'],
+        ['emaCross', 'cc-ind-emaCross'],
+        ['supertrend', 'cc-ind-supertrend'],
+        ['rahulSetup', 'cc-ind-rahulSetup'],
+        ['vwap', 'cc-ind-vwap'],
         ['bb', 'cc-bb-toggle'],
         ['vol', 'cc-ind-vol'],
-        ['vwap', 'cc-ind-vwap']
+        ['pivot', 'cc-ind-pivot']
     ];
     indCheckboxes.forEach(([key, id]) => {
         const el = document.getElementById(id);
         if (el) {
             el.addEventListener('change', () => {
                 candleTabState.indicators[key] = el.checked;
+                if (candleTabState.indicatorConfig[key]) {
+                    candleTabState.indicatorConfig[key].enabled = el.checked;
+                }
                 if (key === 'bb') candleTabState.showBB = el.checked;
-                redrawWithIndicators();
+                redrawCandleChartWithCurrentConfig();
             });
         }
     });
+
+    // Indicator Settings Gear Buttons & Drawer Tabs
+    const drawer = document.getElementById('cc-ind-settings-drawer');
+    let activeDrawerTab = 'emaCross';
+    document.querySelectorAll('.cc-ind-gear-btn[data-ind-settings]').forEach(btn => {
+        btn.addEventListener('click', (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            const key = btn.dataset.indSettings || 'emaCross';
+            const isSameAndOpen = drawer && !drawer.classList.contains('hidden') && activeDrawerTab === key;
+            if (isSameAndOpen) {
+                drawer.classList.add('hidden');
+                return;
+            }
+            activeDrawerTab = key;
+            if (drawer) drawer.classList.remove('hidden');
+            renderIndicatorSettingsDrawerTab(key);
+        });
+    });
+
+    document.querySelectorAll('#cc-ind-drawer-tabs .cc-ind-dtab').forEach(tbtn => {
+        tbtn.addEventListener('click', () => {
+            activeDrawerTab = tbtn.dataset.tab || 'emaCross';
+            renderIndicatorSettingsDrawerTab(activeDrawerTab);
+        });
+    });
+
+    document.getElementById('cc-ind-drawer-close')?.addEventListener('click', () => {
+        if (drawer) drawer.classList.add('hidden');
+    });
+
+    document.getElementById('cc-ind-reset-btn')?.addEventListener('click', () => {
+        candleTabState.indicatorConfig = createDefaultCandleIndicatorConfig();
+        Object.keys(candleTabState.indicators).forEach(k => {
+            candleTabState.indicators[k] = true;
+        });
+        candleTabState.showBB = true;
+        renderIndicatorSettingsDrawerTab(activeDrawerTab);
+        redrawCandleChartWithCurrentConfig();
+        if (typeof showNotification === 'function') {
+            showNotification('Indicators reset to defaults (EMA 20/60, Supertrend 7/2, VWAP, BB 20/2 SMA)', 'info');
+        }
+    });
+
+    // Trend Line Toolbar Wiring
+    const tlDrawBtn = document.getElementById('cc-trendline-draw-btn');
+    const tlColor = document.getElementById('cc-trendline-color');
+    const tlWidth = document.getElementById('cc-trendline-width');
+    const tlUndoBtn = document.getElementById('cc-trendline-undo-btn');
+    const tlClearBtn = document.getElementById('cc-trendline-clear-btn');
+
+    if (tlDrawBtn) {
+        tlDrawBtn.addEventListener('click', () => {
+            const next = !candleTabState.trendLineDrawMode;
+            candleTabState.trendLineDrawMode = next;
+            candleTabState.trendLineStyle = {
+                color: tlColor?.value || '#38bdf8',
+                width: Number(tlWidth?.value || 2)
+            };
+            window.RfTvCharts?.setTrendLineDrawMode?.('tv-candle-chart-container', next, candleTabState.trendLineStyle);
+            window.updateTrendLineToolbarUI(null, next, null);
+        });
+    }
+    if (tlColor) {
+        tlColor.addEventListener('input', () => {
+            candleTabState.trendLineStyle.color = tlColor.value;
+            window.RfTvCharts?.setTrendLineStyle?.('tv-candle-chart-container', candleTabState.trendLineStyle);
+        });
+    }
+    if (tlWidth) {
+        tlWidth.addEventListener('change', () => {
+            candleTabState.trendLineStyle.width = Number(tlWidth.value || 2);
+            window.RfTvCharts?.setTrendLineStyle?.('tv-candle-chart-container', candleTabState.trendLineStyle);
+        });
+    }
+    if (tlUndoBtn) {
+        tlUndoBtn.addEventListener('click', () => {
+            window.RfTvCharts?.undoTrendLine?.('tv-candle-chart-container', candleTabState.symbol);
+            window.updateTrendLineToolbarUI();
+        });
+    }
+    if (tlClearBtn) {
+        tlClearBtn.addEventListener('click', () => {
+            window.RfTvCharts?.clearTrendLines?.('tv-candle-chart-container', candleTabState.symbol);
+            window.updateTrendLineToolbarUI();
+        });
+    }
 
     document.querySelectorAll('#cc-quick-picks .cc-quick-btn').forEach(btn => {
         btn.addEventListener('click', () => {
@@ -10512,24 +12575,64 @@ window.initCandleChartTab = function() {
         });
     });
 
-    // Double-Click on Candle Chart opens it in full screen in a new browser tab
+    // Full Screen buttons (works seamlessly on Mobile, Tablet & Desktop without popup blocking)
+    const fsToggleBtn = document.getElementById('cc-fullscreen-toggle-btn');
+    if (fsToggleBtn && !fsToggleBtn.dataset.wired) {
+        fsToggleBtn.dataset.wired = '1';
+        fsToggleBtn.addEventListener('click', (e) => {
+            e.preventDefault();
+            window.toggleInAppCandleFullscreen();
+        });
+    }
+
+    const exitFsBtn = document.getElementById('cc-exit-fullscreen-btn');
+    if (exitFsBtn && !exitFsBtn.dataset.wired) {
+        exitFsBtn.dataset.wired = '1';
+        exitFsBtn.addEventListener('click', (e) => {
+            e.preventDefault();
+            if (document.body.classList.contains('cc-fullscreen-mode')) {
+                window.location.href = '/';
+            } else {
+                window.toggleInAppCandleFullscreen(false);
+            }
+        });
+    }
+
+    if (!document.body.dataset.ccEscWired) {
+        document.body.dataset.ccEscWired = '1';
+        document.addEventListener('keydown', (e) => {
+            if (e.key === 'Escape') {
+                if (candleTabState.trendLineDrawMode) {
+                    candleTabState.trendLineDrawMode = false;
+                    window.RfTvCharts?.setTrendLineDrawMode?.('tv-candle-chart-container', false);
+                    window.updateTrendLineToolbarUI();
+                    return;
+                }
+                if (document.body.classList.contains('cc-inapp-fullscreen')) {
+                    window.toggleInAppCandleFullscreen(false);
+                }
+            }
+        });
+    }
+
+    // Double-Click on Candle Chart opens in-app full screen cleanly on all devices
     if (mainCanvas && !mainCanvas.dataset.dblclickWired) {
         mainCanvas.dataset.dblclickWired = '1';
         mainCanvas.addEventListener('dblclick', (e) => {
             e.preventDefault();
-            openCandleChartFullscreenTab(
-                candleTabState.symbol,
-                candleTabState.interval,
-                candleTabState.indicators
-            );
+            window.toggleInAppCandleFullscreen();
         });
     }
 };
 
 window.loadCandleChartTab = async function(forceRefresh = false) {
     const symbol = normalizeCandleSymbolInput(candleTabState.symbol || '^NSEI');
-    const interval = candleTabState.interval || '10m';
+    const interval = candleTabState.interval || '5m';
+    const reqSeq = ++candleTabState.loadSeq;
     candleTabState.symbol = symbol;
+    candleTabState.isLoading = true;
+    candleTabState.loadedSymbol = '';
+    candleTabState.loadedInterval = '';
     syncCandleControlsFromState();
 
     const badgeEl = document.getElementById('cc-verdict-badge');
@@ -10543,40 +12646,79 @@ window.loadCandleChartTab = async function(forceRefresh = false) {
     const initialName = resolveCandleCompanyName(symbol);
     if (banSymEl) banSymEl.textContent = symbol;
     if (banNameEl) banNameEl.textContent = initialName;
-    if (banTfEl) banTfEl.textContent = `${interval.toUpperCase()} • Live 3x/s`;
+    if (banTfEl) banTfEl.textContent = `${interval.toUpperCase()} • Live 2x/s`;
     if (detSymEl) detSymEl.textContent = `${initialName} (${symbol} • ${interval.toUpperCase()})`;
     if (patEl) patEl.textContent = `${initialName} (${symbol} • ${interval.toUpperCase()}) લોડ થઈ રહ્યું છે...`;
 
     try {
         const series = await fetchCandleSeries(symbol, interval, forceRefresh);
+        if (reqSeq !== candleTabState.loadSeq) {
+            return; // Stale response from an earlier symbol/interval switch
+        }
         const resolvedName = series.companyName || resolveCandleCompanyName(symbol);
         candleTabState.candles = series.candles;
+        candleTabState.loadedSymbol = symbol;
+        candleTabState.loadedInterval = interval;
+        candleTabState.isLoading = false;
         candleTabState.companyName = resolvedName;
         candleTabState.visibleStartTime = series.visibleStartTime;
 
         if (banSymEl) banSymEl.textContent = symbol;
         if (banNameEl) banNameEl.textContent = resolvedName;
-        if (banTfEl) banTfEl.textContent = `${interval.toUpperCase()} • Live 3x/s`;
+        if (banTfEl) banTfEl.textContent = `${interval.toUpperCase()} • Live 2x/s`;
         if (detSymEl) detSymEl.textContent = `${resolvedName} (${symbol} • ${interval.toUpperCase()})`;
 
-        const analysis = renderCandlestickBollingerChart('candle-main-canvas', series.candles, {
+        const lastBar = series.candles[series.candles.length - 1];
+        if (lastBar) {
+            updateCandleBannerLiveBadge(symbol, lastBar.close, series.prevClose || lastBar.open);
+            const readoutEl = document.getElementById('cc-hover-readout');
+            if (readoutEl) {
+                const nowStr = new Date().toLocaleTimeString('en-IN', { hour12: false });
+                readoutEl.textContent = `Live (${nowStr}) | O:${fmtCandlePrice(lastBar.open, symbol)} H:${fmtCandlePrice(lastBar.high, symbol)} L:${fmtCandlePrice(lastBar.low, symbol)} C:${fmtCandlePrice(lastBar.close, symbol)} (ડબલ-ક્લિક = Full Screen)`;
+            }
+        }
+
+        const tvContainer = document.getElementById('tv-candle-chart-container');
+        const mainCanvas = document.getElementById('candle-main-canvas');
+        const chartOpts = {
             symbol,
             companyName: resolvedName,
-            showBB: candleTabState.indicators.bb,
+            showBB: candleTabState.indicatorConfig.bb.enabled,
             indicators: candleTabState.indicators,
+            indicatorConfig: candleTabState.indicatorConfig,
+            trendLineDrawMode: candleTabState.trendLineDrawMode,
+            trendLineStyle: candleTabState.trendLineStyle,
+            onTrendLinesChange: window.updateTrendLineToolbarUI,
             readoutId: 'cc-hover-readout',
             interval,
             maxBars: getDefaultMaxBarsForTf(interval, false),
             visibleStartTime: series.visibleStartTime
-        });
+        };
+
+        let analysis = null;
+        if (tvContainer && window.RfTvCharts && typeof window.LightweightCharts !== 'undefined') {
+            tvContainer.classList.remove('hidden');
+            if (mainCanvas) mainCanvas.classList.add('hidden');
+            analysis = window.RfTvCharts.renderOrUpdateMainChart('tv-candle-chart-container', series.candles, chartOpts);
+        } else {
+            if (mainCanvas) mainCanvas.classList.remove('hidden');
+            analysis = renderCandlestickBollingerChart('candle-main-canvas', series.candles, chartOpts);
+        }
 
         applyCandleChartAnalysisUI(symbol, interval, series.candles, analysis);
+        window.RfTerminalUI?.updateOrderTicketSymbolContext(symbol, series.candles, analysis);
         refreshTenMinThreeCandleIndicator(symbol, null, forceRefresh);
         const liveBadgeTime = document.getElementById('cc-live-time');
         if (liveBadgeTime) {
-            liveBadgeTime.textContent = `Live 3x/s • ${new Date().toLocaleTimeString('en-IN', { hour12: false })}`;
+            liveBadgeTime.textContent = `Live 2x/s • ${new Date().toLocaleTimeString('en-IN', { hour12: false })}`;
+        }
+        // Trigger immediate live tick sync so opened chart displays exact latest price right away
+        if (typeof refreshVisibleCandles1s === 'function') {
+            refreshVisibleCandles1s();
         }
     } catch (err) {
+        if (reqSeq !== candleTabState.loadSeq) return;
+        candleTabState.isLoading = false;
         if (badgeEl) {
             badgeEl.textContent = 'ડેટા ઉપલબ્ધ નથી';
             badgeEl.className = 'cc-verdict-badge cc-verdict-neutral';
@@ -10586,10 +12728,21 @@ window.loadCandleChartTab = async function(forceRefresh = false) {
     }
 };
 
+// Clean up any legacy unprefixed upstream cookies that earlier proxy builds may have set on host origin
+function clearLegacyProxyCookies() {
+    try {
+        if (typeof document !== 'undefined' && document.cookie && /(?:^|;\s*)wa_ul=/.test(document.cookie)) {
+            document.cookie = 'wa_ul=; expires=Thu, 01 Jan 1970 00:00:00 GMT; path=/';
+            document.cookie = 'wa_ul=; expires=Thu, 01 Jan 1970 00:00:00 GMT; path=/; SameSite=None; Secure';
+        }
+    } catch (_) { /* ignore */ }
+}
+
 // ==========================================
 // SAMCO WEB EMBEDDED PORTAL TAB (https://web.samco.in/) + FULLSCREEN + MINIMIZE
 // ==========================================
 window.initSamcoWebTab = function() {
+    clearLegacyProxyCookies();
     const iframe = document.getElementById('samco-web-iframe');
     const proxyBtn = document.getElementById('samco-proxy-btn');
     const homeBtn = document.getElementById('samco-home-btn');
@@ -10625,6 +12778,10 @@ window.initSamcoWebTab = function() {
             modeBadge.textContent = useProxy ? 'Server Proxy: ON' : 'Direct Mode';
             modeBadge.style.color = useProxy ? '#fbbf24' : '#34d399';
         }
+        const newTabLink = document.getElementById('samco-new-tab-link');
+        if (newTabLink) {
+            newTabLink.setAttribute('href', getActiveUrl());
+        }
     };
 
     const syncFullscreenUi = (isFull) => {
@@ -10637,6 +12794,7 @@ window.initSamcoWebTab = function() {
     };
 
     // Enter Full Screen Fit immediately when SAMCO Web tab is opened
+    window.__rfSamcoDockDismissed = false;
     syncFullscreenUi(true);
     if (dock) dock.classList.add('hidden');
     syncProxyUi();
@@ -10647,15 +12805,28 @@ window.initSamcoWebTab = function() {
     if (!document.body.dataset.samcoTabWired) {
         document.body.dataset.samcoTabWired = '1';
 
+        const closeSamcoSessionBar = (e) => {
+            if (e) {
+                e.preventDefault();
+                e.stopPropagation();
+            }
+            window.__rfSamcoDockDismissed = true;
+            syncFullscreenUi(false);
+            if (wrap) wrap.classList.remove('samco-frame-expanded');
+            if (dock) dock.classList.add('hidden');
+            if (iframe) iframe.removeAttribute('src');
+        };
+
         const minimizeSamcoPortal = () => {
+            window.__rfSamcoDockDismissed = false;
             syncFullscreenUi(false);
             if (typeof window.__rfActivateLastTabFromSamco === 'function') {
                 window.__rfActivateLastTabFromSamco();
             } else {
-                const tabRes = document.getElementById('tab-research');
-                if (tabRes) tabRes.click();
+                const tabFallback = document.getElementById('tab-overview') || document.getElementById('tab-research');
+                if (tabFallback) tabFallback.click();
             }
-            if (dock && iframe && iframe.getAttribute('src')) {
+            if (dock && !window.__rfSamcoDockDismissed && iframe && iframe.getAttribute('src')) {
                 dock.classList.remove('hidden');
             }
         };
@@ -10675,14 +12846,13 @@ window.initSamcoWebTab = function() {
         }
         if (dockMaxBtn) {
             dockMaxBtn.addEventListener('click', () => {
+                window.__rfSamcoDockDismissed = false;
                 const tabSamco = document.getElementById('tab-samco-web');
                 if (tabSamco) tabSamco.click();
             });
         }
-        if (dockCloseBtn && dock) {
-            dockCloseBtn.addEventListener('click', () => {
-                dock.classList.add('hidden');
-            });
+        if (dockCloseBtn) {
+            dockCloseBtn.addEventListener('click', closeSamcoSessionBar);
         }
 
         if (proxyBtn && iframe) {
@@ -10727,6 +12897,157 @@ window.initSamcoWebTab = function() {
     }
 };
 
+// ==========================================
+// WHATSAPP WEB EMBEDDED PORTAL TAB (https://web.whatsapp.com/) + FULLSCREEN + MINIMIZE
+// ==========================================
+window.initWhatsappWebTab = function() {
+    clearLegacyProxyCookies();
+    const iframe = document.getElementById('wa-web-iframe');
+    const proxyBtn = document.getElementById('wa-proxy-btn');
+    const homeBtn = document.getElementById('wa-home-btn');
+    const reloadBtn = document.getElementById('wa-reload-btn');
+    const expandBtn = document.getElementById('wa-expand-btn');
+    const minimizeBtn = document.getElementById('wa-minimize-btn');
+    const backAppBtn = document.getElementById('wa-back-app-btn');
+    const modeBadge = document.getElementById('wa-mode-badge');
+    const wrap = document.getElementById('wa-iframe-wrap');
+    const dock = document.getElementById('wa-minimized-dock');
+    const dockMaxBtn = document.getElementById('wa-dock-maximize-btn');
+    const dockCloseBtn = document.getElementById('wa-dock-close-btn');
+
+    const directUrl = (iframe && iframe.dataset.src) ? iframe.dataset.src : 'https://web.whatsapp.com/';
+    const proxyUrl = `/api/wa-proxy?url=${encodeURIComponent(directUrl)}`;
+
+    let useProxy = true;
+    try {
+        const saved = sessionStorage.getItem('rf_wa_proxy_mode');
+        if (saved === '0') useProxy = false;
+    } catch (_) { /* ignore */ }
+
+    const getActiveUrl = () => (useProxy ? proxyUrl : directUrl);
+    const syncProxyUi = () => {
+        if (proxyBtn) {
+            proxyBtn.classList.toggle('active', useProxy);
+            proxyBtn.innerHTML = useProxy
+                ? '<i class="fa-solid fa-shield-halved"></i> Server Proxy: ON'
+                : '<i class="fa-solid fa-shield-halved"></i> Direct Mode';
+        }
+        if (modeBadge) {
+            modeBadge.textContent = useProxy ? 'Server Proxy: ON' : 'Direct Mode';
+            modeBadge.style.color = useProxy ? '#4ade80' : '#fbbf24';
+        }
+        const newTabLink = document.getElementById('wa-new-tab-link');
+        if (newTabLink) {
+            newTabLink.setAttribute('href', getActiveUrl());
+        }
+    };
+
+    const syncFullscreenUi = (isFull) => {
+        document.body.classList.toggle('wa-fullscreen-mode', isFull);
+        if (expandBtn) {
+            expandBtn.innerHTML = isFull
+                ? '<i class="fa-solid fa-compress"></i> Exit Full Screen'
+                : '<i class="fa-solid fa-expand"></i> Full Screen';
+        }
+    };
+
+    // Enter Full Screen Fit immediately when WhatsApp Web tab is opened
+    window.__rfWaDockDismissed = false;
+    syncFullscreenUi(true);
+    if (dock) dock.classList.add('hidden');
+    syncProxyUi();
+    if (iframe && !iframe.getAttribute('src')) {
+        iframe.src = getActiveUrl();
+    }
+
+    if (!document.body.dataset.waTabWired) {
+        document.body.dataset.waTabWired = '1';
+
+        const closeWaSessionBar = (e) => {
+            if (e) {
+                e.preventDefault();
+                e.stopPropagation();
+            }
+            window.__rfWaDockDismissed = true;
+            syncFullscreenUi(false);
+            if (wrap) wrap.classList.remove('wa-frame-expanded');
+            if (dock) dock.classList.add('hidden');
+            if (iframe) iframe.removeAttribute('src');
+        };
+
+        const minimizeWaPortal = () => {
+            window.__rfWaDockDismissed = false;
+            syncFullscreenUi(false);
+            if (typeof window.__rfActivateLastTabFromWa === 'function') {
+                window.__rfActivateLastTabFromWa();
+            } else {
+                const tabFallback = document.getElementById('tab-overview') || document.getElementById('tab-research');
+                if (tabFallback) tabFallback.click();
+            }
+            if (dock && !window.__rfWaDockDismissed && iframe && iframe.getAttribute('src')) {
+                dock.classList.remove('hidden');
+            }
+        };
+
+        if (minimizeBtn) {
+            minimizeBtn.addEventListener('click', minimizeWaPortal);
+        }
+        if (backAppBtn) {
+            backAppBtn.addEventListener('click', minimizeWaPortal);
+        }
+        if (dockMaxBtn) {
+            dockMaxBtn.addEventListener('click', () => {
+                window.__rfWaDockDismissed = false;
+                const tabWa = document.getElementById('tab-whatsapp-web');
+                if (tabWa) tabWa.click();
+            });
+        }
+        if (dockCloseBtn) {
+            dockCloseBtn.addEventListener('click', closeWaSessionBar);
+        }
+
+        if (proxyBtn && iframe) {
+            proxyBtn.addEventListener('click', () => {
+                useProxy = !useProxy;
+                try {
+                    sessionStorage.setItem('rf_wa_proxy_mode', useProxy ? '1' : '0');
+                } catch (_) { /* ignore */ }
+                syncProxyUi();
+                iframe.src = getActiveUrl();
+            });
+        }
+        if (homeBtn && iframe) {
+            homeBtn.addEventListener('click', () => {
+                iframe.src = getActiveUrl();
+            });
+        }
+        if (reloadBtn && iframe) {
+            reloadBtn.addEventListener('click', () => {
+                const cur = iframe.getAttribute('src') || getActiveUrl();
+                if (useProxy && !cur.startsWith('/api/wa-proxy')) {
+                    iframe.src = proxyUrl;
+                } else if (!useProxy && cur.startsWith('/api/wa-proxy')) {
+                    iframe.src = directUrl;
+                } else {
+                    iframe.src = cur;
+                }
+            });
+        }
+        if (expandBtn && wrap) {
+            expandBtn.addEventListener('click', () => {
+                const nextFull = !document.body.classList.contains('wa-fullscreen-mode');
+                syncFullscreenUi(nextFull);
+                wrap.classList.toggle('wa-frame-expanded', nextFull);
+            });
+        }
+        document.addEventListener('keydown', (e) => {
+            if (e.key === 'Escape' && document.body.classList.contains('wa-fullscreen-mode')) {
+                syncFullscreenUi(false);
+            }
+        });
+    }
+};
+
 // =========================================================================
 // OPTION TIPS TAB — 1s Live Options, Gold/Silver (₹/$), All NSE & 12 Brokers
 // =========================================================================
@@ -10736,10 +13057,11 @@ const optionTipsState = {
     segment: 'all',
     brokerId: 'all',
     search: '',
-    limit: 120,
+    limit: 100,
     matchedCount: 0,
     hasMore: false,
     prevCmpMap: new Map(),
+    renderedIdsKey: '',
     lastUpdated: null,
     searchDebounce: null
 };
@@ -10824,41 +13146,44 @@ function initOptionTipsControls() {
             segGroup.querySelectorAll('.ot-seg-btn').forEach(b => b.classList.remove('active'));
             btn.classList.add('active');
             optionTipsState.segment = btn.dataset.seg || 'all';
-            optionTipsState.limit = 120;
-            window.fetchOptionTipsData(true);
+            optionTipsState.limit = 100;
+            optionTipsState.renderedIdsKey = '';
+            window.fetchOptionTipsData(false, true);
         });
     }
 
     if (brokerSelect) {
         brokerSelect.addEventListener('change', () => {
             optionTipsState.brokerId = brokerSelect.value || 'all';
-            optionTipsState.limit = 120;
+            optionTipsState.limit = 100;
+            optionTipsState.renderedIdsKey = '';
             renderOptionTipsBrokerDirectory();
-            window.fetchOptionTipsData(true);
+            window.fetchOptionTipsData(false, true);
         });
     }
 
     if (searchInput) {
         searchInput.addEventListener('input', () => {
             optionTipsState.search = searchInput.value.trim().toLowerCase();
-            optionTipsState.limit = 150;
+            optionTipsState.limit = 100;
+            optionTipsState.renderedIdsKey = '';
             clearTimeout(optionTipsState.searchDebounce);
             optionTipsState.searchDebounce = setTimeout(() => {
-                window.fetchOptionTipsData(true);
-            }, 150);
+                window.fetchOptionTipsData(false, true);
+            }, 120);
         });
     }
 
     if (refreshBtn) {
         refreshBtn.addEventListener('click', () => {
-            window.fetchOptionTipsData(true);
+            window.fetchOptionTipsData(true, true);
         });
     }
 
     if (loadMoreBtn) {
         loadMoreBtn.addEventListener('click', () => {
-            optionTipsState.limit = Math.min(1200, optionTipsState.limit + 150);
-            window.fetchOptionTipsData(true);
+            optionTipsState.limit = Math.min(1200, optionTipsState.limit + 100);
+            window.fetchOptionTipsData(false, true);
         });
     }
 
@@ -10890,19 +13215,22 @@ function initOptionTipsControls() {
             if (!card) return;
             const bId = card.dataset.brokerId || 'all';
             optionTipsState.brokerId = (optionTipsState.brokerId === bId) ? 'all' : bId;
-            optionTipsState.limit = 120;
+            optionTipsState.limit = 100;
+            optionTipsState.renderedIdsKey = '';
             if (brokerSelect) {
                 brokerSelect.value = optionTipsState.brokerId;
             }
             renderOptionTipsBrokerDirectory();
-            window.fetchOptionTipsData(true);
+            window.fetchOptionTipsData(false, true);
         });
     }
 }
 
-window.fetchOptionTipsData = async function(force = false) {
-    if (isOptionTipsInFlight && !force) return;
+let optionTipsReqSeq = 0;
+window.fetchOptionTipsData = async function(force = false, immediate = false) {
+    if (isOptionTipsInFlight && !force && !immediate) return;
     isOptionTipsInFlight = true;
+    const mySeq = ++optionTipsReqSeq;
 
     const refreshBtn = document.getElementById('ot-refresh-btn');
     if (force && refreshBtn) {
@@ -10914,33 +13242,38 @@ window.fetchOptionTipsData = async function(force = false) {
             seg: optionTipsState.segment || 'all',
             broker: optionTipsState.brokerId || 'all',
             q: optionTipsState.search || '',
-            limit: String(optionTipsState.limit || 120)
+            limit: String(optionTipsState.limit || 100)
         });
         if (force) params.set('force', '1');
 
         const res = await fetch(`/api/option-tips?${params.toString()}`, { cache: 'no-store' });
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const data = await res.json();
+        if (mySeq !== optionTipsReqSeq) return;
 
         const nextTips = Array.isArray(data.tips) ? data.tips : [];
         optionTipsState.tips = nextTips;
         optionTipsState.brokers = Array.isArray(data.brokers) ? data.brokers : [];
         optionTipsState.matchedCount = Number(data.matchedCount ?? nextTips.length);
         optionTipsState.hasMore = Boolean(data.hasMore);
+        optionTipsState.latestExits = Array.isArray(data.latestExits) ? data.latestExits : [];
+        optionTipsState.exitCount = Number(data.exitCount ?? 0);
         optionTipsState.lastUpdated = data.updatedAt || new Date().toISOString();
 
         const timeEl = document.getElementById('ot-live-time');
         if (timeEl) {
             const nowStr = new Date().toLocaleTimeString('en-IN', {
+                timeZone: 'Asia/Kolkata',
                 hour: '2-digit',
                 minute: '2-digit',
                 second: '2-digit',
                 hour12: false
             });
-            timeEl.textContent = `2x/s Live · ${nowStr}`;
+            timeEl.textContent = `2x/s Live · ${nowStr} IST`;
         }
 
         renderOptionTipsSummary(data);
+        renderOptionTipsExitBanner(data);
         renderOptionTipsTable();
         renderOptionTipsPagination();
         renderOptionTipsBrokerDirectory();
@@ -10953,11 +13286,11 @@ window.fetchOptionTipsData = async function(force = false) {
         });
     } catch (err) {
         const timeEl = document.getElementById('ot-live-time');
-        if (timeEl) timeEl.textContent = 'Retrying 1s...';
+        if (timeEl) timeEl.textContent = 'Retrying 2x/s...';
         if (optionTipsState.tips.length === 0) {
             const tbody = document.getElementById('option-tips-tbody');
             if (tbody) {
-                tbody.innerHTML = `<tr><td colspan="8" class="ot-loading-cell">Unable to load tips (${escapeOtHtml(err.message)}). Retrying...</td></tr>`;
+                tbody.innerHTML = `<tr><td colspan="9" class="ot-loading-cell">Unable to load tips (${escapeOtHtml(err.message)}). Retrying...</td></tr>`;
             }
         }
     } finally {
@@ -10972,6 +13305,7 @@ function renderOptionTipsSummary(data) {
     const optEl = document.getElementById('ot-stat-options');
     const brkEl = document.getElementById('ot-stat-brokers');
     const hitEl = document.getElementById('ot-stat-hits');
+    const exitBadge = document.getElementById('ot-exit-btn-count');
 
     if (totalEl) totalEl.textContent = Number(data?.totalTips ?? tips.length).toLocaleString('en-IN');
     if (optEl) {
@@ -10981,6 +13315,68 @@ function renderOptionTipsSummary(data) {
     if (brkEl) brkEl.textContent = Number(data?.brokerTipsCount ?? 0).toLocaleString('en-IN');
     if (hitEl) {
         hitEl.textContent = Number(data?.nseAllCount ?? 0).toLocaleString('en-IN');
+    }
+    if (exitBadge) {
+        const exCount = Number(data?.exitCount ?? 0);
+        if (exCount > 0) {
+            exitBadge.textContent = exCount > 99 ? '99+' : String(exCount);
+            exitBadge.classList.remove('hidden');
+        } else {
+            exitBadge.classList.add('hidden');
+        }
+    }
+}
+
+function renderOptionTipsExitBanner(data) {
+    const banner = document.getElementById('ot-exit-banner');
+    if (!banner) return;
+
+    const exits = Array.isArray(data?.latestExits) ? data.latestExits : [];
+    const totalExits = Number(data?.exitCount ?? exits.length);
+    if (exits.length === 0) {
+        banner.classList.add('hidden');
+        banner.innerHTML = '';
+        return;
+    }
+
+    const itemsHtml = exits.slice(0, 3).map(ex => {
+        const script = escapeOtHtml(ex.scriptName || '--');
+        const msg = escapeOtHtml(ex.exitMessage || 'EXIT ALERT');
+        const dt = escapeOtHtml([ex.exitDateStr || ex.eventDateStr, ex.exitTimeStr || ex.eventTimeStr].filter(Boolean).join(' · '));
+        const chartSym = escapeOtHtml(ex.chartSymbol || ex.scriptName || '');
+        return `
+            <button type="button" class="ot-exit-banner-item" data-chart-symbol="${chartSym}" title="Open ${script} Candle Chart">
+                <strong>${script}</strong>
+                <span>${msg}</span>
+                <span class="ot-exit-banner-time">${dt}</span>
+            </button>
+        `;
+    }).join('');
+
+    banner.innerHTML = `
+        <div class="ot-exit-banner-head">
+            <span><i class="fa-solid fa-bell"></i> LIVE EXIT ALERTS (${totalExits} active) &mdash; Latest Exit / Book Profit Signals</span>
+            <button type="button" class="ot-refresh-btn" id="ot-view-all-exits-btn">View All Exits</button>
+        </div>
+        <div class="ot-exit-banner-list">${itemsHtml}</div>
+    `;
+    banner.classList.remove('hidden');
+
+    if (!banner.dataset.wired) {
+        banner.dataset.wired = '1';
+        banner.addEventListener('click', (e) => {
+            const viewAll = e.target.closest('#ot-view-all-exits-btn');
+            if (viewAll) {
+                const segGroup = document.getElementById('ot-segment-group');
+                const exitBtn = segGroup?.querySelector('.ot-seg-btn[data-seg="EXIT"]');
+                if (exitBtn) exitBtn.click();
+                return;
+            }
+            const item = e.target.closest('.ot-exit-banner-item[data-chart-symbol]');
+            if (item && item.dataset.chartSymbol && typeof window.openSymbolInCandleChart === 'function') {
+                window.openSymbolInCandleChart(item.dataset.chartSymbol);
+            }
+        });
     }
 }
 
@@ -10998,8 +13394,56 @@ function renderOptionTipsPagination() {
     }
 
     bar.classList.remove('hidden');
-    info.textContent = `Showing ${shown.toLocaleString('en-IN')} of ${total.toLocaleString('en-IN')} live tips`;
+    info.textContent = `Showing ${shown.toLocaleString('en-IN')} of ${total.toLocaleString('en-IN')} live tips (New Calls on Top)`;
     btn.style.display = optionTipsState.hasMore ? 'inline-flex' : 'none';
+}
+
+function formatOtDateTimeParts(tip) {
+    if (tip.issuedDateStr && tip.issuedTimeStr) {
+        return { dateStr: tip.issuedDateStr, timeStr: tip.issuedTimeStr };
+    }
+    if (tip.eventDateStr && tip.eventTimeStr) {
+        return { dateStr: tip.eventDateStr, timeStr: tip.eventTimeStr };
+    }
+    const ts = Number(tip.issuedAtMs || tip.lastEventMs);
+    if (Number.isFinite(ts) && ts > 0) {
+        const d = new Date(ts);
+        return {
+            dateStr: d.toLocaleDateString('en-IN', { timeZone: 'Asia/Kolkata', day: '2-digit', month: 'short', year: 'numeric' }),
+            timeStr: d.toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: true }).toUpperCase()
+        };
+    }
+    return { dateStr: tip.publishedAt || '--', timeStr: '--' };
+}
+
+function buildOtStatusHtml(tip) {
+    const status = computeOtStatus(tip);
+    if (tip.exitFlag || tip.exitMessage) {
+        const exType = String(tip.exitType || '');
+        const pillCls = exType === 'TARGET_HIT' ? 'ot-exit-profit' : (exType === 'SL_HIT' ? 'ot-exit-sl' : '');
+        const msgCls = exType === 'TARGET_HIT' ? 'ot-exit-profit-msg' : (exType === 'SL_HIT' ? 'ot-exit-sl-msg' : '');
+        const pillLabel = exType === 'TARGET_HIT' ? 'EXIT · TARGET HIT' : (exType === 'SL_HIT' ? 'EXIT · SL HIT' : 'EXIT ALERT');
+        const exText = tip.exitMessage || status.label || 'EXIT POSITION';
+        return `
+            <div class="ot-status-exit-wrap">
+                <span class="ot-exit-pill ${pillCls}">${escapeOtHtml(pillLabel)}</span>
+                <span class="ot-exit-msg ${msgCls}">${escapeOtHtml(exText)}</span>
+            </div>
+        `;
+    }
+    return `<span class="ot-status-text ${status.cls}">${escapeOtHtml(status.label)}</span>`;
+}
+
+function buildOtDtInnerHtml(tip, dtParts, isFresh) {
+    const freshTag = isFresh ? '<span class="ot-new-tag">LATEST</span>' : '';
+    const exitSub = (tip.exitAtMs && tip.exitTimeStr)
+        ? `<span class="ot-time-line" title="Exit Alert Trigger Time">Exit: ${escapeOtHtml(tip.exitTimeStr)}</span>`
+        : '';
+    return `
+        <span class="ot-date-line">${escapeOtHtml(dtParts.dateStr)} ${freshTag}</span>
+        <span class="ot-time-line">${escapeOtHtml(dtParts.timeStr)} IST</span>
+        ${exitSub}
+    `;
 }
 
 function renderOptionTipsTable() {
@@ -11009,18 +13453,74 @@ function renderOptionTipsTable() {
     const filtered = optionTipsState.tips;
 
     if (filtered.length === 0) {
+        optionTipsState.renderedIdsKey = '';
         const msg = optionTipsState.lastUpdated === null
             ? 'Loading 1-second live Option, Gold/Silver & All NSE Tips...'
-            : 'No active calls matched this filter. Select "All Sources" or clear search.';
-        tbody.innerHTML = `<tr><td colspan="8" class="ot-loading-cell">${escapeOtHtml(msg)}</td></tr>`;
+            : (optionTipsState.segment === 'EXIT'
+                ? 'No Exit / Book Profit alerts right now — active calls will show EXIT alert here automatically when triggered.'
+                : 'No active calls matched this filter. Select "All Sources" or clear search.');
+        tbody.innerHTML = `<tr><td colspan="9" class="ot-loading-cell">${escapeOtHtml(msg)}</td></tr>`;
+        return;
+    }
+
+    const nowMs = Date.now();
+    const nextIdsKey = filtered.map(t => `${t.id}:${t.action}`).join('|');
+
+    // In-place update when row list hasn't changed -> zero DOM redraw, zero re-sort, zero scroll jump
+    if (nextIdsKey === optionTipsState.renderedIdsKey && tbody.children.length === filtered.length) {
+        const rows = tbody.children;
+        for (let i = 0; i < filtered.length; i++) {
+            const tip = filtered[i];
+            const tr = rows[i];
+            if (!tr) continue;
+            const curr = tip.currency || 'INR';
+            const cmpNum = Number(tip.cmp);
+            const prevCmp = optionTipsState.prevCmpMap.get(tip.id);
+            let tickCls = '';
+            if (Number.isFinite(cmpNum) && Number.isFinite(prevCmp)) {
+                if (cmpNum > prevCmp) tickCls = 'ot-tick-up';
+                else if (cmpNum < prevCmp) tickCls = 'ot-tick-down';
+            }
+
+            const ageMs = nowMs - Number(tip.issuedAtMs || tip.lastEventMs || 0);
+            const isFresh = Number.isFinite(ageMs) && ageMs >= 0 && ageMs < 15 * 60 * 1000;
+            const desiredRowCls = tip.exitFlag ? 'ot-row-exit' : (isFresh ? 'ot-row-fresh' : '');
+            if (tr.className !== desiredRowCls) tr.className = desiredRowCls;
+
+            const cmpCell = tr.querySelector('[data-ot-cell="cmp"]');
+            if (cmpCell) {
+                const desiredCls = `ot-num${tickCls ? ' ' + tickCls : ''}`;
+                if (cmpCell.className !== desiredCls) cmpCell.className = desiredCls;
+                const cmpText = formatOtPrice(tip.cmp, curr);
+                if (cmpCell.textContent !== cmpText) cmpCell.textContent = cmpText;
+            }
+
+            const statusCell = tr.querySelector('[data-ot-cell="status"]');
+            if (statusCell) {
+                const statusHtml = buildOtStatusHtml(tip);
+                if (statusCell.dataset.otHash !== statusHtml) {
+                    statusCell.innerHTML = statusHtml;
+                    statusCell.dataset.otHash = statusHtml;
+                }
+            }
+
+            if (tip.exitAtMs) {
+                const dtCellWrap = tr.querySelector('[data-ot-cell="dt"]');
+                if (dtCellWrap && !dtCellWrap.dataset.hasExit) {
+                    const dtParts = formatOtDateTimeParts(tip);
+                    dtCellWrap.innerHTML = buildOtDtInnerHtml(tip, dtParts, isFresh);
+                    dtCellWrap.dataset.hasExit = '1';
+                }
+            }
+        }
         return;
     }
 
     const html = filtered.map(tip => {
         const script = escapeOtHtml(tip.scriptName || '--');
         const subMeta = escapeOtHtml(tip.publishedAt || tip.segment || '');
-        const action = tip.action === 'SELL' ? 'SELL' : 'BUY';
-        const actionCls = action === 'SELL' ? 'ot-action-sell' : 'ot-action-buy';
+        const action = tip.action === 'EXIT' ? 'EXIT' : (tip.action === 'SELL' ? 'SELL' : 'BUY');
+        const actionCls = action === 'EXIT' ? 'ot-action-exit' : (action === 'SELL' ? 'ot-action-sell' : 'ot-action-buy');
         const chartSym = escapeOtHtml(tip.chartSymbol || tip.scriptName || '');
         const curr = tip.currency || 'INR';
 
@@ -11038,10 +13538,15 @@ function renderOptionTipsTable() {
             : '';
 
         const slEstNote = tip.stoplossEstimated ? '<span class="ot-sl-note" title="4% reference SL">ref</span>' : '';
-        const status = computeOtStatus(tip);
+        const dtParts = formatOtDateTimeParts(tip);
+        const ageMs = nowMs - Number(tip.issuedAtMs || tip.lastEventMs || 0);
+        const isFresh = Number.isFinite(ageMs) && ageMs >= 0 && ageMs < 15 * 60 * 1000;
+        const statusHtml = buildOtStatusHtml(tip);
+        const rowCls = tip.exitFlag ? 'ot-row-exit' : (isFresh ? 'ot-row-fresh' : '');
+        const dtInnerHtml = buildOtDtInnerHtml(tip, dtParts, isFresh);
 
         return `
-            <tr data-chart-symbol="${chartSym}" title="Double-click to open ${script} in Candle Chart">
+            <tr class="${rowCls}" data-tip-id="${escapeOtHtml(tip.id || '')}" data-chart-symbol="${chartSym}" title="Double-click to open ${script} in Candle Chart">
                 <td>
                     <div class="ot-script-cell">
                         <div class="ot-script-main">
@@ -11053,9 +13558,14 @@ function renderOptionTipsTable() {
                         </button>
                     </div>
                 </td>
+                <td class="ot-th-center">
+                    <div class="ot-datetime-cell" data-ot-cell="dt"${tip.exitAtMs ? ' data-has-exit="1"' : ''}>
+                        ${dtInnerHtml}
+                    </div>
+                </td>
                 <td class="ot-th-center"><span class="ot-action-badge ${actionCls}">${action}</span></td>
                 <td class="ot-num">${escapeOtHtml(formatOtPrice(tip.entry, curr))}</td>
-                <td class="ot-num ${tickCls}">${escapeOtHtml(formatOtPrice(tip.cmp, curr))}</td>
+                <td class="ot-num${tickCls ? ' ' + tickCls : ''}" data-ot-cell="cmp">${escapeOtHtml(formatOtPrice(tip.cmp, curr))}</td>
                 <td class="ot-num ot-target-val">${escapeOtHtml(formatOtPrice(tip.target, curr))}</td>
                 <td class="ot-num ot-sl-val">${escapeOtHtml(formatOtPrice(tip.stoploss, curr))}${slEstNote}</td>
                 <td>
@@ -11064,12 +13574,13 @@ function renderOptionTipsTable() {
                         ${linkHtml}
                     </div>
                 </td>
-                <td class="ot-th-center"><span class="ot-status-text ${status.cls}">${escapeOtHtml(status.label)}</span></td>
+                <td data-ot-cell="status">${statusHtml}</td>
             </tr>
         `;
     }).join('');
 
     tbody.innerHTML = html;
+    optionTipsState.renderedIdsKey = nextIdsKey;
 }
 
 function renderOptionTipsBrokerDirectory() {

@@ -612,6 +612,8 @@
             return { markers, staticStamps };
         }
 
+        const n = candles.length;
+        const closes = candles.map(c => Number(c.close) || 0);
         const signalMode = opts.signalMode === 'strict5m' ? 'strict5m' : 'allSupertrend';
         const maxCandlePts = Number.isFinite(Number(opts.maxCandlePts)) && Number(opts.maxCandlePts) > 0
             ? Number(opts.maxCandlePts)
@@ -621,6 +623,8 @@
         const buyColor = opts.buyColor || '#10b981';
         const sellColor = opts.sellColor || '#ef4444';
         const decDigits = Number.isFinite(Number(opts.decimals)) ? Number(opts.decimals) : 2;
+        const interval = String(opts.interval || '5m').toLowerCase();
+        const isIntraday = !['1d', '1y', '1wk', '1mo'].includes(interval);
         const symUpper = String(opts.symbol || '').trim().toUpperCase();
         const isGoldOrSilverInr = symUpper === 'GOLD_INR' || symUpper === 'SILVER_INR' || symUpper === 'GOLD' || symUpper === 'SILVER'
             || symUpper === 'GOLDM_INR' || symUpper === 'SILVERM_INR' || symUpper === 'GOLDM' || symUpper === 'SILVERM'
@@ -628,6 +632,7 @@
         const isSensexBand = symUpper === '^BSESN' || symUpper === 'SENSEX';
         const isNiftyBankBand = symUpper === '^NSEI' || symUpper === 'NIFTY' || symUpper === 'NIFTY 50' || symUpper === 'NIFTY50'
             || symUpper === '^NSEBANK' || symUpper === 'BANKNIFTY' || symUpper === 'BANK NIFTY';
+        const isIndexSymbol = isSensexBand || isNiftyBankBand;
         const minCommodityPts = 500;
         const maxCommodityPts = 1000;
         const minSensexPts = 300;
@@ -635,22 +640,147 @@
         const minIndexPts = 50;
         const maxIndexPts = 100;
 
-        // Local 14-bar ATR for MCX Gold/Silver/Mini (500-1000 pt), SENSEX (300-500 pt), & NIFTY/BANKNIFTY (50-100 pt)
-        const localAtr14 = new Array(candles.length).fill(null);
-        if (isGoldOrSilverInr || isSensexBand || isNiftyBankBand) {
-            let trSum = 0;
-            for (let i = 0; i < candles.length; i++) {
-                const c = candles[i];
-                const prevClose = i > 0 ? candles[i - 1].close : c.open;
-                const tr = Math.max(c.high - c.low, Math.abs(c.high - prevClose), Math.abs(c.low - prevClose));
-                if (i < 14) {
-                    trSum += tr;
-                    if (i === 13) localAtr14[i] = trSum / 14;
-                } else {
-                    localAtr14[i] = ((localAtr14[i - 1] * 13) + tr) / 14;
-                }
+        // Always maintain EMA(20), EMA(60), VWAP, RSI(14), ATR(14), ATR Baseline(20), ER(10) & Volume SMA(20)
+        // for strict 3-category Confluence (Trend + Momentum + Volume) and Sideways/Volatility filtering.
+        const effEma20 = (Array.isArray(ema20Array) && ema20Array.length === n) ? ema20Array : localEma(closes, 20);
+        const effEma60 = (Array.isArray(ema60Array) && ema60Array.length === n) ? ema60Array : localEma(closes, 60);
+        const effVwap = localVwap(candles, 'hlc3');
+
+        const localAtr14 = new Array(n).fill(null);
+        const localAtrAvg20 = new Array(n).fill(null);
+        let trSum = 0;
+        for (let i = 0; i < n; i++) {
+            const c = candles[i];
+            const prevClose = i > 0 ? candles[i - 1].close : c.open;
+            const tr = Math.max(c.high - c.low, Math.abs(c.high - prevClose), Math.abs(c.low - prevClose));
+            if (i < 14) {
+                trSum += tr;
+                if (i === 13) localAtr14[i] = trSum / 14;
+            } else {
+                localAtr14[i] = ((localAtr14[i - 1] * 13) + tr) / 14;
             }
         }
+        for (let i = 0; i < n; i++) {
+            let aSum = 0;
+            let aCnt = 0;
+            for (let j = Math.max(0, i - 19); j <= i; j++) {
+                if (Number.isFinite(localAtr14[j]) && localAtr14[j] > 0) {
+                    aSum += localAtr14[j];
+                    aCnt++;
+                }
+            }
+            if (aCnt >= 8) localAtrAvg20[i] = aSum / aCnt;
+        }
+
+        const localRsi14 = new Array(n).fill(null);
+        if (n > 14) {
+            let gSum = 0;
+            let lSum = 0;
+            for (let i = 1; i <= 14; i++) {
+                const diff = closes[i] - closes[i - 1];
+                if (diff >= 0) gSum += diff;
+                else lSum -= diff;
+            }
+            let avgG = gSum / 14;
+            let avgL = lSum / 14;
+            localRsi14[14] = avgL === 0 ? 100 : (100 - 100 / (1 + avgG / avgL));
+            for (let i = 15; i < n; i++) {
+                const diff = closes[i] - closes[i - 1];
+                avgG = (avgG * 13 + (diff > 0 ? diff : 0)) / 14;
+                avgL = (avgL * 13 + (diff < 0 ? -diff : 0)) / 14;
+                localRsi14[i] = avgL === 0 ? 100 : (100 - 100 / (1 + avgG / avgL));
+            }
+        }
+
+        const localEr10 = new Array(n).fill(null);
+        for (let i = 10; i < n; i++) {
+            const netChg = Math.abs(closes[i] - closes[i - 10]);
+            let path = 0;
+            for (let j = i - 9; j <= i; j++) path += Math.abs(closes[j] - closes[j - 1]);
+            localEr10[i] = path > 0 ? (netChg / path) : 0;
+        }
+
+        const localVolSma20 = new Array(n).fill(null);
+        {
+            let vSum = 0;
+            for (let i = 0; i < n; i++) {
+                vSum += Math.max(0, Number(candles[i].volume) || 0);
+                if (i >= 20) vSum -= Math.max(0, Number(candles[i - 20].volume) || 0);
+                if (i >= 19) localVolSma20[i] = vSum / 20;
+            }
+        }
+
+        const checkBreakout = (barIdx, isCallDir, lookback = 3) => {
+            if (barIdx < 2 || !candles[barIdx]) return false;
+            let maxC = -Infinity;
+            let minC = Infinity;
+            for (let j = Math.max(0, barIdx - lookback); j < barIdx; j++) {
+                const cl = Number(candles[j]?.close);
+                if (Number.isFinite(cl)) {
+                    if (cl > maxC) maxC = cl;
+                    if (cl < minC) minC = cl;
+                }
+            }
+            if (!Number.isFinite(maxC) || !Number.isFinite(minC) || maxC <= minC) return true;
+            return isCallDir ? (candles[barIdx].close > maxC) : (candles[barIdx].close < minC);
+        };
+
+        const passesConfluenceAndBreakout = (barIdx, isCallDir) => {
+            const c = candles[barIdx];
+            const st = stNormalized[barIdx];
+            if (!c || !st || !Number.isFinite(st.value)) return false;
+
+            // Rule 1: Time & Volatility Filter
+            const tMin = getIstMinutesOfDay(c.time);
+            if (isIndexSymbol && isIntraday && tMin >= 690 && tMin < 810) return false; // 11:30 AM – 1:30 PM IST Chop Block
+            const barRange = Math.max(1e-6, c.high - c.low);
+            const effAtr = (Number.isFinite(localAtr14[barIdx]) && localAtr14[barIdx] > 0) ? localAtr14[barIdx] : barRange;
+            const atrBase = localAtrAvg20[barIdx];
+            if (Number.isFinite(atrBase) && atrBase > 0 && effAtr < atrBase * 0.72) return false;
+            const erVal = localEr10[barIdx];
+            if (Number.isFinite(erVal) && erVal < 0.20) return false;
+
+            // Rule 2 Category 1 — Trend (Supertrend + VWAP + EMA20/60)
+            const vw = effVwap[barIdx];
+            const e20 = effEma20[barIdx];
+            const e60 = effEma60[barIdx];
+            if (isCallDir) {
+                if (st.direction !== 1 || c.close <= st.value) return false;
+                if (Number.isFinite(vw) && c.close <= vw) return false;
+                if (Number.isFinite(e20) && c.close < e20) return false;
+                if (Number.isFinite(e20) && Number.isFinite(e60) && e20 < e60 && c.close <= e60) return false;
+            } else {
+                if (st.direction !== -1 || c.close >= st.value) return false;
+                if (Number.isFinite(vw) && c.close >= vw) return false;
+                if (Number.isFinite(e20) && c.close > e20) return false;
+                if (Number.isFinite(e20) && Number.isFinite(e60) && e20 > e60 && c.close >= e60) return false;
+            }
+
+            // Rule 2 Category 2 — Momentum (Directional close + RSI(14))
+            const closePos = (c.close - c.low) / barRange;
+            const rsiVal = localRsi14[barIdx];
+            if (isCallDir) {
+                if (c.close <= c.open || closePos < 0.52) return false;
+                if (Number.isFinite(rsiVal) && rsiVal < 50) return false;
+            } else {
+                if (c.close >= c.open || closePos > 0.48) return false;
+                if (Number.isFinite(rsiVal) && rsiVal > 50) return false;
+            }
+
+            // Rule 2 Category 3 — Volume / Institutional Participation
+            const vAvg = localVolSma20[barIdx];
+            const curVol = Number(c.volume) || 0;
+            const hasRealVol = Number.isFinite(vAvg) && vAvg > 0 && curVol > 0;
+            const bodyRatio = Math.abs(c.close - c.open) / barRange;
+            if (hasRealVol) {
+                if (curVol / vAvg < 1.0) return false;
+            } else {
+                if (bodyRatio < 0.40 || barRange < effAtr * 0.75) return false;
+            }
+
+            // Rule 3 — Option Greeks (Delta & Gamma): Breakout ONLY, NOT counter-trend reversal
+            return checkBreakout(barIdx, isCallDir, 3);
+        };
 
         const resolveCommodityTargets = (isCallDir, entryPrice, rawRisk, barIdx) => {
             if (isGoldOrSilverInr) {
@@ -693,9 +823,10 @@
             };
         };
 
-        // Max completed signal candle index (exclude live forming bar when excludeLastBar=true)
-        const maxSignalIdx = opts.excludeLastBar ? candles.length - 2 : candles.length - 1;
-        const maxConfirmIdx = opts.excludeLastBar ? candles.length - 2 : candles.length - 1;
+        // Rule 4: Zero Repainting — signals fire strictly on Candle Close by default (excludeLastBar !== false)
+        const excludeLastBar = opts.excludeLastBar !== false;
+        const maxSignalIdx = excludeLastBar ? candles.length - 2 : candles.length - 1;
+        const maxConfirmIdx = excludeLastBar ? candles.length - 2 : candles.length - 1;
 
         for (let idx = 1; idx <= maxSignalIdx; idx++) {
             const sigCandle = candles[idx];
@@ -708,8 +839,8 @@
             const isBearishFlip = (prevST.direction === 1 && sigST.direction === -1);
             if (!isBullishFlip && !isBearishFlip) continue;
 
-            const ema20 = Array.isArray(ema20Array) ? ema20Array[idx] : null;
-            const ema60 = Array.isArray(ema60Array) ? ema60Array[idx] : null;
+            const ema20 = effEma20[idx];
+            const ema60 = effEma60[idx];
             const hasEma = Number.isFinite(ema20) && Number.isFinite(ema60);
             const isEmaBullish = hasEma && (ema20 > ema60);
             const isEmaBearish = hasEma && (ema20 < ema60);
@@ -724,7 +855,7 @@
                 const nextCandle = (idx + 1 <= maxConfirmIdx) ? candles[idx + 1] : null;
                 if (!nextCandle) continue;
 
-                if (isBullishFlip && isEmaBullish && sigCandle.close > sigST.value) {
+                if (isBullishFlip && isEmaBullish && passesConfluenceAndBreakout(idx, true)) {
                     markers.push({
                         time: sigCandle.time,
                         position: 'belowBar',
@@ -757,7 +888,7 @@
                             });
                         }
                     }
-                } else if (isBearishFlip && isEmaBearish && sigCandle.close < sigST.value) {
+                } else if (isBearishFlip && isEmaBearish && passesConfluenceAndBreakout(idx, false)) {
                     markers.push({
                         time: sigCandle.time,
                         position: 'aboveBar',
@@ -794,10 +925,40 @@
                 continue;
             }
 
-            // ALL SUPERTREND BUY/SELL SIGNALS MODE (Auto-applies to every historical & live ST BUY/SELL signal)
-            if (isBullishFlip) {
+            // ALL SUPERTREND BREAKOUT MODE:
+            // Wait until Trend + Momentum + Volume + Breakout confirm cleanly (avoid premature V-bottom reversals)
+            const isCallDir = isBullishFlip;
+            let confirmedIdx = -1;
+            const searchEnd = Math.min(idx + 14, maxSignalIdx);
+            for (let k = idx; k <= searchEnd; k++) {
+                if (stNormalized[k]?.direction !== (isCallDir ? 1 : -1)) break;
+                if (passesConfluenceAndBreakout(k, isCallDir)) {
+                    const cBar = candles[k];
+                    const stBar = stNormalized[k];
+                    const rawTestEntry = cBar.close;
+                    const testSl = stBar.value;
+                    const testRisk = isCallDir ? (rawTestEntry - testSl) : (testSl - rawTestEntry);
+                    if (testRisk > 0 && resolveCommodityTargets(isCallDir, rawTestEntry, testRisk, k)) {
+                        confirmedIdx = k;
+                        break;
+                    }
+                }
+            }
+            if (confirmedIdx < 0) continue;
+
+            const confCandle = candles[confirmedIdx];
+            const confST = stNormalized[confirmedIdx];
+            const confE20 = effEma20[confirmedIdx];
+            const confE60 = effEma60[confirmedIdx];
+            const confEmaBull = Number.isFinite(confE20) && Number.isFinite(confE60) && confE20 > confE60;
+            const confEmaBear = Number.isFinite(confE20) && Number.isFinite(confE60) && confE20 < confE60;
+            const confMin = getIstMinutesOfDay(confCandle.time);
+            const confTimeValid = confMin >= startMin && confMin <= endMin;
+            const confSizeValid = (confCandle.high - confCandle.low) > 0 && (confCandle.high - confCandle.low) <= maxCandlePts;
+
+            if (isCallDir) {
                 markers.push({
-                    time: sigCandle.time,
+                    time: confCandle.time,
                     position: 'belowBar',
                     color: buyColor,
                     shape: 'arrowUp',
@@ -805,30 +966,29 @@
                     text: 'BUY'
                 });
 
-                // Prefer confirmation breakout within next 1-3 completed candles while ST stays bullish, else signal close
                 let confirmCandle = null;
-                for (let k = idx + 1; k <= Math.min(idx + 3, maxConfirmIdx); k++) {
+                for (let k = confirmedIdx + 1; k <= Math.min(confirmedIdx + 3, maxConfirmIdx); k++) {
                     if (stNormalized[k]?.direction !== 1) break;
-                    if (candles[k].high > sigCandle.high) {
+                    if (candles[k].high > confCandle.high) {
                         confirmCandle = candles[k];
                         break;
                     }
                 }
-                const rawEntry = confirmCandle ? sigCandle.high : sigCandle.close;
-                const anchorTime = confirmCandle ? confirmCandle.time : sigCandle.time;
+                const rawEntry = confirmCandle ? confCandle.high : confCandle.close;
+                const anchorTime = confirmCandle ? confirmCandle.time : confCandle.time;
                 const entryPrice = Number(rawEntry.toFixed(decDigits));
-                const stopLoss = Number(sigST.value.toFixed(decDigits));
+                const stopLoss = Number(confST.value.toFixed(decDigits));
                 const risk = entryPrice - stopLoss;
-                const tgts = resolveCommodityTargets(true, entryPrice, risk, idx);
+                const tgts = resolveCommodityTargets(true, entryPrice, risk, confirmedIdx);
 
                 if (risk > 0 && tgts) {
                     const target1 = tgts.t1;
                     const target2 = tgts.t2;
-                    const is5mSetup = Boolean(isEmaBullish && isMarketTimeValid && isSizeValid);
+                    const is5mSetup = Boolean(confEmaBull && confTimeValid && confSizeValid);
                     staticStamps.push({
-                        id: `STAMP_CALL_${sigCandle.time}`,
+                        id: `STAMP_CALL_${confCandle.time}`,
                         time: anchorTime,
-                        signalTime: sigCandle.time,
+                        signalTime: confCandle.time,
                         price: entryPrice,
                         type: 'CALL BUY',
                         is5mSetup,
@@ -840,9 +1000,9 @@
                         labelText: `🟢 CALL BUY${is5mSetup ? ' ★' : ''}\nEntry: ${entryPrice}\nT1: ${target1} | T2: ${target2}\nSL: ${stopLoss}`
                     });
                 }
-            } else if (isBearishFlip) {
+            } else {
                 markers.push({
-                    time: sigCandle.time,
+                    time: confCandle.time,
                     position: 'aboveBar',
                     color: sellColor,
                     shape: 'arrowDown',
@@ -851,28 +1011,28 @@
                 });
 
                 let confirmCandle = null;
-                for (let k = idx + 1; k <= Math.min(idx + 3, maxConfirmIdx); k++) {
+                for (let k = confirmedIdx + 1; k <= Math.min(confirmedIdx + 3, maxConfirmIdx); k++) {
                     if (stNormalized[k]?.direction !== -1) break;
-                    if (candles[k].low < sigCandle.low) {
+                    if (candles[k].low < confCandle.low) {
                         confirmCandle = candles[k];
                         break;
                     }
                 }
-                const rawEntry = confirmCandle ? sigCandle.low : sigCandle.close;
-                const anchorTime = confirmCandle ? confirmCandle.time : sigCandle.time;
+                const rawEntry = confirmCandle ? confCandle.low : confCandle.close;
+                const anchorTime = confirmCandle ? confirmCandle.time : confCandle.time;
                 const entryPrice = Number(rawEntry.toFixed(decDigits));
-                const stopLoss = Number(sigST.value.toFixed(decDigits));
+                const stopLoss = Number(confST.value.toFixed(decDigits));
                 const risk = stopLoss - entryPrice;
-                const tgts = resolveCommodityTargets(false, entryPrice, risk, idx);
+                const tgts = resolveCommodityTargets(false, entryPrice, risk, confirmedIdx);
 
                 if (risk > 0 && tgts) {
                     const target1 = tgts.t1;
                     const target2 = tgts.t2;
-                    const is5mSetup = Boolean(isEmaBearish && isMarketTimeValid && isSizeValid);
+                    const is5mSetup = Boolean(confEmaBear && confTimeValid && confSizeValid);
                     staticStamps.push({
-                        id: `STAMP_PUT_${sigCandle.time}`,
+                        id: `STAMP_PUT_${confCandle.time}`,
                         time: anchorTime,
-                        signalTime: sigCandle.time,
+                        signalTime: confCandle.time,
                         price: entryPrice,
                         type: 'PUT BUY',
                         is5mSetup,
@@ -983,6 +1143,7 @@
             ? calculateRahulsIndicator(candles, rahulEma20, rahulEma60, rahulSTArray, {
                 ...cfg.rahulSetup,
                 symbol: options.symbol,
+                interval: options.interval,
                 decimals: getPrecisionForSymbol(options.symbol).precision,
                 excludeLastBar: true
             })

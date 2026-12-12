@@ -11,7 +11,10 @@
 
     const STORAGE_KEY_PREFIX = 'rf_ai_charts_locked_signals_v6::';
     const LEGACY_STORAGE_PREFIXES = ['rf_ai_charts_locked_signals_v5::', 'rf_ai_charts_locked_signals_v4::', 'rf_ai_charts_locked_signals_v3::'];
+    const CANDLE_STAMP_STORAGE_PREFIX = 'rf_ai_charts_candle_opt_stamps_v1::';
+    const GRID_DEFAULT_SYMBOLS = Object.freeze(['SENSEX', 'NIFTY', 'SILVERM', 'GOLDM']);
     const memoryLockStore = new Map(); // cacheKey -> Map<signalId, frozenSignal>
+    const memoryCandleStampStore = new Map(); // stampCacheKey -> Map<timeSec, stampedOhlc>
     let legacyLocksCleaned = false;
 
     function computeEMA(values, period) {
@@ -538,6 +541,47 @@
             bearScore -= 10;
         }
 
+        // 7. Strict 3-Category Confluence (Trend + Momentum + Volume) & ATM Gamma Breakout Gate (No Reversal)
+        const hasE20 = Number.isFinite(e20);
+        const hasE60 = Number.isFinite(e60);
+        const hasVw = Number.isFinite(vw);
+        const hasRsi = Number.isFinite(curRsi);
+
+        const trendBull = stDir === 1 &&
+            (!Number.isFinite(stVal) || c.close > stVal) &&
+            (!hasVw || c.close > vw) &&
+            (!hasE20 || c.close >= e20) &&
+            (!hasE60 || c.close > e60);
+        const trendBear = stDir === -1 &&
+            (!Number.isFinite(stVal) || c.close < stVal) &&
+            (!hasVw || c.close < vw) &&
+            (!hasE20 || c.close <= e20) &&
+            (!hasE60 || c.close < e60);
+
+        const momentumBull = (!hasRsi || curRsi >= 52) &&
+            (c.close > c.open) &&
+            (closePos >= 0.55) &&
+            (c.close > prev.close) &&
+            (!Number.isFinite(bbUp) || bbPos >= 0.48);
+        const momentumBear = (!hasRsi || curRsi <= 48) &&
+            (c.close < c.open) &&
+            (closePos <= 0.45) &&
+            (c.close < prev.close) &&
+            (!Number.isFinite(bbLo) || bbPos <= 0.52);
+
+        const volumeBull = hasRealVol
+            ? (c.close > c.open && volRatio >= 1.0)
+            : (c.close > c.open && bodyRatio >= 0.45 && barRange >= effAtr * 0.80 && closePos >= 0.58);
+        const volumeBear = hasRealVol
+            ? (c.close < c.open && volRatio >= 1.0)
+            : (c.close < c.open && bodyRatio >= 0.45 && barRange >= effAtr * 0.80 && closePos <= 0.42);
+
+        const breakoutBull = checkBreakoutClose(candles, i, 'BUY', 5) && (!(hasE20 && hasE60) || e20 >= e60 || c.close > e60);
+        const breakoutBear = checkBreakoutClose(candles, i, 'SELL', 5) && (!(hasE20 && hasE60) || e20 <= e60 || c.close < e60);
+
+        const confluenceBull = trendBull && momentumBull && volumeBull && breakoutBull;
+        const confluenceBear = trendBear && momentumBear && volumeBear && breakoutBear;
+
         return {
             bullScore: Math.max(0, Math.min(100, Math.round(bullScore))),
             bearScore: Math.max(0, Math.min(100, Math.round(bearScore))),
@@ -559,7 +603,17 @@
             bullCandleClean,
             bearCandleClean,
             isBullFlip,
-            isBearFlip
+            isBearFlip,
+            trendBull,
+            trendBear,
+            momentumBull,
+            momentumBear,
+            volumeBull,
+            volumeBear,
+            breakoutBull,
+            breakoutBear,
+            confluenceBull,
+            confluenceBear
         };
     }
 
@@ -705,17 +759,20 @@
             ? Number(signal.targetHitLevel)
             : (signal.tgt2Hit ? 2 : (signal.status === 'TARGET_HIT' ? 1 : 0));
 
-        // Once SL_HIT or Target 2 is achieved, outcome is permanently final.
+        const hasOutcomeCoords = Number.isFinite(Number(signal.outcomeTime)) && Number.isFinite(Number(signal.outcomePrice));
+        // Once SL_HIT or Target 2 is achieved (and outcome coordinates are recorded), outcome is permanently final.
         // If Target 1 was achieved earlier, still allow chronological scan to upgrade to Target 2 Achieved
         // (and NEVER downgrade a locked Target 1 back to SL_HIT).
-        if (signal.status === 'SL_HIT' || (signal.status === 'TARGET_HIT' && initTargetLevel >= 2)) {
+        if ((signal.status === 'SL_HIT' || (signal.status === 'TARGET_HIT' && initTargetLevel >= 2)) && hasOutcomeCoords) {
             return signal;
         }
 
+        const hasOptPrices = Number.isFinite(Number(signal.optTgt1)) && Number.isFinite(Number(signal.optSl2));
         const isBuy = signal.direction === 'BUY';
-        const tgt1 = Number.isFinite(Number(signal.tgt1)) ? Number(signal.tgt1) : Number(signal.target);
-        const tgt2 = Number.isFinite(Number(signal.tgt2)) ? Number(signal.tgt2) : tgt1;
-        const hardSl = Number.isFinite(Number(signal.sl2)) ? Number(signal.sl2) : Number(signal.sl);
+        const tgt1 = hasOptPrices ? Number(signal.optTgt1) : (Number.isFinite(Number(signal.tgt1)) ? Number(signal.tgt1) : Number(signal.target));
+        const tgt2 = hasOptPrices ? Number(signal.optTgt2) : (Number.isFinite(Number(signal.tgt2)) ? Number(signal.tgt2) : tgt1);
+        const hardSl = hasOptPrices ? Number(signal.optSl2) : (Number.isFinite(Number(signal.sl2)) ? Number(signal.sl2) : Number(signal.sl));
+
         let status = signal.status || 'ACTIVE';
         let targetHitLevel = initTargetLevel;
         let outcomeTime = signal.outcomeTime ?? null;
@@ -732,14 +789,38 @@
                 const c = candles[i];
                 if (!c || c.time <= signal.signalTime) continue;
 
-                const hitTarget1 = isBuy ? (c.high >= tgt1) : (c.low <= tgt1);
-                const hitTarget2 = isBuy ? (c.high >= tgt2) : (c.low <= tgt2);
-                const hitSl = isBuy ? (c.low <= hardSl) : (c.high >= hardSl);
+                let hitTarget1 = false;
+                let hitTarget2 = false;
+                let hitSl = false;
+
+                if (hasOptPrices) {
+                    const optOhlc = computeCandleAtmOptionOhlc(c, null, signal.symbol || '^NSEI', c.close, '');
+                    if (optOhlc) {
+                        const leg = isBuy ? optOhlc.ce : optOhlc.pe;
+                        const legHigh = leg.high;
+                        const legLow = leg.low;
+                        hitTarget1 = legHigh >= tgt1;
+                        hitTarget2 = legHigh >= tgt2;
+                        hitSl = legLow <= hardSl;
+                    } else {
+                        hitTarget1 = isBuy ? (c.close >= tgt1) : (c.close <= tgt1);
+                        hitTarget2 = isBuy ? (c.close >= tgt2) : (c.close <= tgt2);
+                        hitSl = isBuy ? (c.close <= hardSl) : (c.close >= hardSl);
+                    }
+                } else {
+                    hitTarget1 = isBuy ? (c.high >= tgt1) : (c.low <= tgt1);
+                    hitTarget2 = isBuy ? (c.high >= tgt2) : (c.low <= tgt2);
+                    hitSl = isBuy ? (c.low <= hardSl) : (c.high >= hardSl);
+                }
 
                 if (status === 'ACTIVE') {
                     if (hitTarget1 && hitSl) {
-                        const distTarget = Math.abs(c.open - tgt1);
-                        const distSl = Math.abs(c.open - hardSl);
+                        const openOptPrice = hasOptPrices ? (() => {
+                            const ohlcO = computeCandleAtmOptionOhlc(c, null, signal.symbol || '^NSEI', c.open, '');
+                            return ohlcO ? (isBuy ? ohlcO.ce.open : ohlcO.pe.open) : c.open;
+                        })() : c.open;
+                        const distTarget = Math.abs(openOptPrice - tgt1);
+                        const distSl = Math.abs(openOptPrice - hardSl);
                         if (distTarget <= distSl) {
                             status = 'TARGET_HIT';
                             targetHitLevel = hitTarget2 ? 2 : 1;
@@ -747,7 +828,6 @@
                             outcomeTime = c.time;
                             outcomePrice = tgt2Hit ? tgt2 : tgt1;
                             if (tgt2Hit) break;
-                            // Price also wicked down to SL on same bar after T1 -> lock at T1
                             stoppedAfterT1 = true;
                             break;
                         } else {
@@ -765,7 +845,6 @@
                         outcomeTime = c.time;
                         outcomePrice = tgt2Hit ? tgt2 : tgt1;
                         if (tgt2Hit) break;
-                        // Keep scanning subsequent bars to see if Target 2 is also achieved before SL 2
                     } else if (hitSl) {
                         status = 'SL_HIT';
                         targetHitLevel = 0;
@@ -777,8 +856,12 @@
                 } else if (status === 'TARGET_HIT' && targetHitLevel === 1) {
                     if (outcomeTime !== null && c.time <= outcomeTime) continue;
                     if (hitTarget2 && hitSl) {
-                        const distT2 = Math.abs(c.open - tgt2);
-                        const distSl = Math.abs(c.open - hardSl);
+                        const openOptPrice = hasOptPrices ? (() => {
+                            const ohlcO = computeCandleAtmOptionOhlc(c, null, signal.symbol || '^NSEI', c.open, '');
+                            return ohlcO ? (isBuy ? ohlcO.ce.open : ohlcO.pe.open) : c.open;
+                        })() : c.open;
+                        const distT2 = Math.abs(openOptPrice - tgt2);
+                        const distSl = Math.abs(openOptPrice - hardSl);
                         if (distT2 <= distSl) {
                             targetHitLevel = 2;
                             tgt2Hit = true;
@@ -794,7 +877,6 @@
                         outcomePrice = tgt2;
                         break;
                     } else if (hitSl) {
-                        // Trade reversed after hitting Target 1 -> permanently lock at Target 1 Achieved
                         stoppedAfterT1 = true;
                         break;
                     }
@@ -805,15 +887,20 @@
         if (!stoppedAfterT1 && Number.isFinite(Number(livePrice)) && Number(livePrice) > 0) {
             const lp = Number(livePrice);
             const lastBarTime = candles.length ? candles[candles.length - 1].time : signal.signalTime;
+            const evalPrice = hasOptPrices ? (() => {
+                const ohlcLive = computeCandleAtmOptionOhlc({ open: lp, high: lp, low: lp, close: lp }, null, signal.symbol || '^NSEI', lp, '');
+                return ohlcLive ? (isBuy ? ohlcLive.ce.close : ohlcLive.pe.close) : lp;
+            })() : lp;
+
             if (status === 'ACTIVE') {
-                if ((isBuy && lp >= tgt1) || (!isBuy && lp <= tgt1)) {
+                if ((isBuy && evalPrice >= tgt1) || (!isBuy && evalPrice <= tgt1)) {
                     status = 'TARGET_HIT';
-                    const hitT2 = (isBuy && lp >= tgt2) || (!isBuy && lp <= tgt2);
+                    const hitT2 = (isBuy && evalPrice >= tgt2) || (!isBuy && evalPrice <= tgt2);
                     targetHitLevel = hitT2 ? 2 : 1;
                     tgt2Hit = hitT2;
                     outcomeTime = lastBarTime;
                     outcomePrice = hitT2 ? tgt2 : tgt1;
-                } else if ((isBuy && lp <= hardSl) || (!isBuy && lp >= hardSl)) {
+                } else if ((isBuy && evalPrice <= hardSl) || (!isBuy && evalPrice >= hardSl)) {
                     status = 'SL_HIT';
                     targetHitLevel = 0;
                     tgt2Hit = false;
@@ -821,7 +908,7 @@
                     outcomePrice = hardSl;
                 }
             } else if (status === 'TARGET_HIT' && targetHitLevel === 1) {
-                if ((isBuy && lp >= tgt2) || (!isBuy && lp <= tgt2)) {
+                if ((isBuy && evalPrice >= tgt2) || (!isBuy && evalPrice <= tgt2)) {
                     targetHitLevel = 2;
                     tgt2Hit = true;
                     outcomeTime = lastBarTime;
@@ -895,6 +982,7 @@
         const useLocalStorage = options.useLocalStorage !== false;
 
         const closes = candles.map(c => c.close);
+        const atrArr = computeATR(candles, 14);
         const ind = {
             ema20: computeEMA(closes, 20),
             ema60: computeEMA(closes, 60),
@@ -903,7 +991,8 @@
             bb: computeBollingerBands(candles, 20, 2),
             volAvg: computeVolumeSMA(candles, 20),
             pivots: computeStandardPivots(candles),
-            atr: computeATR(candles, 14),
+            atr: atrArr,
+            atrAvg20: computeATRBaseline(atrArr, 20),
             rsi: computeRSI(closes, 14),
             er: computeEfficiencyRatio(closes, 10)
         };
@@ -912,6 +1001,7 @@
         const lockMap = loadLockMap(cacheKey, useLocalStorage);
         let lockMutated = false;
 
+        // Rule 4: Zero Repainting — signals fire strictly on Candle Close (never active forming candle)
         const maxSignalIdx = excludeLastBar ? candles.length - 2 : candles.length - 1;
         const minCooldownBars = isCommodityBand ? 14 : (isSensexBand ? 12 : (isNiftyBankBand ? 10 : 9));
         let lastEmittedIdx = -999;
@@ -967,10 +1057,15 @@
 
             if (i - lastEmittedIdx < minCooldownBars) continue;
 
+            // Rule 1: Time & Volatility Filter — block Indian Index midday chop (11:30 AM – 1:30 PM IST)
+            if (isIndexMiddayChopBlocked(c.time, symbol, interval)) continue;
+
             const scored = scoreBarComposite(candles, i, ind);
-            // Strict AI Expert strong-movement anti-chop gate: skip sideways low-efficiency regimes
+            // Skip sideways low-efficiency or volatility-contracted regimes
             const minErGate = (isCommodityBand || isSensexBand) ? 0.28 : (isNiftyBankBand ? 0.25 : 0.22);
             if (Number.isFinite(scored.curEr) && scored.curEr < minErGate) continue;
+            const atrBase = ind.atrAvg20[i];
+            if (Number.isFinite(atrBase) && atrBase > 0 && scored.effAtr < atrBase * 0.72) continue;
 
             const minScoreGate = isCommodityBand ? 68 : (isSensexBand ? 66 : (isNiftyBankBand ? 64 : 62));
             const curE20 = ind.ema20[i];
@@ -978,8 +1073,9 @@
             let bestScore = 0;
             let reasons = [];
 
+            // Rule 2 & 3: Require ALL 3 categories (Trend + Momentum + Volume) AND ATM Gamma Breakout (no counter-trend reversal)
             if (
-                scored.stDir === 1 &&
+                scored.confluenceBull &&
                 scored.bullCandleClean &&
                 (!Number.isFinite(curE20) || c.close >= curE20) &&
                 scored.bullScore >= minScoreGate &&
@@ -987,9 +1083,9 @@
             ) {
                 direction = 'BUY';
                 bestScore = scored.bullScore;
-                reasons = scored.bullReasons;
+                reasons = scored.bullReasons.concat(['Breakout↑', '3/3 Confluence']);
             } else if (
-                scored.stDir === -1 &&
+                scored.confluenceBear &&
                 scored.bearCandleClean &&
                 (!Number.isFinite(curE20) || c.close <= curE20) &&
                 scored.bearScore >= minScoreGate &&
@@ -997,7 +1093,7 @@
             ) {
                 direction = 'SELL';
                 bestScore = scored.bearScore;
-                reasons = scored.bearReasons;
+                reasons = scored.bearReasons.concat(['Breakout↓', '3/3 Confluence']);
             }
 
             if (!direction) continue;
@@ -1095,6 +1191,22 @@
             const tier = classifyStrengthTier(direction, bestScore);
             const sigId = direction === 'BUY' ? buyId : sellId;
 
+            const stubSigForPlan = {
+                direction,
+                entry,
+                tgt1,
+                tgt2,
+                sl1,
+                sl2,
+                profitPts: actualProfitPts,
+                profitPts2: roundPrice(Math.abs(tgt2 - entry), decimals),
+                riskPts: roundPrice(Math.abs(entry - sl2), decimals),
+                riskPts1: roundPrice(Math.abs(entry - sl1), decimals),
+                movePotential: targetPlan.movePotential,
+                strengthScore: bestScore
+            };
+            const optPlan = buildOptionSuggestionPlan(stubSigForPlan, null, symbol, '', null, c.close);
+
             const frozenSig = Object.freeze({
                 id: sigId,
                 symbol,
@@ -1112,6 +1224,11 @@
                 tgt2,
                 sl1,
                 sl2,
+                optEntry: optPlan ? optPlan.optEntry : entry,
+                optTgt1: optPlan ? optPlan.optTgt1 : tgt1,
+                optTgt2: optPlan ? optPlan.optTgt2 : tgt2,
+                optSl1: optPlan ? optPlan.optSl1 : sl1,
+                optSl2: optPlan ? optPlan.optSl2 : sl2,
                 // Backward-compatible aliases
                 target: tgt1,
                 sl: sl2,
@@ -1168,22 +1285,29 @@
             persistLockMap(cacheKey, lockMap, useLocalStorage);
         }
 
-        // Latest-bar unified AI Expert Composite Bias (for single unified status header)
-        const latestIdx = candles.length - 1;
-        const latestScored = scoreBarComposite(candles, latestIdx, ind);
+        // Latest CLOSED bar unified AI Expert Composite Bias (Zero Repainting)
+        const latestClosedIdx = excludeLastBar ? Math.max(0, candles.length - 2) : (candles.length - 1);
+        const latestClosedBar = candles[latestClosedIdx];
+        const latestTimeBlocked = Boolean(latestClosedBar && isIndexMiddayChopBlocked(latestClosedBar.time, symbol, interval));
+        const latestScored = scoreBarComposite(candles, latestClosedIdx, ind);
         let compositeBias = {
             direction: 'NEUTRAL',
-            strengthTier: 'Neutral',
+            strengthTier: latestTimeBlocked ? 'Lunch Chop Block (11:30–13:30)' : 'Neutral',
             strengthCode: 'NEUTRAL',
             tierLevel: 'neutral',
-            score: Math.max(latestScored.bullScore, latestScored.bearScore)
+            score: Math.max(latestScored.bullScore, latestScored.bearScore),
+            timeBlocked: latestTimeBlocked,
+            confluenceBull: latestScored.confluenceBull,
+            confluenceBear: latestScored.confluenceBear
         };
-        if (latestScored.stDir === 1 && latestScored.bullScore >= 60 && latestScored.bullScore > latestScored.bearScore) {
-            const t = classifyStrengthTier('BUY', latestScored.bullScore);
-            compositeBias = { direction: 'BUY', ...t, score: latestScored.bullScore };
-        } else if (latestScored.stDir === -1 && latestScored.bearScore >= 60 && latestScored.bearScore > latestScored.bullScore) {
-            const t = classifyStrengthTier('SELL', latestScored.bearScore);
-            compositeBias = { direction: 'SELL', ...t, score: latestScored.bearScore };
+        if (!latestTimeBlocked) {
+            if (latestScored.confluenceBull && latestScored.bullScore >= 60 && latestScored.bullScore > latestScored.bearScore) {
+                const t = classifyStrengthTier('BUY', latestScored.bullScore);
+                compositeBias = { direction: 'BUY', ...t, score: latestScored.bullScore, timeBlocked: false, confluenceBull: true, confluenceBear: false };
+            } else if (latestScored.confluenceBear && latestScored.bearScore >= 60 && latestScored.bearScore > latestScored.bullScore) {
+                const t = classifyStrengthTier('SELL', latestScored.bearScore);
+                compositeBias = { direction: 'SELL', ...t, score: latestScored.bearScore, timeBlocked: false, confluenceBull: false, confluenceBear: true };
+            }
         }
 
         const resolvedCount = targetHit + slHit;
@@ -1265,8 +1389,82 @@
         if (tf === '30m') return 1800;
         if (tf === '1h') return 3600;
         if (tf === '4h') return 14400;
-        if (tf === '1d' || tf === '1y') return 86400;
+        if (tf === '1d' || tf === '1y' || tf === '1wk' || tf === '1mo') return 86400;
         return 300;
+    }
+
+    const istHourMinFormatter = new Intl.DateTimeFormat('en-US', {
+        timeZone: 'Asia/Kolkata',
+        hour: '2-digit',
+        minute: '2-digit',
+        hour12: false
+    });
+
+    function getIstMinutesOfDay(unixSec) {
+        const d = new Date(Number(unixSec) * 1000);
+        if (!Number.isFinite(d.getTime())) return -1;
+        const parts = istHourMinFormatter.formatToParts(d);
+        let h = 0;
+        let m = 0;
+        for (let i = 0; i < parts.length; i++) {
+            if (parts[i].type === 'hour') h = Number(parts[i].value);
+            else if (parts[i].type === 'minute') m = Number(parts[i].value);
+        }
+        if (h === 24) h = 0;
+        return h * 60 + m;
+    }
+
+    function isIntradayInterval(interval) {
+        return getBucketSecondsForInterval(interval) < 86400;
+    }
+
+    /**
+     * Blocks sideways lunch chop for Indian Indices between 11:30 AM and 1:30 PM IST (690..809 mins).
+     */
+    function isIndexMiddayChopBlocked(unixSec, symbol, interval = '5m') {
+        if (!isIndianIndexSymbol(symbol) || !isIntradayInterval(interval)) return false;
+        const mins = getIstMinutesOfDay(unixSec);
+        return mins >= 690 && mins < 810;
+    }
+
+    function computeATRBaseline(atrArr, period = 20) {
+        const n = Array.isArray(atrArr) ? atrArr.length : 0;
+        const out = new Array(n).fill(null);
+        const p = Math.max(2, Math.floor(period));
+        for (let i = 0; i < n; i++) {
+            let sum = 0;
+            let cnt = 0;
+            const start = Math.max(0, i - p + 1);
+            for (let j = start; j <= i; j++) {
+                if (Number.isFinite(atrArr[j]) && atrArr[j] > 0) {
+                    sum += atrArr[j];
+                    cnt++;
+                }
+            }
+            if (cnt >= Math.min(8, p)) out[i] = sum / cnt;
+        }
+        return out;
+    }
+
+    function checkBreakoutClose(candles, idx, direction, lookback = 5) {
+        if (!Array.isArray(candles) || idx < 2 || !candles[idx]) return false;
+        const cur = candles[idx];
+        const start = Math.max(0, idx - Math.max(2, lookback));
+        let maxClose = -Infinity;
+        let minClose = Infinity;
+        for (let k = start; k < idx; k++) {
+            const cl = Number(candles[k]?.close);
+            if (Number.isFinite(cl)) {
+                if (cl > maxClose) maxClose = cl;
+                if (cl < minClose) minClose = cl;
+            }
+        }
+        if (!Number.isFinite(maxClose) || !Number.isFinite(minClose) || maxClose <= minClose) {
+            return true;
+        }
+        if (direction === 'BUY') return cur.close > maxClose;
+        if (direction === 'SELL') return cur.close < minClose;
+        return false;
     }
 
     function computeNumericMedian(arr) {
@@ -1926,7 +2124,7 @@
         }
 
         const s = String(chartSymbol || '').toUpperCase();
-        if (s === 'GOLD_INR' || s === 'GOLDM_INR' || s.includes('GOLD')) return 1000;
+        if (s === 'GOLD_INR' || s === 'GOLDM_INR' || s.includes('GOLD')) return 500;
         if (s === 'SILVER_INR' || s === 'SILVERM_INR' || s.includes('SILVER')) return 1000;
         if (s === '^NSEI' || s === 'NIFTY' || s === 'NIFTY 50' || s === 'NIFTY50') return 50;
         if (s === '^NSEBANK' || s === 'BANKNIFTY' || s === 'BANK NIFTY') return 100;
@@ -1961,7 +2159,7 @@
      * BUY underlying signal  -> BUY ATM Call (CE): Entry < Tgt 1 < Tgt 2, SL 2 < SL 1 < Entry
      * SELL underlying signal -> BUY ATM Put  (PE): Entry < Tgt 1 < Tgt 2, SL 2 < SL 1 < Entry
      */
-    function buildOptionSuggestionPlan(sig, ocData, chartSymbol, ocSymbol, lockedOptEntry, candleRefPrice) {
+    function buildOptionSuggestionPlan(sig, ocData, chartSymbol, ocSymbol, lockedOptEntry, candleRefPrice, forcedAtmStrike = null) {
         if (!sig || !Number.isFinite(Number(sig.entry))) return null;
 
         const isBuySignal = sig.direction === 'BUY';
@@ -1992,21 +2190,25 @@
         const optBaseName = resolveOptionBaseTicker(chartSymbol, ocSymbol);
 
         // Snap ATM strike to an actual exchange-listed strike whenever live INR Option Chain rows exist
-        let atmStrike = Math.round(spotEntry / strikeStep) * strikeStep;
+        const parsedForcedStrike = Number(forcedAtmStrike);
+        let atmStrike = (Number.isFinite(parsedForcedStrike) && parsedForcedStrike > 0)
+            ? parsedForcedStrike
+            : Math.round(spotEntry / strikeStep) * strikeStep;
         let exactRow = null;
         if (hasLiveRows && !isUsdChain) {
             let bestDiff = Infinity;
+            const lookupSpot = (Number.isFinite(parsedForcedStrike) && parsedForcedStrike > 0) ? parsedForcedStrike : spotEntry;
             for (let i = 0; i < ocData.rows.length; i++) {
                 const r = ocData.rows[i];
                 const st = Number(r?.strike);
                 if (!Number.isFinite(st) || st <= 0) continue;
-                const d = Math.abs(st - spotEntry);
+                const d = Math.abs(st - lookupSpot);
                 if (d < bestDiff) {
                     bestDiff = d;
                     exactRow = r;
                 }
             }
-            if (exactRow && bestDiff <= strikeStep * 1.5) {
+            if (!(Number.isFinite(parsedForcedStrike) && parsedForcedStrike > 0) && exactRow && bestDiff <= strikeStep * 1.5) {
                 atmStrike = Number(exactRow.strike);
             }
         }
@@ -2032,16 +2234,27 @@
             }
 
             if (isInrMetal && isUsdChain) {
-                // Emergency fallback if live MCX INR chain is temporarily unreachable
+                // Evaluate MCX INR parity cleanly at the signal candle's spotPrice & strike
                 const mcxRef = Number(ocData.mcxInr?.price) || spotEntry;
                 const usdSpot = Number(ocData.spotPrice) || Number(chainAtmRow?.strike) || 0;
                 const parity = (usdSpot > 0 && mcxRef > 0) ? (mcxRef / usdSpot) : 0;
-                const rawLeg = isCall ? Number(chainAtmRow?.ceLtp) : Number(chainAtmRow?.peLtp);
-                const oppLeg = isCall ? Number(chainAtmRow?.peLtp) : Number(chainAtmRow?.ceLtp);
-                const chosenUsd = rawLeg > 0.05 ? rawLeg : (oppLeg > 0.05 ? oppLeg : 0);
-                if (parity > 0 && chosenUsd > 0) {
-                    liveAtmLtp = chosenUsd * parity;
-                    isLiveOc = true;
+                if (parity > 0 && Math.abs(mcxRef - spotEntry) > strikeStep * 1.5) {
+                    const ctx = buildOptionCurveContext({ ocData, chartSymbol, liveSpot: mcxRef, customStrike: atmStrike });
+                    const atEntry = ctx.evalAtSpot(spotEntry);
+                    const curveVal = isCall ? atEntry.ce : atEntry.pe;
+                    if (Number.isFinite(curveVal) && curveVal > 0) {
+                        liveAtmLtp = curveVal;
+                        isLiveOc = true;
+                    }
+                }
+                if (!isLiveOc) {
+                    const rawLeg = isCall ? Number(chainAtmRow?.ceLtp) : Number(chainAtmRow?.peLtp);
+                    const oppLeg = isCall ? Number(chainAtmRow?.peLtp) : Number(chainAtmRow?.ceLtp);
+                    const chosenUsd = rawLeg > 0.05 ? rawLeg : (oppLeg > 0.05 ? oppLeg : 0);
+                    if (parity > 0 && chosenUsd > 0) {
+                        liveAtmLtp = chosenUsd * parity;
+                        isLiveOc = true;
+                    }
                 }
             } else {
                 const rawAtm = isCall ? Number(chainAtmRow?.ceLtp) : Number(chainAtmRow?.peLtp);
@@ -2049,16 +2262,28 @@
                 const baseAtm = rawAtm >= 5 ? rawAtm : (oppAtm >= 5 ? oppAtm : (rawAtm > 0 ? rawAtm : oppAtm));
                 const exactLtp = exactRow ? (isCall ? Number(exactRow.ceLtp) : Number(exactRow.peLtp)) : 0;
 
-                // If the signal's strike is right near live spot (<= 2.5 strike steps), use the exact live
-                // Option Chain LTP of that strike directly (matches user's broker terminal to the rupee!).
-                // For older historical signals further away from current spot, use the live current ATM
-                // premium of this active expiry (representing true ATM option entry cost at signal time).
-                if (exactLtp >= 5 && Math.abs(ocSpot - spotEntry) <= strikeStep * 2.5) {
+                // When the signal candle is at current live spot (<= 0.6 strike step), use exact broker LTP directly;
+                // on expiry day when one side decayed < ₹5 near spot, preserve live ATM parity fallback;
+                // otherwise evaluate the exact Option Chain curve AT that signal candle's spotEntry & atmStrike
+                // so Entry Price ALWAYS matches that candle's Hover HUD OHLC (never pulling another spot's baseAtm).
+                if (exactLtp >= 5 && Math.abs(ocSpot - spotEntry) <= strikeStep * 0.6) {
                     liveAtmLtp = exactLtp;
                     isLiveOc = true;
-                } else if (baseAtm > 0) {
+                } else if (Math.abs(ocSpot - spotEntry) <= strikeStep * 2.5 && exactLtp < 5 && baseAtm >= 5) {
                     liveAtmLtp = baseAtm;
                     isLiveOc = true;
+                } else {
+                    const curveAnchor = liveOcSpot > 0 ? liveOcSpot : spotEntry;
+                    const ctx = buildOptionCurveContext({ ocData, chartSymbol, liveSpot: curveAnchor, customStrike: atmStrike });
+                    const atEntry = ctx.evalAtSpot(spotEntry);
+                    const curveLtp = isCall ? atEntry.ce : atEntry.pe;
+                    if (Number.isFinite(curveLtp) && curveLtp > 0) {
+                        liveAtmLtp = curveLtp;
+                        isLiveOc = true;
+                    } else if (baseAtm > 0) {
+                        liveAtmLtp = baseAtm;
+                        isLiveOc = true;
+                    }
                 }
             }
         }
@@ -2391,6 +2616,128 @@
     }
 
     /**
+     * Computes a clean non-overlapping leader connector line linking an outcome candle
+     * (Target 1 / Target 2 Achieved or Stop Loss Triggered) directly back to its
+     * placed Suggestion Window edge.
+     */
+    function computeOutcomeLeaderConnector({
+        boxLeft,
+        boxTop,
+        boxW,
+        boxH,
+        outX,
+        outHighY = null,
+        outLowY = null,
+        outPriceY = null,
+        entryX = null,
+        paneW = 600,
+        paneH = 380
+    } = {}) {
+        const bL = Number(boxLeft);
+        const bT = Number(boxTop);
+        const bW = Number(boxW);
+        const bH = Number(boxH);
+        const rawOutX = Number(outX);
+        const pW = Number(paneW);
+        const pH = Number(paneH);
+
+        if (
+            !Number.isFinite(bL) || !Number.isFinite(bT) ||
+            !Number.isFinite(bW) || bW <= 0 ||
+            !Number.isFinite(bH) || bH <= 0 ||
+            !Number.isFinite(rawOutX) ||
+            !Number.isFinite(pW) || pW < 60 ||
+            !Number.isFinite(pH) || pH < 60
+        ) {
+            return null;
+        }
+
+        // Skip outcome arrows when the outcome candle itself is scrolled off-screen
+        if (rawOutX < -10 || rawOutX > pW + 10) {
+            return null;
+        }
+
+        const pY = Number.isFinite(Number(outPriceY)) ? Number(outPriceY) : null;
+        const hY = Number.isFinite(Number(outHighY)) ? Number(outHighY) : pY;
+        const lY = Number.isFinite(Number(outLowY)) ? Number(outLowY) : pY;
+        if (!Number.isFinite(pY) && !Number.isFinite(hY) && !Number.isFinite(lY)) {
+            return null;
+        }
+
+        const topCandleY = Math.min(
+            Number.isFinite(hY) ? hY : pY,
+            Number.isFinite(lY) ? lY : pY
+        );
+        const botCandleY = Math.max(
+            Number.isFinite(hY) ? hY : pY,
+            Number.isFinite(lY) ? lY : pY
+        );
+        const exactPriceY = Number.isFinite(pY) ? pY : (topCandleY + botCandleY) / 2;
+
+        const targetX = clampNum(rawOutX, 4, pW - 4);
+        const boxRight = bL + bW;
+        const boxBottom = bT + bH;
+        const cardMidY = bT + bH / 2;
+
+        // Target point (x2, y2) on the outcome candle facing the card (without burying the arrowhead inside candle wicks)
+        let rawTargetY;
+        if (boxBottom < topCandleY - 4) {
+            rawTargetY = topCandleY - 2;
+        } else if (bT > botCandleY + 4) {
+            rawTargetY = botCandleY + 2;
+        } else {
+            rawTargetY = clampNum(exactPriceY, topCandleY - 2, botCandleY + 2);
+        }
+        const targetY = clampNum(rawTargetY, 4, pH - 4);
+
+        // Anchor point (x1, y1) on the nearest edge of the Suggestion Window card
+        let fromX;
+        let fromY;
+        if (boxBottom < targetY - 6) {
+            fromY = boxBottom;
+            fromX = clampNum(targetX, bL + 14, boxRight - 14);
+        } else if (bT > targetY + 6) {
+            fromY = bT;
+            fromX = clampNum(targetX, bL + 14, boxRight - 14);
+        } else if (targetX >= boxRight) {
+            fromX = boxRight;
+            fromY = clampNum(targetY, bT + 14, boxBottom - 14);
+        } else if (targetX <= bL) {
+            fromX = bL;
+            fromY = clampNum(targetY, bT + 14, boxBottom - 14);
+        } else {
+            // Card overlaps vertically & horizontally near outcome bar -> attach to top/bottom facing card side
+            const aboveCard = cardMidY <= exactPriceY;
+            fromY = aboveCard ? boxBottom : bT;
+            fromX = clampNum(targetX, bL + 14, boxRight - 14);
+        }
+
+        // Prevent horizontal card-edge anchor from landing right on top of the Entry leader anchor
+        if ((fromY === bT || fromY === boxBottom) && Number.isFinite(Number(entryX)) && bW > 36) {
+            const entryEdgeX = clampNum(Number(entryX), bL + 12, boxRight - 12);
+            if (Math.abs(fromX - entryEdgeX) < 12) {
+                const shiftDir = targetX >= entryEdgeX ? 1 : -1;
+                const alt = clampNum(entryEdgeX + shiftDir * 14, bL + 14, boxRight - 14);
+                if (Math.abs(alt - entryEdgeX) >= 8) {
+                    fromX = alt;
+                } else {
+                    fromX = clampNum(entryEdgeX - shiftDir * 14, bL + 14, boxRight - 14);
+                }
+            }
+        }
+
+        const dist = Math.hypot(targetX - fromX, targetY - fromY);
+        if (dist < 4) return null;
+
+        return {
+            x1: Number(fromX.toFixed(1)),
+            y1: Number(fromY.toFixed(1)),
+            x2: Number(targetX.toFixed(1)),
+            y2: Number(targetY.toFixed(1))
+        };
+    }
+
+    /**
      * Builds a normalized live INR Option Chain pricing context for a chart segment
      * so the side-by-side CE & PE Price Scales align pixel-for-pixel with the chart's
      * right price axis (live ATM LTP at current price, real Delta/Gamma across Y levels).
@@ -2656,6 +3003,133 @@
     }
 
     /**
+     * Pure evaluator: calculates the ATM Call (CE) and Put (PE) Open, High, Low,
+     * and Close prices for any hovered candle at the time that candle formed.
+     * - Snaps the ATM strike directly from that candle's close price (matching Suggestion Windows)
+     * - Maps spot High -> CE High / PE Low and spot Low -> CE Low / PE High cleanly
+     * - Anchors intraday pricing to live Option Chain spot (with >5% far-month basis adjustment)
+     */
+    function computeCandleAtmOptionOhlc(bar, ocData, chartSymbol, liveSpot = null, ocSymbol = '') {
+        if (!bar) return null;
+        const rawO = Number(bar.open);
+        const rawH = Number(bar.high);
+        const rawL = Number(bar.low);
+        const rawC = Number(bar.close);
+        if (
+            !Number.isFinite(rawO) || rawO <= 0 ||
+            !Number.isFinite(rawH) || rawH <= 0 ||
+            !Number.isFinite(rawL) || rawL <= 0 ||
+            !Number.isFinite(rawC) || rawC <= 0
+        ) {
+            return null;
+        }
+
+        const effHigh = Math.max(rawH, rawO, rawC);
+        const effLow = Math.min(rawL, rawO, rawC);
+        const isInrMetal = isGoldOrSilverInrSymbol(chartSymbol);
+        const isUsdChain = Boolean(ocData && String(ocData.currency || '').toUpperCase() === 'USD');
+        const hasLiveRows = Boolean(ocData && Array.isArray(ocData.rows) && ocData.rows.length > 0);
+        const ocSpot = (!isUsdChain && Number.isFinite(Number(ocData?.spotPrice)) && Number(ocData.spotPrice) > 0)
+            ? Number(ocData.spotPrice)
+            : 0;
+        const chartRefSpot = Number.isFinite(Number(liveSpot)) && Number(liveSpot) > 0 ? Number(liveSpot) : 0;
+
+        // If hovering a far-month futures chart that diverges >5% from the active INR Option Chain spot,
+        // translate bar OHLC by the live futures-to-OC basis so ATM strike & option OHLC match the option chain.
+        const basisOffset = (ocSpot > 0 && chartRefSpot > 0 && Math.abs(chartRefSpot - ocSpot) / ocSpot > 0.05)
+            ? (chartRefSpot - ocSpot)
+            : 0;
+
+        const mO = Math.max(1e-4, rawO - basisOffset);
+        const mH = Math.max(1e-4, effHigh - basisOffset);
+        const mL = Math.max(1e-4, effLow - basisOffset);
+        const mC = Math.max(1e-4, rawC - basisOffset);
+
+        const strikeStep = getOptionStrikeStep(chartSymbol, ocData, mC);
+        let candleAtmStrike = Math.round(mC / strikeStep) * strikeStep;
+        if (hasLiveRows && !isUsdChain) {
+            let bestDiff = Infinity;
+            let bestRowStrike = null;
+            for (let i = 0; i < ocData.rows.length; i++) {
+                const st = Number(ocData.rows[i]?.strike);
+                if (!Number.isFinite(st) || st <= 0) continue;
+                const d = Math.abs(st - mC);
+                if (d < bestDiff) {
+                    bestDiff = d;
+                    bestRowStrike = st;
+                }
+            }
+            if (bestRowStrike !== null && bestDiff <= strikeStep * 1.5) {
+                candleAtmStrike = bestRowStrike;
+            }
+        }
+        if (!Number.isFinite(candleAtmStrike) || candleAtmStrike <= 0) return null;
+
+        // Anchor volatility/LTP curve at live Option Chain spot when available, else at candle close
+        const curveAnchorSpot = (isInrMetal && isUsdChain && Number(ocData?.mcxInr?.price) > 0)
+            ? Number(ocData.mcxInr.price)
+            : (ocSpot > 0 ? ocSpot : mC);
+
+        const ctx = buildOptionCurveContext({
+            ocData,
+            chartSymbol,
+            liveSpot: curveAnchorSpot,
+            customStrike: candleAtmStrike
+        });
+
+        const atO = ctx.evalAtSpot(mO);
+        const atH = ctx.evalAtSpot(mH);
+        const atL = ctx.evalAtSpot(mL);
+        const atC = ctx.evalAtSpot(mC);
+
+        if (atO.ce === null || atH.ce === null || atL.ce === null || atC.ce === null ||
+            atO.pe === null || atH.pe === null || atL.pe === null || atC.pe === null) {
+            return null;
+        }
+
+        const ceOpen = atO.ce;
+        const ceClose = atC.ce;
+        const ceHigh = Math.max(atH.ce, ceOpen, ceClose);
+        const ceLow = Math.min(atL.ce, ceOpen, ceClose);
+
+        // Put (PE) moves inversely with spot: candle Low produces Put High, candle High produces Put Low
+        const peOpen = atO.pe;
+        const peClose = atC.pe;
+        const peHigh = Math.max(atL.pe, peOpen, peClose);
+        const peLow = Math.min(atH.pe, peOpen, peClose);
+
+        const optBaseName = resolveOptionBaseTicker(chartSymbol, ocSymbol);
+        const strikeFormatted = Math.round(candleAtmStrike).toLocaleString('en-IN');
+
+        return {
+            atmStrike: candleAtmStrike,
+            strikeStep,
+            strikeFormatted,
+            optBaseName,
+            ceLabel: `${optBaseName} ${strikeFormatted} CE`,
+            peLabel: `${optBaseName} ${strikeFormatted} PE`,
+            expiry: ctx.expiry,
+            expiryTag: ctx.expiryTag,
+            isLiveOc: ctx.isLiveOc,
+            optDecimals: ctx.optDecimals,
+            ce: {
+                open: ceOpen,
+                high: ceHigh,
+                low: ceLow,
+                close: ceClose,
+                diff: roundPrice(ceClose - ceOpen, ctx.optDecimals)
+            },
+            pe: {
+                open: peOpen,
+                high: peHigh,
+                low: peLow,
+                close: peClose,
+                diff: roundPrice(peClose - peOpen, ctx.optDecimals)
+            }
+        };
+    }
+
+    /**
      * Pure vertical price-ladder generator for the parallel Call (CE) & Put (PE) price series
      * aligned pixel-for-pixel beside the chart's right-hand price scale.
      */
@@ -2787,9 +3261,263 @@
         };
     }
 
+    function buildCandleOptStampCacheKey({ chartSymbol = '^NSEI', interval = '5m', expiry = '' } = {}) {
+        const sym = String(chartSymbol || '^NSEI').trim().toUpperCase();
+        const tf = String(interval || '5m').trim().toLowerCase();
+        const exp = String(expiry || 'auto').trim().toUpperCase() || 'AUTO';
+        return `${sym}::${tf}::${exp}`;
+    }
+
+    function cloneStampedCandleOhlc(src) {
+        if (!src || !src.ce || !src.pe) return null;
+        return {
+            ...src,
+            ce: { ...src.ce },
+            pe: { ...src.pe }
+        };
+    }
+
+    function loadCandleOptionStampMap(cacheKey) {
+        const cleanKey = String(cacheKey || '').trim();
+        if (!cleanKey) return new Map();
+        if (memoryCandleStampStore.has(cleanKey)) {
+            return memoryCandleStampStore.get(cleanKey);
+        }
+        const map = new Map();
+        try {
+            if (typeof localStorage !== 'undefined') {
+                const raw = localStorage.getItem(CANDLE_STAMP_STORAGE_PREFIX + cleanKey);
+                if (raw) {
+                    const parsed = JSON.parse(raw);
+                    if (Array.isArray(parsed)) {
+                        for (let i = 0; i < parsed.length; i++) {
+                            const rec = parsed[i];
+                            const t = Number(rec?.barTimeSec);
+                            if (Number.isFinite(t) && t > 0 && rec?.ce && rec?.pe) {
+                                map.set(t, rec);
+                            }
+                        }
+                    }
+                }
+            }
+        } catch (_) {}
+        memoryCandleStampStore.set(cleanKey, map);
+        return map;
+    }
+
+    function saveCandleOptionStampMap(cacheKey, stampMap) {
+        const cleanKey = String(cacheKey || '').trim();
+        if (!cleanKey || !(stampMap instanceof Map)) return;
+        memoryCandleStampStore.set(cleanKey, stampMap);
+        try {
+            if (typeof localStorage === 'undefined') return;
+            const entries = Array.from(stampMap.values())
+                .filter(rec => rec && Number.isFinite(rec.barTimeSec) && rec.ce && rec.pe)
+                .sort((a, b) => a.barTimeSec - b.barTimeSec);
+            const trimmed = entries.length > 900 ? entries.slice(-900) : entries;
+            if (trimmed.length < stampMap.size) {
+                const keepSet = new Set(trimmed.map(r => r.barTimeSec));
+                for (const k of stampMap.keys()) {
+                    if (!keepSet.has(k)) stampMap.delete(k);
+                }
+            }
+            localStorage.setItem(CANDLE_STAMP_STORAGE_PREFIX + cleanKey, JSON.stringify(trimmed));
+        } catch (_) {}
+    }
+
+    function clearCandleOptionStamps(cacheKey) {
+        if (!cacheKey) {
+            memoryCandleStampStore.clear();
+            try {
+                if (typeof localStorage !== 'undefined') {
+                    const toRemove = [];
+                    for (let i = 0; i < localStorage.length; i++) {
+                        const k = localStorage.key(i);
+                        if (k && k.startsWith(CANDLE_STAMP_STORAGE_PREFIX)) toRemove.push(k);
+                    }
+                    toRemove.forEach(k => localStorage.removeItem(k));
+                }
+            } catch (_) {}
+            return;
+        }
+        const cleanKey = String(cacheKey).trim();
+        memoryCandleStampStore.delete(cleanKey);
+        try {
+            if (typeof localStorage !== 'undefined') {
+                localStorage.removeItem(CANDLE_STAMP_STORAGE_PREFIX + cleanKey);
+            }
+        } catch (_) {}
+    }
+
+    /**
+     * Resolves and permanently stamps (freezes) ATM Call & Put Open/High/Low/Close prices
+     * for each candle at the time that candle formed so hovered candle option OHLC never
+     * fluctuates with subsequent live market ticks.
+     */
+    function resolveStampedCandleAtmOptionOhlc({
+        bar = null,
+        barTimeSec = null,
+        stampMap = null,
+        stampStorageKey = '',
+        ocData = null,
+        chartSymbol = '^NSEI',
+        liveSpot = null,
+        ocSymbol = '',
+        isClosedBar = true,
+        persist = true
+    } = {}) {
+        if (!bar) return { stampedOhlc: null, didStamp: false };
+        const tSec = Number(barTimeSec ?? bar.time);
+        const o = Number(bar.open);
+        const h = Number(bar.high);
+        const l = Number(bar.low);
+        const c = Number(bar.close);
+        if (!Number.isFinite(tSec) || tSec <= 0 || !Number.isFinite(o) || o <= 0 || !Number.isFinite(c) || c <= 0) {
+            return { stampedOhlc: null, didStamp: false };
+        }
+
+        const activeMap = (stampMap instanceof Map)
+            ? stampMap
+            : (stampStorageKey ? loadCandleOptionStampMap(stampStorageKey) : new Map());
+        const existing = activeMap.get(tSec) || null;
+        const nearPrice = (a, b) => Math.abs(Number(a) - Number(b)) <= Math.max(0.01, Math.abs(Number(b)) * 0.0005);
+        const sameOpen = Boolean(existing && nearPrice(existing.barO, o));
+        const sameFullBar = Boolean(
+            existing &&
+            sameOpen &&
+            nearPrice(existing.barH, Math.max(h, o, c)) &&
+            nearPrice(existing.barL, Math.min(l, o, c)) &&
+            nearPrice(existing.barC, c)
+        );
+
+        const candidateIsLiveOc = Boolean(ocData && Array.isArray(ocData.rows) && ocData.rows.length > 0 && String(ocData.currency || '').toUpperCase() !== 'USD');
+        const liveStep = candidateIsLiveOc ? getOptionStrikeStep(chartSymbol, ocData, c) : 0;
+        const stepMismatch = Boolean(
+            candidateIsLiveOc &&
+            isGoldOrSilverInrSymbol(chartSymbol) &&
+            liveStep === 500 &&
+            existing &&
+            (!existing.strikeStep || existing.strikeStep !== 500)
+        );
+
+        // 1. Closed candle already stamped cleanly: NEVER recompute from later live ticks or later OC snapshots
+        if (isClosedBar && existing && sameFullBar && !stepMismatch && (existing.locked || existing.wasTrackedLive || !candidateIsLiveOc || existing.isLiveOc)) {
+            if (!existing.locked && (existing.wasTrackedLive || existing.isLiveOc)) {
+                existing.locked = true;
+                existing.isClosed = true;
+                if (persist && stampStorageKey) saveCandleOptionStampMap(stampStorageKey, activeMap);
+            }
+            return { stampedOhlc: cloneStampedCandleOhlc(existing), didStamp: false };
+        }
+
+        // Compute fresh ATM Call/Put O/H/L/C evaluation
+        const computed = computeCandleAtmOptionOhlc(
+            { open: o, high: h, low: l, close: c },
+            ocData,
+            chartSymbol,
+            liveSpot,
+            ocSymbol
+        );
+        if (!computed) {
+            return { stampedOhlc: existing ? cloneStampedCandleOhlc(existing) : null, didStamp: false };
+        }
+
+        const effH = Math.max(h, o, c);
+        const effL = Math.min(l, o, c);
+        const od = computed.optDecimals;
+
+        // 2. Closed candle that previously had synthetic (non-live-OC) estimate -> lock cleanly now
+        if (isClosedBar) {
+            // If candle was tracked live while forming on the same bar shape (e.g. just closed),
+            // preserve its observed intraday Open/High/Low and lock forever!
+            let nextRecord;
+            if (existing && sameOpen && existing.wasTrackedLive && existing.atmStrike === computed.atmStrike && (!candidateIsLiveOc || existing.isLiveOc)) {
+                nextRecord = {
+                    ...cloneStampedCandleOhlc(existing),
+                    barO: o,
+                    barH: effH,
+                    barL: effL,
+                    barC: c,
+                    locked: true,
+                    isClosed: true
+                };
+            } else {
+                nextRecord = {
+                    ...cloneStampedCandleOhlc(computed),
+                    barTimeSec: tSec,
+                    barO: o,
+                    barH: effH,
+                    barL: effL,
+                    barC: c,
+                    locked: Boolean(computed.isLiveOc),
+                    isClosed: true,
+                    wasTrackedLive: false
+                };
+            }
+            activeMap.set(tSec, nextRecord);
+            if (persist && stampStorageKey) saveCandleOptionStampMap(stampStorageKey, activeMap);
+            return { stampedOhlc: cloneStampedCandleOhlc(nextRecord), didStamp: true };
+        }
+
+        // 3. Currently forming active candle: stamp Open & ATM strike permanently on start,
+        // track High/Low monotonically from ticks without drifting prior prints
+        if (existing && sameOpen && (existing.isLiveOc || !computed.isLiveOc)) {
+            const ceOpen = existing.ce.open;
+            const peOpen = existing.pe.open;
+            const ceClose = computed.ce.close;
+            const peClose = computed.pe.close;
+            const ceHigh = Math.max(existing.ce.high, computed.ce.high, ceOpen, ceClose);
+            const ceLow = Math.min(existing.ce.low, computed.ce.low, ceOpen, ceClose);
+            const peHigh = Math.max(existing.pe.high, computed.pe.high, peOpen, peClose);
+            const peLow = Math.min(existing.pe.low, computed.pe.low, peOpen, peClose);
+            const updatedRecord = {
+                ...cloneStampedCandleOhlc(existing),
+                barTimeSec: tSec,
+                barO: o,
+                barH: effH,
+                barL: effL,
+                barC: c,
+                ce: {
+                    open: ceOpen,
+                    high: ceHigh,
+                    low: ceLow,
+                    close: ceClose,
+                    diff: roundPrice(ceClose - ceOpen, od)
+                },
+                pe: {
+                    open: peOpen,
+                    high: peHigh,
+                    low: peLow,
+                    close: peClose,
+                    diff: roundPrice(peClose - peOpen, od)
+                },
+                locked: false,
+                isClosed: false,
+                wasTrackedLive: Boolean(existing.wasTrackedLive || computed.isLiveOc)
+            };
+            activeMap.set(tSec, updatedRecord);
+            return { stampedOhlc: cloneStampedCandleOhlc(updatedRecord), didStamp: true };
+        }
+
+        const freshLive = {
+            ...cloneStampedCandleOhlc(computed),
+            barTimeSec: tSec,
+            barO: o,
+            barH: effH,
+            barL: effL,
+            barC: c,
+            locked: false,
+            isClosed: false,
+            wasTrackedLive: Boolean(computed.isLiveOc)
+        };
+        activeMap.set(tSec, freshLive);
+        return { stampedOhlc: cloneStampedCandleOhlc(freshLive), didStamp: true };
+    }
+
     const api = {
         DEFAULT_OPTIONAL_INDICATORS,
         ALL_OPTIONAL_IND_KEYS,
+        GRID_DEFAULT_SYMBOLS,
         normalizeOptionalIndicators,
         resolvePaneIndicators,
         extractSavedCandleIndicatorSelection,
@@ -2813,8 +3541,15 @@
         isLockedSignalConsistentWithCandle,
         buildOptionSuggestionPlan,
         computeOptionPricesForSpotLevel,
+        computeCandleAtmOptionOhlc,
+        buildCandleOptStampCacheKey,
+        loadCandleOptionStampMap,
+        saveCandleOptionStampMap,
+        clearCandleOptionStamps,
+        resolveStampedCandleAtmOptionOhlc,
         buildOptionPriceScaleTicks,
         resolveAiSignalCardPlacements,
+        computeOutcomeLeaderConnector,
         clearLockedSignals,
         getPrecisionForSymbol,
         isGoldOrSilverInrSymbol,
@@ -2823,6 +3558,10 @@
         isIndianIndexSymbol,
         getEffectiveProfitBand,
         getBucketSecondsForInterval,
+        getIstMinutesOfDay,
+        isIndexMiddayChopBlocked,
+        computeATRBaseline,
+        checkBreakoutClose,
         sanitizeAiCandleWicks,
         reconcileHistoryWithLiveCandles,
         mergeLiveTickIntoAiCandles

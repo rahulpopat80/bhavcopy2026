@@ -454,7 +454,7 @@ test('calculateRahulsIndicator enforces 50-100 on NIFTY/BANKNIFTY, 300-500 on SE
     function buildFlipSeries(basePrice, barRange, count = 40) {
         const candles = [];
         const stArr = [];
-        const t0 = 1710045000;
+        const t0 = 1710060000; // 14:00 IST (outside 11:30-13:30 lunch chop filter)
         let p = basePrice;
         for (let i = 0; i < count; i++) {
             const isUp = i >= 22;

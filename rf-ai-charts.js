@@ -8,6 +8,21 @@
 (function () {
     'use strict';
 
+    function escapeHtml(str) {
+        return String(str ?? '')
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;')
+            .replace(/'/g, '&#39;');
+    }
+
+    function fmtNum(val, decimals = 2) {
+        const n = Number(val);
+        if (!Number.isFinite(n)) return '--';
+        return n.toLocaleString('en-IN', { minimumFractionDigits: decimals, maximumFractionDigits: decimals });
+    }
+
     const DEFAULT_SCRIPTS = [
         { oc: 'NIFTY', chart: '^NSEI', label: 'NIFTY 50' },
         { oc: 'BANKNIFTY', chart: '^NSEBANK', label: 'BANK NIFTY' },
@@ -25,12 +40,9 @@
     ];
 
     const VALID_TFS = ['1m', '3m', '5m', '10m', '15m', '1h', '1d'];
-    const INDICATORS_STORAGE_KEY = 'rf_ai_charts_indicators_v1';
-    const PANE_INDICATORS_STORAGE_KEY = 'rf_ai_charts_pane_inds_v1';
     const CANDLE_CFG_STORAGE_KEY = 'rf_candle_ind_cfg_v2';
-    const OPTIONAL_IND_KEYS = ['emaCross', 'supertrend', 'vwap', 'bb', 'pivot', 'volume'];
 
-    const INDICATOR_META = [
+    const STANDARD_INDICATOR_META = [
         { key: 'emaCross', labelKey: 'aic_ind_ema', shortLabel: 'EMA(20,60)', colors: ['#22c55e', '#ef4444'] },
         { key: 'supertrend', labelKey: 'aic_ind_st', shortLabel: 'ST(7,2)', colors: ['#10b981', '#f43f5e'] },
         { key: 'vwap', labelKey: 'aic_ind_vwap', shortLabel: 'VWAP', colors: ['#facc15'] },
@@ -39,15 +51,40 @@
         { key: 'volume', labelKey: 'aic_ind_vol', shortLabel: 'Vol', colors: ['#22c55e', '#ef4444'] }
     ];
 
+    const DIGITAL_INDICATOR_META = [
+        { key: 'vwap', labelKey: 'aid_ind_vwap', shortLabel: 'VWAP', colors: ['#facc15'] },
+        { key: 'ema921', labelKey: 'aid_ind_ema921', shortLabel: 'EMA(9,21)', colors: ['#22d3ee', '#c084fc'] },
+        { key: 'squeeze', labelKey: 'aid_ind_squeeze', shortLabel: 'BB+KC Squeeze', colors: ['#38bdf8', '#f472b6'] },
+        { key: 'adxRsi', labelKey: 'aid_ind_adx_rsi', shortLabel: 'ADX(14)+RSI(14)', colors: ['#fbbf24', '#a855f7'] },
+        { key: 'volume', labelKey: 'aid_ind_vol', shortLabel: 'VOL(1.5x)', colors: ['#22d3ee', '#f59e0b'] }
+    ];
+
+    function createAiWorkspace(wsConfig = {}) {
+    const idPrefix = String(wsConfig.idPrefix || 'aic');
+    const tabContentId = String(wsConfig.tabContentId || 'ai-charts-tab-content');
+    const bodyFsClass = String(wsConfig.bodyFsClass || `${idPrefix}-grid-fullscreen`);
+    const isDigital = wsConfig.mode === 'digital';
+    const INDICATORS_STORAGE_KEY = isDigital ? 'rf_ai_digital_indicators_v1' : 'rf_ai_charts_indicators_v1';
+    const PANE_INDICATORS_STORAGE_KEY = isDigital ? 'rf_ai_digital_pane_inds_v1' : 'rf_ai_charts_pane_inds_v1';
+    const INDICATOR_META = isDigital ? DIGITAL_INDICATOR_META : STANDARD_INDICATOR_META;
+    const OPTIONAL_IND_KEYS = INDICATOR_META.map(m => m.key);
+
+    function elId(suffix) {
+        return `${idPrefix}-${suffix}`;
+    }
+
+    function getRootEl() {
+        return document.getElementById(tabContentId);
+    }
+
+    function scopeQueryAll(selector) {
+        const rootEl = getRootEl();
+        return rootEl ? rootEl.querySelectorAll(selector) : [];
+    }
+
     function loadOptionalIndicators() {
-        const defaults = {
-            emaCross: false,
-            supertrend: false,
-            vwap: false,
-            bb: false,
-            pivot: false,
-            volume: false
-        };
+        const defaults = {};
+        OPTIONAL_IND_KEYS.forEach(k => { defaults[k] = isDigital; });
         try {
             const raw = localStorage.getItem(INDICATORS_STORAGE_KEY);
             if (!raw) return defaults;
@@ -99,6 +136,9 @@
     }
 
     function readSavedCandleIndicators() {
+        if (isDigital) {
+            return { vwap: true, ema921: true, squeeze: true, adxRsi: true, volume: true };
+        }
         const fallbackAll = { emaCross: true, supertrend: true, vwap: true, bb: true, pivot: true, volume: true };
         try {
             const Engine = window.RfAiChartsEngine;
@@ -130,7 +170,7 @@
         initialized: false,
         active: false,
         layout: 'single', // 'single' | 'split' | 'grid' | 'cascade'
-        showOptionChain: true,
+        showOptionChain: false,
         minProfitPts: 50,
         maxProfitPts: 100,
         indicators: loadOptionalIndicators(),
@@ -149,7 +189,9 @@
         chartHistoryTimer: null,
         tickPollInFlight: false,
         latestStreamMap: null,
+        marketStatesBySym: {},
         gridFullscreen: false,
+        gridInitializedOnce: false,
         panes: [], // Array of PaneState
         activePaneId: null,
         maximizedPaneId: null,
@@ -237,12 +279,6 @@
         return 2;
     }
 
-    function fmtNum(val, decimals = 2) {
-        const n = Number(val);
-        if (!Number.isFinite(n)) return '--';
-        return n.toLocaleString('en-IN', { minimumFractionDigits: decimals, maximumFractionDigits: decimals });
-    }
-
     function fmtCompactOi(val) {
         const n = Number(val);
         if (!Number.isFinite(n) || n === 0) return '-';
@@ -274,21 +310,21 @@
     }
 
     function formatSignalResultLabel(sig) {
-        if (!sig) return tr('aic_res_active');
+        if (!sig) return isDigital ? 'OPEN' : tr('aic_res_active');
         if (sig.status === 'TARGET_HIT') {
             const lvl = Number(sig.targetHitLevel) || (sig.tgt2Hit ? 2 : 1);
             return lvl >= 2 ? tr('aic_res_tgt2_achieved') : tr('aic_res_tgt1_achieved');
         }
         if (sig.status === 'SL_HIT') return tr('aic_res_sl_triggered');
-        return tr('aic_res_active');
+        return isDigital ? 'OPEN' : tr('aic_res_active');
     }
 
     function syncToolbarProfitBandInputs(chartSymbol) {
         const Engine = window.RfAiChartsEngine;
         if (!Engine || typeof Engine.getEffectiveProfitBand !== 'function') return;
         const band = Engine.getEffectiveProfitBand(chartSymbol, state.minProfitPts, state.maxProfitPts);
-        const minInp = document.getElementById('aic-min-pts');
-        const maxInp = document.getElementById('aic-max-pts');
+        const minInp = document.getElementById(elId('min-pts'));
+        const maxInp = document.getElementById(elId('max-pts'));
         if (minInp && Number.isFinite(band?.minProfitPts)) minInp.value = String(band.minProfitPts);
         if (maxInp && Number.isFinite(band?.maxProfitPts)) maxInp.value = String(band.maxProfitPts);
     }
@@ -310,14 +346,14 @@
             const stocks = Array.isArray(data.stocks) ? data.stocks : [];
             state.catalog = [...indices, ...commodities, ...stocks];
 
-            const datalist = document.getElementById('aic-scripts-datalist');
+            const datalist = document.getElementById(elId('scripts-datalist'));
             if (datalist) {
                 datalist.innerHTML = state.catalog.map(item =>
                     `<option value="${escapeHtml(item.symbol)}">${escapeHtml(item.name || item.symbol)}</option>`
                 ).join('');
             }
 
-            const sel = document.getElementById('aic-oc-symbol-select');
+            const sel = document.getElementById(elId('oc-symbol-select'));
             if (sel && !state.catalogLoaded) {
                 state.catalogLoaded = true;
                 const cur = state.ocSymbol || 'NIFTY';
@@ -411,9 +447,13 @@
                 p.customOptionStrike = null;
             }
             p.ocSyncedExpiry = nextExp || 'live';
-            if (firstSync || expiryChanged) {
+            // Always pre-stamp closed candles FIRST with this Option Chain snapshot so signal windows read the exact same stamped OHLC as Hover HUD
+            preStampPaneClosedCandles(p, data);
+            const hasStalePreOcCard = Array.isArray(p.signalRecords) && p.signalRecords.some(rec => rec?.el?.dataset?.optLive === '0');
+            if (firstSync || expiryChanged || hasStalePreOcCard) {
                 p.ocReadyVersion = (p.ocReadyVersion || 0) + 1;
                 p.lastSignalSig = '';
+                p.lastHudRenderKey = '';
                 if (p.lastAnalysis) {
                     const dec = getDecimalsForChart(p.chartSymbol);
                     updatePaneHeaderAndStrip(p, p.lastAnalysis, dec);
@@ -449,6 +489,9 @@
                 if (data && Array.isArray(data.rows) && data.rows.length > 0) {
                     state.ocCacheBySymbol.set(sym, data);
                     refreshPanesAfterOptionChainUpdate(sym, data);
+                    if (typeof window.__rfPublishLiveOptionChain === 'function') {
+                        window.__rfPublishLiveOptionChain(sym, data);
+                    }
                     return data;
                 }
             } catch (_) {
@@ -468,19 +511,71 @@
             return null;
         }
         const ocData = getPaneOptionChainData(pane);
-        const lockedEntry = pane?.lockedOptEntryBySigId?.get(sig.id);
+        const isBuySignal = sig.direction === 'BUY';
         const sigCandle = pane?.candleByTime?.get(sig.signalTime);
         const candleClose = sigCandle ? Number(sigCandle.close) : null;
+        const chartSym = pane?.chartSymbol || sig.symbol || '^NSEI';
+        const ocSym = pane?.ocSymbol || '';
+
+        // Ensure the signal candle's exact ATM Option OHLC is resolved/stamped identically to Hover HUD
+        // using the exact same shared pane.stampedCandleOptByTime store & liveSpot/isClosedBar logic.
+        let stampedOhlc = null;
+        if (sigCandle && pane && typeof Engine.resolveStampedCandleAtmOptionOhlc === 'function') {
+            const stampCtx = getPaneCandleStampContext(pane, ocData);
+            const lastBar = pane.candles?.length > 0 ? pane.candles[pane.candles.length - 1] : null;
+            const mState = String(pane.marketState || state.marketStatesBySym?.[chartSym] || '').toUpperCase();
+            const isClosedBar = mState === 'CLOSED' || !lastBar || Number(sig.signalTime) < Number(lastBar.time);
+            const liveSpot = (Number.isFinite(Number(pane.livePrice)) && Number(pane.livePrice) > 0)
+                ? Number(pane.livePrice)
+                : (lastBar ? Number(lastBar.close) : candleClose);
+            const resolved = Engine.resolveStampedCandleAtmOptionOhlc({
+                bar: sigCandle,
+                barTimeSec: sig.signalTime,
+                stampMap: stampCtx?.map || null,
+                stampStorageKey: stampCtx?.key || '',
+                ocData,
+                chartSymbol: chartSym,
+                liveSpot,
+                ocSymbol: ocSym,
+                isClosedBar,
+                persist: isClosedBar
+            });
+            stampedOhlc = resolved?.stampedOhlc || null;
+        }
+
+        const candLeg = stampedOhlc ? (isBuySignal ? stampedOhlc.ce : stampedOhlc.pe) : null;
+        const rawLocked = pane?.lockedOptEntryBySigId?.get(sig.id);
+        const lockedMeta = rawLocked && typeof rawLocked === 'object'
+            ? rawLocked
+            : (Number.isFinite(Number(rawLocked)) ? { entry: Number(rawLocked), atmStrike: 0, isLiveOc: true, fromStamped: false } : null);
+
+        let lockedEntry = lockedMeta?.entry;
+        const forcedAtmStrike = stampedOhlc?.atmStrike || null;
+
+        // Guarantee 100% parity: Suggestion Window Entry Price & Strike ALWAYS equal the stamped candle Close & ATM strike!
+        if (candLeg && Number.isFinite(Number(candLeg.close)) && Number(candLeg.close) > 0) {
+            lockedEntry = candLeg.close;
+        }
+
         const plan = Engine.buildOptionSuggestionPlan(
             sig,
             ocData,
-            pane?.chartSymbol || sig.symbol || '^NSEI',
-            pane?.ocSymbol || '',
+            chartSym,
+            ocSym,
             lockedEntry,
-            candleClose
+            candleClose,
+            forcedAtmStrike
         );
-        if (plan && plan.isLiveOc && pane?.lockedOptEntryBySigId && !pane.lockedOptEntryBySigId.has(sig.id)) {
-            pane.lockedOptEntryBySigId.set(sig.id, plan.optEntry);
+        if (plan && pane?.lockedOptEntryBySigId) {
+            const shouldLock = Boolean(stampedOhlc ? stampedOhlc.isLiveOc : plan.isLiveOc);
+            if (shouldLock) {
+                pane.lockedOptEntryBySigId.set(sig.id, {
+                    entry: plan.optEntry,
+                    atmStrike: plan.atmStrike,
+                    isLiveOc: Boolean(stampedOhlc ? stampedOhlc.isLiveOc : plan.isLiveOc),
+                    fromStamped: Boolean(stampedOhlc)
+                });
+            }
         }
         return plan;
     }
@@ -496,7 +591,7 @@
 
         const mySeq = ++state.ocSeq;
         state.ocFetchInFlight = true;
-        const statusEl = document.getElementById('aic-oc-status');
+        const statusEl = document.getElementById(elId('oc-status'));
         if (isExplicit && statusEl) {
             statusEl.textContent = tr('aic_oc_loading', { sym });
         }
@@ -511,6 +606,9 @@
             if (data && Array.isArray(data.rows) && data.rows.length > 0) {
                 state.ocCacheBySymbol.set(sym, data);
                 refreshPanesAfterOptionChainUpdate(sym, data);
+                if (typeof window.__rfPublishLiveOptionChain === 'function') {
+                    window.__rfPublishLiveOptionChain(sym, data);
+                }
             }
             renderAiOptionChain(data);
         } catch (err) {
@@ -525,7 +623,7 @@
 
     function renderAiOptionChain(data) {
         if (!data) return;
-        const expirySel = document.getElementById('aic-expiry-select');
+        const expirySel = document.getElementById(elId('expiry-select'));
         const rawExpiries = Array.isArray(data.expiries)
             ? data.expiries
             : (Array.isArray(data.expiryDates) ? data.expiryDates : []);
@@ -548,10 +646,10 @@
             }
         }
 
-        const spotEl = document.getElementById('aic-oc-spot');
-        const atmEl = document.getElementById('aic-oc-atm');
-        const pcrEl = document.getElementById('aic-oc-pcr');
-        const statusEl = document.getElementById('aic-oc-status');
+        const spotEl = document.getElementById(elId('oc-spot'));
+        const atmEl = document.getElementById(elId('oc-atm'));
+        const pcrEl = document.getElementById(elId('oc-pcr'));
+        const statusEl = document.getElementById(elId('oc-status'));
         const currencyPrefix = data.currency === 'USD' ? '$' : '₹';
         const mcxInr = data.mcxInr && Number.isFinite(Number(data.mcxInr.price)) && Number(data.mcxInr.price) > 0
             ? data.mcxInr
@@ -594,7 +692,7 @@
         }
 
         const rows = Array.isArray(data.rows) ? data.rows : [];
-        const tbody = document.getElementById('aic-oc-tbody');
+        const tbody = document.getElementById(elId('oc-tbody'));
         if (!tbody) return;
 
         if (rows.length === 0) {
@@ -655,12 +753,12 @@
         if (!clean) return;
         state.ocSymbol = clean;
         state.ocExpiry = '';
-        const sel = document.getElementById('aic-oc-symbol-select');
+        const sel = document.getElementById(elId('oc-symbol-select'));
         if (sel) ensureSelectOption(sel, clean);
-        const expSel = document.getElementById('aic-expiry-select');
+        const expSel = document.getElementById(elId('expiry-select'));
         if (expSel) expSel.dataset.sig = '';
 
-        document.querySelectorAll('.aic-quick-chip').forEach(btn => {
+        scopeQueryAll('.aic-quick-chip').forEach(btn => {
             btn.classList.toggle('active', String(btn.dataset.aicSym || '').toUpperCase() === clean);
         });
 
@@ -700,6 +798,18 @@
     }
 
     function getEffectivePaneIndicators(pane) {
+        if (isDigital) {
+            const DigitalEngine = window.RfAiDigitalEngine;
+            if (DigitalEngine && typeof DigitalEngine.normalizeDigitalIndicators === 'function') {
+                return DigitalEngine.normalizeDigitalIndicators(pane?.customIndicators || null, state.indicators);
+            }
+            const src = (pane?.customIndicators && typeof pane.customIndicators === 'object')
+                ? pane.customIndicators
+                : state.indicators;
+            const out = {};
+            OPTIONAL_IND_KEYS.forEach(k => { out[k] = src[k] !== false; });
+            return out;
+        }
         const Engine = window.RfAiChartsEngine;
         if (Engine && typeof Engine.resolvePaneIndicators === 'function') {
             return Engine.resolvePaneIndicators(state.indicators, pane?.customIndicators || null);
@@ -786,15 +896,19 @@
 
     function createPane(ocSymbol = 'NIFTY', interval = '5m') {
         const slotIndex = state.panes.length;
-        const id = `aic-pane-${state.nextPaneSeq++}`;
+        const id = `${idPrefix}-pane-${state.nextPaneSeq++}`;
         const cleanOc = String(ocSymbol || 'NIFTY').toUpperCase();
         const chartSymbol = ocToChartSymbol(cleanOc);
         const savedPaneMap = loadPaneCustomIndicatorsMap();
         const savedSlot = savedPaneMap[String(slotIndex)];
         const initialCustom = (savedSlot && typeof savedSlot === 'object')
-            ? (window.RfAiChartsEngine?.normalizeOptionalIndicators
-                ? window.RfAiChartsEngine.normalizeOptionalIndicators(savedSlot, state.indicators)
-                : { ...state.indicators, ...savedSlot })
+            ? (isDigital
+                ? (window.RfAiDigitalEngine?.normalizeDigitalIndicators
+                    ? window.RfAiDigitalEngine.normalizeDigitalIndicators(savedSlot, state.indicators)
+                    : { ...state.indicators, ...savedSlot })
+                : (window.RfAiChartsEngine?.normalizeOptionalIndicators
+                    ? window.RfAiChartsEngine.normalizeOptionalIndicators(savedSlot, state.indicators)
+                    : { ...state.indicators, ...savedSlot }))
             : null;
 
         const pane = {
@@ -848,10 +962,14 @@
             optAxisStrikeSig: '',
             optAxisRaf: 0,
             lastCrosshairY: null,
-            lastCrosshairPrice: null
+            lastCrosshairPrice: null,
+            stampedCandleOptKey: '',
+            stampedCandleOptByTime: new Map(),
+            lastHudRenderKey: '',
+            marketState: ''
         };
 
-        const stage = document.getElementById('aic-workspace-stage');
+        const stage = document.getElementById(elId('workspace-stage'));
         if (!stage) return pane;
 
         const initFlags = getEffectivePaneIndicators(pane);
@@ -893,8 +1011,9 @@
                 </div>
             </header>
             <div class="aic-win-ind-strip">
-                <span class="aic-ind-chip is-ai-master">AI Expert (5M): --</span>
+                <span class="aic-ind-chip is-ai-master">${isDigital ? 'AI DIGITAL (5M): --' : 'AI Expert (5M): --'}</span>
                 <button type="button" class="aic-ind-chip is-ai-formula" title="Click to add or customize indicators on this chart">${escapeHtml(tr('aic_ind_none_active'))}</button>
+                ${isDigital ? '<span class="aic-ind-chip aid-gate-strip">VWAP · EMA9/21 · TTM SQZ · ADX>22 · RSI</span>' : ''}
                 <span class="aic-ind-chip is-ai-winrate">Win: --</span>
                 <span class="aic-ind-chip is-rule">${escapeHtml(tr('aic_rule_target', { min: state.minProfitPts, max: state.maxProfitPts }))}</span>
             </div>
@@ -988,6 +1107,8 @@
             tfSel.addEventListener('change', () => {
                 pane.interval = VALID_TFS.includes(tfSel.value) ? tfSel.value : '5m';
                 pane.lastSignalSig = '';
+                pane.lastLedgerSyncSig = '';
+                pane.hasRecordedInitialLedger = false;
                 pane.didInitialFit = false;
                 loadPaneData(pane, true);
             });
@@ -1116,6 +1237,33 @@
             setTimeout(() => resizeAllPaneCharts(), 240);
         });
 
+        // Double-click any chart in Grid (2x2) — normal OR fullscreen — to open that single chart in fullscreen (1x1)
+        el.addEventListener('dblclick', (e) => {
+            if (e.target.closest('button, select, input, a, .aic-pane-ind-popover, .rf-ai-win-card, .aic-opt-axis-foot')) return;
+            if (state.layout !== 'grid') return;
+            e.preventDefault();
+            e.stopPropagation();
+            focusPane(pane);
+            if (state.gridFullscreen && state.maximizedPaneId === pane.id) {
+                state.maximizedPaneId = null;
+                if (!state.wasGridFsBeforeDblClick) {
+                    toggleGridFullscreen(false);
+                } else {
+                    updateFullscreenUiLabels();
+                    applyLayoutGeometry();
+                }
+                return;
+            }
+            state.wasGridFsBeforeDblClick = Boolean(state.gridFullscreen);
+            state.maximizedPaneId = pane.id;
+            if (!state.gridFullscreen) {
+                toggleGridFullscreen(true, { preserveMaximized: true });
+            } else {
+                updateFullscreenUiLabels();
+                applyLayoutGeometry();
+            }
+        });
+
         el.querySelector('.aic-btn-close')?.addEventListener('click', (e) => {
             e.stopPropagation();
             if (state.panes.length <= 1) return;
@@ -1130,7 +1278,7 @@
                 if (ev.target.closest('select, button, input')) return;
                 ev.preventDefault();
                 focusPane(pane);
-                const stage = document.getElementById('aic-workspace-stage');
+                const stage = document.getElementById(elId('workspace-stage'));
                 if (!stage) return;
                 const stageRect = stage.getBoundingClientRect();
                 const startX = ev.clientX;
@@ -1175,10 +1323,16 @@
         pane.lockedOptEntryBySigId?.clear();
         pane.ocSyncedExpiry = '';
         pane.ocReadyVersion = (pane.ocReadyVersion || 0) + 1;
+        pane.hasRecordedInitialLedger = false;
+        pane.lastLedgerSyncSig = '';
         pane.customOptionStrike = null;
         pane.optAxisStrikeSig = '';
         pane.lastCrosshairY = null;
         pane.lastCrosshairPrice = null;
+        pane.stampedCandleOptKey = '';
+        pane.stampedCandleOptByTime = new Map();
+        pane.lastHudRenderKey = '';
+        pane.marketState = '';
         if (pane.optAxisTicksEl) pane.optAxisTicksEl.innerHTML = '';
         if (pane.optAxisLiveRowEl) pane.optAxisLiveRowEl.classList.add('hidden');
         if (pane.optAxisChRowEl) pane.optAxisChRowEl.classList.add('hidden');
@@ -1254,7 +1408,7 @@
     }
 
     function arrangeCascadeWindows() {
-        const stage = document.getElementById('aic-workspace-stage');
+        const stage = document.getElementById(elId('workspace-stage'));
         if (!stage) return;
         const stageW = Math.max(820, stage.clientWidth || 1140);
         const stageH = Math.max(640, stage.clientHeight || 700);
@@ -1285,6 +1439,7 @@
     }
 
     function updateFullscreenUiLabels() {
+        const prefix = isDigital ? 'aid' : 'aic';
         const btnKeyMap = {
             single: 'aic_single_fs_btn',
             split: 'aic_split_fs_btn',
@@ -1292,13 +1447,13 @@
             cascade: 'aic_cascade_fs_btn'
         };
         const titleKeyMap = {
-            single: 'aic_single_fs_title',
-            split: 'aic_split_fs_title',
-            grid: 'aic_grid_fs_title',
-            cascade: 'aic_cascade_fs_title'
+            single: `${prefix}_single_fs_title`,
+            split: `${prefix}_split_fs_title`,
+            grid: `${prefix}_grid_fs_title`,
+            cascade: `${prefix}_cascade_fs_title`
         };
         const mode = btnKeyMap[state.layout] ? state.layout : 'single';
-        const fsBtn = document.getElementById('aic-grid-fs-btn');
+        const fsBtn = document.getElementById(elId('grid-fs-btn'));
         if (fsBtn) {
             const key = btnKeyMap[mode];
             fsBtn.setAttribute('data-i18n', key);
@@ -1306,22 +1461,40 @@
             fsBtn.classList.remove('hidden');
             fsBtn.classList.toggle('active', state.gridFullscreen);
         }
-        const fsTitle = document.querySelector('#aic-grid-fs-bar .aic-grid-fs-title');
+        const fsBar = document.getElementById(elId('grid-fs-bar'));
+        const fsTitle = fsBar ? fsBar.querySelector('.aic-grid-fs-title') : null;
         if (fsTitle) {
-            const titleKey = titleKeyMap[mode];
-            fsTitle.setAttribute('data-i18n', titleKey);
-            fsTitle.textContent = tr(titleKey);
+            if (state.gridFullscreen && state.maximizedPaneId) {
+                const maxPane = state.panes.find(p => p && p.id === state.maximizedPaneId);
+                const symLabel = maxPane ? (maxPane.label || maxPane.ocSymbol || '') : '';
+                fsTitle.textContent = symLabel ? `${symLabel} — Full Screen (Double-click for 2×2 Grid)` : tr(titleKeyMap.single);
+            } else {
+                const titleKey = titleKeyMap[mode];
+                fsTitle.setAttribute('data-i18n', titleKey);
+                fsTitle.textContent = tr(titleKey);
+            }
         }
     }
 
-    function toggleGridFullscreen(forceState) {
+    function toggleGridFullscreen(forceState, opts = {}) {
         const next = typeof forceState === 'boolean' ? forceState : !state.gridFullscreen;
         state.gridFullscreen = next;
-        state.maximizedPaneId = null;
+        if (!next || !opts.preserveMaximized) {
+            state.maximizedPaneId = null;
+        }
+        if (!next) {
+            state.wasGridFsBeforeDblClick = false;
+        }
+
+        if (!next && window.__aidReturnToListOnExit) {
+            window.__aidReturnToListOnExit = false;
+            const tabList = document.getElementById('tab-ai-digital-list');
+            if (tabList) tabList.click();
+        }
 
         if (typeof document !== 'undefined') {
-            document.body.classList.toggle('aic-grid-fullscreen', next);
-            const fsBar = document.getElementById('aic-grid-fs-bar');
+            document.body.classList.toggle(bodyFsClass, next);
+            const fsBar = document.getElementById(elId('grid-fs-bar'));
             if (fsBar) fsBar.classList.toggle('hidden', !next);
             updateFullscreenUiLabels();
 
@@ -1361,28 +1534,74 @@
         state.layout = mode;
         state.maximizedPaneId = null;
 
-        // Give multi-screen & cascade full display width by collapsing Option Chain drawer (can be toggled back anytime)
+        // Keep Option Chain collapsed in multi-screen & cascade; in single mode keep user's choice (OFF by default)
         if (mode === 'grid' || mode === 'cascade') {
             state.showOptionChain = false;
-            syncOptionChainDrawerState();
-        } else if (mode === 'single') {
-            state.showOptionChain = true;
-            syncOptionChainDrawerState();
+        }
+        syncOptionChainDrawerState();
+
+        // Auto-populate Grid (2x2) with Sensex (Top-Left), Nifty 50 (Top-Right), Silver Mini (Bottom-Left), Gold Mini (Bottom-Right)
+        const stage = document.getElementById(elId('workspace-stage'));
+        const gridDefaultSyms = window.RfAiChartsEngine?.GRID_DEFAULT_SYMBOLS || ['SENSEX', 'NIFTY', 'SILVERM', 'GOLDM'];
+        const presets = ['SENSEX', 'NIFTY', 'SILVERM', 'GOLDM', 'BANKNIFTY', 'SILVER', 'GOLD', 'RELIANCE'];
+
+        if (mode === 'grid' && !state.gridInitializedOnce && state.panes.length < 4) {
+            state.gridInitializedOnce = true;
+            const pool = [...state.panes];
+            const ordered = [];
+            for (let i = 0; i < gridDefaultSyms.length; i++) {
+                const targetSym = gridDefaultSyms[i];
+                const matchIdx = pool.findIndex(p => p && p.ocSymbol === targetSym);
+                if (matchIdx >= 0) {
+                    ordered.push(pool.splice(matchIdx, 1)[0]);
+                } else {
+                    ordered.push(null);
+                }
+            }
+            // Remove leftover single/split panes that are not part of the 4-card default quad
+            for (let j = 0; j < pool.length; j++) {
+                const extra = pool[j];
+                if (!extra) continue;
+                destroyPaneChart(extra);
+                state.pinnedOptionByPane.delete(extra.id);
+                try { extra.el?.remove(); } catch (_) {}
+            }
+            for (let i = 0; i < gridDefaultSyms.length; i++) {
+                if (!ordered[i]) {
+                    ordered[i] = createPane(gridDefaultSyms[i], '5m');
+                }
+            }
+            state.panes = ordered;
+            if (stage) {
+                ordered.forEach((p, idx) => {
+                    if (!p) return;
+                    p.slotIndex = idx;
+                    if (p.el) stage.appendChild(p.el);
+                });
+            }
+            if (!ordered.some(p => p && p.id === state.activePaneId) && ordered[0]) {
+                focusPane(ordered[0]);
+            }
+            ordered.forEach(p => {
+                if (p && p.candles.length === 0 && !p.loading) {
+                    loadPaneData(p, true);
+                    ensurePaneOptionChain(p);
+                }
+            });
+        } else {
+            if (mode === 'grid') state.gridInitializedOnce = true;
+            const desiredMin = mode === 'single' ? 1 : (mode === 'split' ? 2 : 4);
+            while (state.panes.length < desiredMin) {
+                const used = new Set(state.panes.map(p => p.ocSymbol));
+                const nextSym = presets.find(s => !used.has(s)) || presets[state.panes.length % presets.length];
+                createPane(nextSym, '5m');
+            }
         }
 
-        // Auto-populate additional popular scripts when entering Multi-Screen / Cascade
-        const desiredMin = mode === 'single' ? 1 : (mode === 'split' ? 2 : 4);
-        const presets = ['NIFTY', 'BANKNIFTY', 'SENSEX', 'SILVER', 'GOLD', 'RELIANCE'];
-        while (state.panes.length < desiredMin) {
-            const used = new Set(state.panes.map(p => p.ocSymbol));
-            const nextSym = presets.find(s => !used.has(s)) || presets[state.panes.length % presets.length];
-            createPane(nextSym, '5m');
-        }
-
-        document.querySelectorAll('.aic-layout-btn').forEach(btn => {
+        scopeQueryAll('.aic-layout-btn').forEach(btn => {
             btn.classList.toggle('active', btn.dataset.aicLayout === mode);
         });
-        const arrangeBtn = document.getElementById('aic-arrange-cascade-btn');
+        const arrangeBtn = document.getElementById(elId('arrange-cascade-btn'));
         if (arrangeBtn) arrangeBtn.classList.toggle('hidden', mode !== 'cascade');
         updateFullscreenUiLabels();
 
@@ -1393,7 +1612,7 @@
     }
 
     function applyLayoutGeometry() {
-        const stage = document.getElementById('aic-workspace-stage');
+        const stage = document.getElementById(elId('workspace-stage'));
         if (!stage) return;
         stage.dataset.layout = state.maximizedPaneId ? 'single' : state.layout;
 
@@ -1462,8 +1681,8 @@
     }
 
     function syncOptionChainDrawerState() {
-        const body = document.getElementById('aic-main-grid');
-        const btn = document.getElementById('aic-toggle-oc-btn');
+        const body = document.getElementById(elId('main-grid'));
+        const btn = document.getElementById(elId('toggle-oc-btn'));
         if (body) body.classList.toggle('is-oc-hidden', !state.showOptionChain);
         if (btn) btn.classList.toggle('active', state.showOptionChain);
         setTimeout(resizeAllPaneCharts, 40);
@@ -1555,9 +1774,12 @@
             pane.livePrice = effectiveLive;
             pane.prevClose = effectivePrev;
             pane.expiry = streamItem?.expiry || data.expiry || pane.expiry || '';
+            pane.marketState = String(streamItem?.marketState || data.marketState || pane.marketState || '').toUpperCase();
+            if (pane.marketState) state.marketStatesBySym[pane.chartSymbol] = pane.marketState;
             pane.lastTickAt = Date.now();
 
             if (loadEl) loadEl.classList.add('hidden');
+            preStampPaneClosedCandles(pane);
             renderOrUpdatePaneChart(pane);
             if (!isFullLoad && wasNearRightEdge && pane.chart) {
                 try { pane.chart.timeScale().scrollToRealTime(); } catch (_) {}
@@ -1658,6 +1880,43 @@
             } catch (_e2) {}
         }
 
+        // Track & lock live bar ATM CE/PE OHLC monotonically without altering already closed candle stamps
+        if (typeof Engine.resolveStampedCandleAtmOptionOhlc === 'function') {
+            const chainData = getPaneOptionChainData(pane);
+            const ctx = getPaneCandleStampContext(pane, chainData);
+            if (ctx) {
+                if (merged.rolledNewBar && pane.candles.length >= 2) {
+                    const prevClosedBar = pane.candles[pane.candles.length - 2];
+                    if (prevClosedBar) {
+                        Engine.resolveStampedCandleAtmOptionOhlc({
+                            bar: prevClosedBar,
+                            barTimeSec: prevClosedBar.time,
+                            stampMap: ctx.map,
+                            stampStorageKey: ctx.key,
+                            ocData: chainData,
+                            chartSymbol: pane.chartSymbol,
+                            liveSpot: livePrice,
+                            ocSymbol: pane.ocSymbol,
+                            isClosedBar: true,
+                            persist: true
+                        });
+                    }
+                }
+                Engine.resolveStampedCandleAtmOptionOhlc({
+                    bar,
+                    barTimeSec: bar.time,
+                    stampMap: ctx.map,
+                    stampStorageKey: ctx.key,
+                    ocData: chainData,
+                    chartSymbol: pane.chartSymbol,
+                    liveSpot: livePrice,
+                    ocSymbol: pane.ocSymbol,
+                    isClosedBar: String(tickData?.marketState || pane.marketState || '').toUpperCase() === 'CLOSED',
+                    persist: false
+                });
+            }
+        }
+
         // Check if any ACTIVE signal just crossed Tgt 1 or SL 2, or if a Tgt 1 signal just crossed Tgt 2 live on this tick
         let liveOutcomeChanged = false;
         const activeSigs = pane.lastAnalysis?.signals;
@@ -1688,7 +1947,9 @@
                 try { pane.chart.timeScale().scrollToRealTime(); } catch (_) {}
             }
         } else {
-            const hasPriceOverlay = paneIndFlags.emaCross || paneIndFlags.supertrend || paneIndFlags.vwap || paneIndFlags.bb || paneIndFlags.pivot;
+            const hasPriceOverlay = isDigital
+                ? (paneIndFlags.vwap || paneIndFlags.ema921 || paneIndFlags.squeeze || paneIndFlags.adxRsi)
+                : (paneIndFlags.emaCross || paneIndFlags.supertrend || paneIndFlags.vwap || paneIndFlags.bb || paneIndFlags.pivot);
             if (hasPriceOverlay && merged.changed) {
                 const nowMs = Date.now();
                 if (!pane.lastOverlayTickRefreshAt || (nowMs - pane.lastOverlayTickRefreshAt >= 2000)) {
@@ -1707,7 +1968,7 @@
 
         const nowSec = Math.floor(Date.now() / 1000);
         // Live-sync AI Option Chain spot readout every 500ms/1s with the exact stream price
-        const ocSpotEl = document.getElementById('aic-oc-spot');
+        const ocSpotEl = document.getElementById(elId('oc-spot'));
         if (ocSpotEl && state.ocSymbol) {
             const ocChartSym = ocToChartSymbol(state.ocSymbol);
             const ocItem = streamMap[ocChartSym];
@@ -1726,6 +1987,10 @@
             if (!item || !Number.isFinite(Number(item.price)) || Number(item.price) <= 0) continue;
 
             if (item.expiry) pane.expiry = item.expiry;
+            if (item.marketState) {
+                pane.marketState = String(item.marketState).toUpperCase();
+                state.marketStatesBySym[pane.chartSymbol] = pane.marketState;
+            }
             const price = Number(item.price);
             const chg = Number(item.change || 0);
             const prevClose = Number.isFinite(Number(item.prevClose)) && Number(item.prevClose) > 0
@@ -1785,20 +2050,30 @@
 
     function renderOrUpdatePaneChart(pane) {
         const LWC = window.LightweightCharts;
-        const Engine = window.RfAiChartsEngine;
+        const Engine = isDigital ? window.RfAiDigitalEngine : window.RfAiChartsEngine;
         if (!LWC || !Engine || !pane.chartHost || pane.candles.length === 0) return;
 
         const decimals = getDecimalsForChart(pane.chartSymbol);
         const minMove = decimals === 0 ? 1 : (decimals === 3 ? 0.001 : 0.01);
-        const analysis = Engine.generateAiChartSignals(pane.candles, {
-            symbol: pane.chartSymbol,
-            interval: pane.interval,
-            minProfitPts: state.minProfitPts,
-            maxProfitPts: state.maxProfitPts,
-            decimals,
-            livePrice: pane.livePrice,
-            excludeLastBar: true
-        });
+        const analysis = isDigital
+            ? Engine.generateAiDigitalSignals(pane.candles, {
+                symbol: pane.chartSymbol,
+                interval: pane.interval,
+                minProfitPts: state.minProfitPts,
+                maxProfitPts: state.maxProfitPts,
+                decimals,
+                livePrice: pane.livePrice,
+                excludeLastBar: true
+            })
+            : Engine.generateAiChartSignals(pane.candles, {
+                symbol: pane.chartSymbol,
+                interval: pane.interval,
+                minProfitPts: state.minProfitPts,
+                maxProfitPts: state.maxProfitPts,
+                decimals,
+                livePrice: pane.livePrice,
+                excludeLastBar: true
+            });
         pane.lastAnalysis = analysis;
 
         updatePaneHeaderAndStrip(pane, analysis, decimals);
@@ -1902,73 +2177,170 @@
 
             const paneFlags = getEffectivePaneIndicators(pane);
 
-            // Optional Indicator Overlays (toggled via Global, Full Screen, or Per-Pane Indicator Selector)
-            const ema20Series = chart.addSeries(LWC.LineSeries, {
-                color: '#22c55e',
-                lineWidth: 2,
-                priceLineVisible: false,
-                lastValueVisible: false,
-                crosshairMarkerVisible: false,
-                visible: Boolean(paneFlags.emaCross)
-            }, 0);
-            const ema60Series = chart.addSeries(LWC.LineSeries, {
-                color: '#ef4444',
-                lineWidth: 2,
-                priceLineVisible: false,
-                lastValueVisible: false,
-                crosshairMarkerVisible: false,
-                visible: Boolean(paneFlags.emaCross)
-            }, 0);
-            const stUpSeries = chart.addSeries(LWC.LineSeries, {
-                color: '#10b981',
-                lineWidth: 2,
-                priceLineVisible: false,
-                lastValueVisible: false,
-                crosshairMarkerVisible: false,
-                visible: Boolean(paneFlags.supertrend)
-            }, 0);
-            const stDownSeries = chart.addSeries(LWC.LineSeries, {
-                color: '#f43f5e',
-                lineWidth: 2,
-                priceLineVisible: false,
-                lastValueVisible: false,
-                crosshairMarkerVisible: false,
-                visible: Boolean(paneFlags.supertrend)
-            }, 0);
-            const vwapSeries = chart.addSeries(LWC.LineSeries, {
-                color: light ? '#d97706' : '#facc15',
-                lineWidth: 2,
-                lineStyle: LWC.LineStyle.Solid,
-                priceLineVisible: false,
-                lastValueVisible: false,
-                crosshairMarkerVisible: false,
-                visible: Boolean(paneFlags.vwap)
-            }, 0);
-            const bbUpperSeries = chart.addSeries(LWC.LineSeries, {
-                color: light ? '#0284c7' : '#38bdf8',
-                lineWidth: 1.5,
-                priceLineVisible: false,
-                lastValueVisible: false,
-                crosshairMarkerVisible: false,
-                visible: Boolean(paneFlags.bb)
-            }, 0);
-            const bbMiddleSeries = chart.addSeries(LWC.LineSeries, {
-                color: '#f59e0b',
-                lineWidth: 1.5,
-                lineStyle: LWC.LineStyle.Dashed,
-                priceLineVisible: false,
-                lastValueVisible: false,
-                crosshairMarkerVisible: false,
-                visible: Boolean(paneFlags.bb)
-            }, 0);
-            const bbLowerSeries = chart.addSeries(LWC.LineSeries, {
-                color: light ? '#0284c7' : '#38bdf8',
-                lineWidth: 1.5,
-                priceLineVisible: false,
-                lastValueVisible: false,
-                crosshairMarkerVisible: false,
-                visible: Boolean(paneFlags.bb)
-            }, 0);
+            // Indicator Overlays (Strict 5 Strategy Indicators in AI DIGITAL vs Optional Indicators in AI Charts)
+            let createdSeries = { candles: candleSeries, volume: null };
+            if (isDigital) {
+                const vwapSeries = chart.addSeries(LWC.LineSeries, {
+                    color: light ? '#d97706' : '#facc15',
+                    lineWidth: 2,
+                    priceLineVisible: false,
+                    lastValueVisible: false,
+                    crosshairMarkerVisible: false,
+                    visible: Boolean(paneFlags.vwap)
+                }, 0);
+                const ema9Series = chart.addSeries(LWC.LineSeries, {
+                    color: '#22d3ee',
+                    lineWidth: 2,
+                    priceLineVisible: false,
+                    lastValueVisible: false,
+                    crosshairMarkerVisible: false,
+                    visible: Boolean(paneFlags.ema921)
+                }, 0);
+                const ema21Series = chart.addSeries(LWC.LineSeries, {
+                    color: '#c084fc',
+                    lineWidth: 2,
+                    priceLineVisible: false,
+                    lastValueVisible: false,
+                    crosshairMarkerVisible: false,
+                    visible: Boolean(paneFlags.ema921)
+                }, 0);
+                const bbUpperSeries = chart.addSeries(LWC.LineSeries, {
+                    color: light ? '#0284c7' : '#38bdf8',
+                    lineWidth: 1.5,
+                    priceLineVisible: false,
+                    lastValueVisible: false,
+                    crosshairMarkerVisible: false,
+                    visible: Boolean(paneFlags.squeeze)
+                }, 0);
+                const bbMiddleSeries = chart.addSeries(LWC.LineSeries, {
+                    color: '#f59e0b',
+                    lineWidth: 1,
+                    lineStyle: LWC.LineStyle.Dashed,
+                    priceLineVisible: false,
+                    lastValueVisible: false,
+                    crosshairMarkerVisible: false,
+                    visible: Boolean(paneFlags.squeeze)
+                }, 0);
+                const bbLowerSeries = chart.addSeries(LWC.LineSeries, {
+                    color: light ? '#0284c7' : '#38bdf8',
+                    lineWidth: 1.5,
+                    priceLineVisible: false,
+                    lastValueVisible: false,
+                    crosshairMarkerVisible: false,
+                    visible: Boolean(paneFlags.squeeze)
+                }, 0);
+                const kcUpperSeries = chart.addSeries(LWC.LineSeries, {
+                    color: '#f472b6',
+                    lineWidth: 1.5,
+                    lineStyle: LWC.LineStyle.Dotted,
+                    priceLineVisible: false,
+                    lastValueVisible: false,
+                    crosshairMarkerVisible: false,
+                    visible: Boolean(paneFlags.squeeze)
+                }, 0);
+                const kcLowerSeries = chart.addSeries(LWC.LineSeries, {
+                    color: '#f472b6',
+                    lineWidth: 1.5,
+                    lineStyle: LWC.LineStyle.Dotted,
+                    priceLineVisible: false,
+                    lastValueVisible: false,
+                    crosshairMarkerVisible: false,
+                    visible: Boolean(paneFlags.squeeze)
+                }, 0);
+                createdSeries = {
+                    candles: candleSeries,
+                    vwap: vwapSeries,
+                    ema9: ema9Series,
+                    ema21: ema21Series,
+                    bbUpper: bbUpperSeries,
+                    bbMiddle: bbMiddleSeries,
+                    bbLower: bbLowerSeries,
+                    kcUpper: kcUpperSeries,
+                    kcLower: kcLowerSeries,
+                    adx: null,
+                    rsi: null,
+                    volume: null
+                };
+            } else {
+                const ema20Series = chart.addSeries(LWC.LineSeries, {
+                    color: '#22c55e',
+                    lineWidth: 2,
+                    priceLineVisible: false,
+                    lastValueVisible: false,
+                    crosshairMarkerVisible: false,
+                    visible: Boolean(paneFlags.emaCross)
+                }, 0);
+                const ema60Series = chart.addSeries(LWC.LineSeries, {
+                    color: '#ef4444',
+                    lineWidth: 2,
+                    priceLineVisible: false,
+                    lastValueVisible: false,
+                    crosshairMarkerVisible: false,
+                    visible: Boolean(paneFlags.emaCross)
+                }, 0);
+                const stUpSeries = chart.addSeries(LWC.LineSeries, {
+                    color: '#10b981',
+                    lineWidth: 2,
+                    priceLineVisible: false,
+                    lastValueVisible: false,
+                    crosshairMarkerVisible: false,
+                    visible: Boolean(paneFlags.supertrend)
+                }, 0);
+                const stDownSeries = chart.addSeries(LWC.LineSeries, {
+                    color: '#f43f5e',
+                    lineWidth: 2,
+                    priceLineVisible: false,
+                    lastValueVisible: false,
+                    crosshairMarkerVisible: false,
+                    visible: Boolean(paneFlags.supertrend)
+                }, 0);
+                const vwapSeries = chart.addSeries(LWC.LineSeries, {
+                    color: light ? '#d97706' : '#facc15',
+                    lineWidth: 2,
+                    lineStyle: LWC.LineStyle.Solid,
+                    priceLineVisible: false,
+                    lastValueVisible: false,
+                    crosshairMarkerVisible: false,
+                    visible: Boolean(paneFlags.vwap)
+                }, 0);
+                const bbUpperSeries = chart.addSeries(LWC.LineSeries, {
+                    color: light ? '#0284c7' : '#38bdf8',
+                    lineWidth: 1.5,
+                    priceLineVisible: false,
+                    lastValueVisible: false,
+                    crosshairMarkerVisible: false,
+                    visible: Boolean(paneFlags.bb)
+                }, 0);
+                const bbMiddleSeries = chart.addSeries(LWC.LineSeries, {
+                    color: '#f59e0b',
+                    lineWidth: 1.5,
+                    lineStyle: LWC.LineStyle.Dashed,
+                    priceLineVisible: false,
+                    lastValueVisible: false,
+                    crosshairMarkerVisible: false,
+                    visible: Boolean(paneFlags.bb)
+                }, 0);
+                const bbLowerSeries = chart.addSeries(LWC.LineSeries, {
+                    color: light ? '#0284c7' : '#38bdf8',
+                    lineWidth: 1.5,
+                    priceLineVisible: false,
+                    lastValueVisible: false,
+                    crosshairMarkerVisible: false,
+                    visible: Boolean(paneFlags.bb)
+                }, 0);
+                createdSeries = {
+                    candles: candleSeries,
+                    ema20: ema20Series,
+                    ema60: ema60Series,
+                    stUp: stUpSeries,
+                    stDown: stDownSeries,
+                    vwap: vwapSeries,
+                    bbUpper: bbUpperSeries,
+                    bbMiddle: bbMiddleSeries,
+                    bbLower: bbLowerSeries,
+                    volume: null
+                };
+            }
 
             const overlayLayer = document.createElement('div');
             overlayLayer.className = 'rf-ai-win-layer';
@@ -1981,18 +2353,8 @@
 
             pane.chart = chart;
             pane.volPane = null;
-            pane.series = {
-                candles: candleSeries,
-                ema20: ema20Series,
-                ema60: ema60Series,
-                stUp: stUpSeries,
-                stDown: stDownSeries,
-                vwap: vwapSeries,
-                bbUpper: bbUpperSeries,
-                bbMiddle: bbMiddleSeries,
-                bbLower: bbLowerSeries,
-                volume: null
-            };
+            pane.adxRsiPane = null;
+            pane.series = createdSeries;
             pane.markersPlugin = null;
             pane.pivotLines = [];
             pane.overlayLayer = overlayLayer;
@@ -2009,6 +2371,7 @@
 
             pane.chartHost.addEventListener('mouseleave', () => {
                 if (pane.ohlcHud) pane.ohlcHud.classList.remove('is-visible');
+                pane.lastHudRenderKey = '';
                 pane.lastCrosshairY = null;
                 pane.lastCrosshairPrice = null;
                 if (pane.optAxisChRowEl) pane.optAxisChRowEl.classList.add('hidden');
@@ -2065,21 +2428,81 @@
         syncPaneSignalWindowsDom(pane, analysis.signals, decimals);
     }
 
+    function getPaneCandleStampContext(pane, ocData) {
+        const Engine = window.RfAiChartsEngine;
+        if (!pane || !Engine || typeof Engine.buildCandleOptStampCacheKey !== 'function') return null;
+        const exp = String(ocData?.expiry || ocData?.activeExpiry || pane.ocSyncedExpiry || pane.expiry || '').trim();
+        const key = Engine.buildCandleOptStampCacheKey({
+            chartSymbol: pane.chartSymbol,
+            interval: pane.interval,
+            expiry: exp
+        });
+        if (!pane.stampedCandleOptByTime || pane.stampedCandleOptKey !== key) {
+            pane.stampedCandleOptKey = key;
+            pane.stampedCandleOptByTime = Engine.loadCandleOptionStampMap(key);
+        }
+        return { key, map: pane.stampedCandleOptByTime };
+    }
+
+    function preStampPaneClosedCandles(pane, ocData = null) {
+        const Engine = window.RfAiChartsEngine;
+        if (!pane || !Engine || typeof Engine.resolveStampedCandleAtmOptionOhlc !== 'function') return;
+        const bars = Array.isArray(pane.candles) ? pane.candles : [];
+        if (bars.length === 0) return;
+        const chainData = ocData || getPaneOptionChainData(pane);
+        const ctx = getPaneCandleStampContext(pane, chainData);
+        if (!ctx) return;
+        const lastBar = bars[bars.length - 1];
+        const lastBarTime = Number(lastBar?.time);
+        const mState = String(pane.marketState || state.marketStatesBySym?.[pane.chartSymbol] || '').toUpperCase();
+        const isMarketClosed = mState === 'CLOSED';
+        const liveSpot = (Number.isFinite(Number(pane.livePrice)) && Number(pane.livePrice) > 0)
+            ? Number(pane.livePrice)
+            : Number(lastBar?.close);
+        let didAny = false;
+        for (let i = 0; i < bars.length; i++) {
+            const b = bars[i];
+            const bTime = Number(b?.time);
+            const isClosedBar = isMarketClosed || (Number.isFinite(lastBarTime) && bTime < lastBarTime);
+            const res = Engine.resolveStampedCandleAtmOptionOhlc({
+                bar: b,
+                barTimeSec: bTime,
+                stampMap: ctx.map,
+                stampStorageKey: ctx.key,
+                ocData: chainData,
+                chartSymbol: pane.chartSymbol,
+                liveSpot,
+                ocSymbol: pane.ocSymbol,
+                isClosedBar,
+                persist: false
+            });
+            if (res && res.didStamp) didAny = true;
+        }
+        if (didAny && typeof Engine.saveCandleOptionStampMap === 'function') {
+            Engine.saveCandleOptionStampMap(ctx.key, ctx.map);
+        }
+    }
+
     function updatePaneOhlcHud(pane, param) {
         const hud = pane?.ohlcHud;
         if (!hud) return;
         if (!param || !param.time || !param.point || param.point.x < 0 || param.point.y < 0) {
             hud.classList.remove('is-visible');
+            pane.lastHudRenderKey = '';
             return;
         }
         const seriesBar = param.seriesData && pane.series?.candles ? param.seriesData.get(pane.series.candles) : null;
         const tSec = typeof param.time === 'number' ? param.time : Number(param.time);
-        const bar = (seriesBar && Number.isFinite(Number(seriesBar.open)) && Number.isFinite(Number(seriesBar.close)))
-            ? seriesBar
-            : (Number.isFinite(tSec) && pane.candleByTime ? pane.candleByTime.get(tSec) : null);
+        const storedBar = Number.isFinite(tSec) && pane.candleByTime ? pane.candleByTime.get(tSec) : null;
+        const bar = storedBar || (
+            (seriesBar && Number.isFinite(Number(seriesBar.open)) && Number.isFinite(Number(seriesBar.close)))
+                ? seriesBar
+                : null
+        );
 
         if (!bar || !Number.isFinite(Number(bar.open)) || !Number.isFinite(Number(bar.high)) || !Number.isFinite(Number(bar.low)) || !Number.isFinite(Number(bar.close))) {
             hud.classList.remove('is-visible');
+            pane.lastHudRenderKey = '';
             return;
         }
 
@@ -2094,28 +2517,109 @@
         const sign = diff >= 0 ? '+' : '';
         const timeStr = fmtHoverDateTime(tSec, pane.interval);
 
+        const Engine = window.RfAiChartsEngine;
+        let atmOhlc = null;
+        if (Engine && (typeof Engine.resolveStampedCandleAtmOptionOhlc === 'function' || typeof Engine.computeCandleAtmOptionOhlc === 'function')) {
+            const ocData = getPaneOptionChainData(pane);
+            const lastBar = Array.isArray(pane.candles) && pane.candles.length ? pane.candles[pane.candles.length - 1] : null;
+            const mState = String(pane.marketState || state.marketStatesBySym?.[pane.chartSymbol] || '').toUpperCase();
+            const isClosedBar = mState === 'CLOSED' || !lastBar || tSec < Number(lastBar.time);
+            const liveSpot = (Number.isFinite(Number(pane.livePrice)) && Number(pane.livePrice) > 0)
+                ? Number(pane.livePrice)
+                : (lastBar ? Number(lastBar.close) : null);
+
+            if (typeof Engine.resolveStampedCandleAtmOptionOhlc === 'function') {
+                const ctx = getPaneCandleStampContext(pane, ocData);
+                const resolved = Engine.resolveStampedCandleAtmOptionOhlc({
+                    bar: { open: o, high: h, low: l, close: c },
+                    barTimeSec: tSec,
+                    stampMap: ctx?.map || null,
+                    stampStorageKey: ctx?.key || '',
+                    ocData,
+                    chartSymbol: pane.chartSymbol,
+                    liveSpot,
+                    ocSymbol: pane.ocSymbol,
+                    isClosedBar,
+                    persist: isClosedBar
+                });
+                atmOhlc = resolved?.stampedOhlc || null;
+            } else {
+                atmOhlc = Engine.computeCandleAtmOptionOhlc(
+                    { open: o, high: h, low: l, close: c },
+                    ocData,
+                    pane.chartSymbol,
+                    liveSpot,
+                    pane.ocSymbol
+                );
+            }
+        }
+
+        const renderKey = `${tSec}|${o}|${h}|${l}|${c}|${atmOhlc ? `${atmOhlc.atmStrike}|${atmOhlc.ce.open}|${atmOhlc.ce.high}|${atmOhlc.ce.low}|${atmOhlc.ce.close}|${atmOhlc.pe.open}|${atmOhlc.pe.high}|${atmOhlc.pe.low}|${atmOhlc.pe.close}` : 'noopt'}`;
+        if (pane.lastHudRenderKey === renderKey && hud.classList.contains('is-visible')) {
+            return;
+        }
+        pane.lastHudRenderKey = renderKey;
+
+        let atmOptHtml = '';
+        if (atmOhlc && atmOhlc.ce && atmOhlc.pe) {
+            const od = atmOhlc.optDecimals;
+            const ceCls = atmOhlc.ce.diff >= 0 ? 'is-up' : 'is-down';
+            const peCls = atmOhlc.pe.diff >= 0 ? 'is-up' : 'is-down';
+            const ceSign = atmOhlc.ce.diff >= 0 ? '+' : '';
+            const peSign = atmOhlc.pe.diff >= 0 ? '+' : '';
+            const expTag = atmOhlc.expiryTag ? `<span class="aic-ohlc-exp-badge">${escapeHtml(atmOhlc.expiryTag)}</span>` : '';
+            atmOptHtml = `
+                <div class="aic-ohlc-opt-block">
+                    <div class="aic-ohlc-opt-row is-ce">
+                        <span class="aic-ohlc-opt-tag is-ce">ATM ${escapeHtml(atmOhlc.strikeFormatted)} CE</span>
+                        <span class="aic-ohlc-item"><em>O</em><strong>₹${fmtNum(atmOhlc.ce.open, od)}</strong></span>
+                        <span class="aic-ohlc-item"><em>H</em><strong>₹${fmtNum(atmOhlc.ce.high, od)}</strong></span>
+                        <span class="aic-ohlc-item"><em>L</em><strong>₹${fmtNum(atmOhlc.ce.low, od)}</strong></span>
+                        <span class="aic-ohlc-item"><em>C</em><strong class="${ceCls}">₹${fmtNum(atmOhlc.ce.close, od)}</strong></span>
+                        <span class="aic-ohlc-chg ${ceCls}">${ceSign}${fmtNum(atmOhlc.ce.diff, od)}</span>
+                        ${expTag}
+                    </div>
+                    <div class="aic-ohlc-opt-row is-pe">
+                        <span class="aic-ohlc-opt-tag is-pe">ATM ${escapeHtml(atmOhlc.strikeFormatted)} PE</span>
+                        <span class="aic-ohlc-item"><em>O</em><strong>₹${fmtNum(atmOhlc.pe.open, od)}</strong></span>
+                        <span class="aic-ohlc-item"><em>H</em><strong>₹${fmtNum(atmOhlc.pe.high, od)}</strong></span>
+                        <span class="aic-ohlc-item"><em>L</em><strong>₹${fmtNum(atmOhlc.pe.low, od)}</strong></span>
+                        <span class="aic-ohlc-item"><em>C</em><strong class="${peCls}">₹${fmtNum(atmOhlc.pe.close, od)}</strong></span>
+                        <span class="aic-ohlc-chg ${peCls}">${peSign}${fmtNum(atmOhlc.pe.diff, od)}</span>
+                    </div>
+                </div>
+            `;
+        }
+
         hud.innerHTML = `
-            <span class="aic-ohlc-time">${escapeHtml(timeStr)}</span>
-            <span class="aic-ohlc-item"><em>O</em><strong>${fmtNum(o, decimals)}</strong></span>
-            <span class="aic-ohlc-item"><em>H</em><strong>${fmtNum(h, decimals)}</strong></span>
-            <span class="aic-ohlc-item"><em>L</em><strong>${fmtNum(l, decimals)}</strong></span>
-            <span class="aic-ohlc-item"><em>C</em><strong class="${upCls}">${fmtNum(c, decimals)}</strong></span>
-            <span class="aic-ohlc-chg ${upCls}">${sign}${fmtNum(diff, decimals)} (${sign}${pct.toFixed(2)}%)</span>
+            <div class="aic-ohlc-spot-row">
+                <span class="aic-ohlc-time">${escapeHtml(timeStr)}</span>
+                <span class="aic-ohlc-item"><em>O</em><strong>${fmtNum(o, decimals)}</strong></span>
+                <span class="aic-ohlc-item"><em>H</em><strong>${fmtNum(h, decimals)}</strong></span>
+                <span class="aic-ohlc-item"><em>L</em><strong>${fmtNum(l, decimals)}</strong></span>
+                <span class="aic-ohlc-item"><em>C</em><strong class="${upCls}">${fmtNum(c, decimals)}</strong></span>
+                <span class="aic-ohlc-chg ${upCls}">${sign}${fmtNum(diff, decimals)} <span class="aic-ohlc-pct">(${sign}${pct.toFixed(2)}%)</span></span>
+            </div>
+            ${atmOptHtml}
         `;
         hud.classList.add('is-visible');
     }
 
     function syncPaneOptionalOverlays(pane, analysis = null) {
         const LWC = window.LightweightCharts;
-        const Engine = window.RfAiChartsEngine;
+        const Engine = isDigital ? window.RfAiDigitalEngine : window.RfAiChartsEngine;
         if (!LWC || !Engine || !pane || !pane.chart || !pane.series || !Array.isArray(pane.candles) || pane.candles.length === 0) {
             return;
         }
 
         const flags = getEffectivePaneIndicators(pane);
-        const data = typeof Engine.buildOptionalIndicatorSeriesData === 'function'
-            ? Engine.buildOptionalIndicatorSeriesData(pane.candles, analysis?.indicators || null, flags)
-            : null;
+        const data = isDigital
+            ? (typeof Engine.buildDigitalIndicatorSeriesData === 'function'
+                ? Engine.buildDigitalIndicatorSeriesData(pane.candles, analysis?.indicators || null, flags)
+                : null)
+            : (typeof Engine.buildOptionalIndicatorSeriesData === 'function'
+                ? Engine.buildOptionalIndicatorSeriesData(pane.candles, analysis?.indicators || null, flags)
+                : null);
         if (!data) return;
 
         const applyLine = (series, visible, points) => {
@@ -2126,69 +2630,137 @@
             } catch (_) {}
         };
 
-        applyLine(pane.series.ema20, flags.emaCross, data.ema20);
-        applyLine(pane.series.ema60, flags.emaCross, data.ema60);
-        applyLine(pane.series.stUp, flags.supertrend, data.stUp);
-        applyLine(pane.series.stDown, flags.supertrend, data.stDown);
-        applyLine(pane.series.vwap, flags.vwap, data.vwap);
-        applyLine(pane.series.bbUpper, flags.bb, data.bbUpper);
-        applyLine(pane.series.bbMiddle, flags.bb, data.bbMiddle);
-        applyLine(pane.series.bbLower, flags.bb, data.bbLower);
+        let subPaneToggled = false;
+        const removeSubPaneSafely = (targetPaneObj) => {
+            if (!targetPaneObj || typeof pane.chart.removePane !== 'function') return;
+            try {
+                const panes = typeof pane.chart.panes === 'function' ? pane.chart.panes() : [];
+                const idx = panes.indexOf(targetPaneObj);
+                if (idx > 0) pane.chart.removePane(idx);
+            } catch (_) {}
+        };
 
-        // Sync Pivot Table price lines (P / R1-R3 / S1-S3) on candle series
-        if (Array.isArray(pane.pivotLines) && pane.pivotLines.length > 0 && pane.series.candles) {
-            pane.pivotLines.forEach(pl => {
-                try { pane.series.candles.removePriceLine(pl); } catch (_) {}
-            });
-            pane.pivotLines = [];
-        }
-        if (flags.pivot && Array.isArray(data.pivots) && data.pivots.length > 0 && pane.series.candles) {
-            data.pivots.forEach(pDef => {
+        if (isDigital) {
+            applyLine(pane.series.vwap, flags.vwap, data.vwap);
+            applyLine(pane.series.ema9, flags.ema921, data.ema9);
+            applyLine(pane.series.ema21, flags.ema921, data.ema21);
+            applyLine(pane.series.bbUpper, flags.squeeze, data.bbUpper);
+            applyLine(pane.series.bbMiddle, flags.squeeze, data.bbMiddle);
+            applyLine(pane.series.bbLower, flags.squeeze, data.bbLower);
+            applyLine(pane.series.kcUpper, flags.squeeze, data.kcUpper);
+            applyLine(pane.series.kcLower, flags.squeeze, data.kcLower);
+
+            // Dynamic ADX(14) + RSI(14) oscillator sub-pane
+            const wantOscPane = Boolean(flags.adxRsi);
+            if (wantOscPane && !pane.adxRsiPane) {
                 try {
-                    const pl = pane.series.candles.createPriceLine({
-                        price: pDef.price,
-                        color: pDef.color,
-                        lineWidth: pDef.width || 1,
-                        lineStyle: pDef.style === 'solid' ? LWC.LineStyle.Solid : LWC.LineStyle.Dashed,
-                        axisLabelVisible: true,
-                        title: pDef.title
+                    const oscPane = pane.chart.addPane();
+                    const ch = pane.chartHost ? Math.max(260, pane.chartHost.clientHeight || 380) : 380;
+                    try { oscPane.setHeight(Math.max(54, Math.round(ch * 0.16))); } catch (_) {}
+                    const adxSeries = oscPane.addSeries(LWC.LineSeries, {
+                        color: '#fbbf24',
+                        lineWidth: 2,
+                        priceLineVisible: false,
+                        lastValueVisible: true,
+                        title: 'ADX'
                     });
-                    pane.pivotLines.push(pl);
+                    const rsiSeries = oscPane.addSeries(LWC.LineSeries, {
+                        color: '#a855f7',
+                        lineWidth: 1.5,
+                        priceLineVisible: false,
+                        lastValueVisible: true,
+                        title: 'RSI'
+                    });
+                    try {
+                        adxSeries.createPriceLine({ price: 22, color: 'rgba(251,191,36,0.55)', lineWidth: 1, lineStyle: LWC.LineStyle.Dashed, axisLabelVisible: false, title: 'ADX 22' });
+                        rsiSeries.createPriceLine({ price: 60, color: 'rgba(34,197,94,0.45)', lineWidth: 1, lineStyle: LWC.LineStyle.Dotted, axisLabelVisible: false, title: '60' });
+                        rsiSeries.createPriceLine({ price: 40, color: 'rgba(239,68,68,0.45)', lineWidth: 1, lineStyle: LWC.LineStyle.Dotted, axisLabelVisible: false, title: '40' });
+                    } catch (_) {}
+                    pane.series.adx = adxSeries;
+                    pane.series.rsi = rsiSeries;
+                    pane.adxRsiPane = oscPane;
+                    subPaneToggled = true;
                 } catch (_) {}
-            });
+            } else if (!wantOscPane && pane.adxRsiPane) {
+                try {
+                    const prevRange = pane.chart.timeScale().getVisibleLogicalRange();
+                    try { if (pane.series.adx) pane.chart.removeSeries(pane.series.adx); } catch (_) {}
+                    try { if (pane.series.rsi) pane.chart.removeSeries(pane.series.rsi); } catch (_) {}
+                    removeSubPaneSafely(pane.adxRsiPane);
+                    pane.series.adx = null;
+                    pane.series.rsi = null;
+                    pane.adxRsiPane = null;
+                    subPaneToggled = true;
+                    if (prevRange) {
+                        try { pane.chart.timeScale().setVisibleLogicalRange(prevRange); } catch (_) {}
+                    }
+                } catch (_) {}
+            }
+            if (wantOscPane && pane.series.adx && pane.series.rsi) {
+                try {
+                    pane.series.adx.setData(data.adx);
+                    pane.series.rsi.setData(data.rsi);
+                } catch (_) {}
+            }
+        } else {
+            applyLine(pane.series.ema20, flags.emaCross, data.ema20);
+            applyLine(pane.series.ema60, flags.emaCross, data.ema60);
+            applyLine(pane.series.stUp, flags.supertrend, data.stUp);
+            applyLine(pane.series.stDown, flags.supertrend, data.stDown);
+            applyLine(pane.series.vwap, flags.vwap, data.vwap);
+            applyLine(pane.series.bbUpper, flags.bb, data.bbUpper);
+            applyLine(pane.series.bbMiddle, flags.bb, data.bbMiddle);
+            applyLine(pane.series.bbLower, flags.bb, data.bbLower);
+
+            // Sync Pivot Table price lines (P / R1-R3 / S1-S3) on candle series
+            if (Array.isArray(pane.pivotLines) && pane.pivotLines.length > 0 && pane.series.candles) {
+                pane.pivotLines.forEach(pl => {
+                    try { pane.series.candles.removePriceLine(pl); } catch (_) {}
+                });
+                pane.pivotLines = [];
+            }
+            if (flags.pivot && Array.isArray(data.pivots) && data.pivots.length > 0 && pane.series.candles) {
+                data.pivots.forEach(pDef => {
+                    try {
+                        const pl = pane.series.candles.createPriceLine({
+                            price: pDef.price,
+                            color: pDef.color,
+                            lineWidth: pDef.width || 1,
+                            lineStyle: pDef.style === 'solid' ? LWC.LineStyle.Solid : LWC.LineStyle.Dashed,
+                            axisLabelVisible: true,
+                            title: pDef.title
+                        });
+                        pane.pivotLines.push(pl);
+                    } catch (_) {}
+                });
+            }
         }
 
         // Dynamic Volume sub-pane (created ONLY when Volume is ON; cleanly removed when OFF so candles get full height)
         const hasVol = pane.candles.some(c => Number(c.volume) > 0);
         const wantVolPane = Boolean(flags.volume && hasVol);
-        let volumePaneToggled = false;
 
         if (wantVolPane && !pane.series.volume) {
             try {
                 const volPane = pane.chart.addPane();
                 const ch = pane.chartHost ? Math.max(260, pane.chartHost.clientHeight || 380) : 380;
-                try { volPane.setHeight(Math.max(46, Math.round(ch * 0.16))); } catch (_) {}
+                try { volPane.setHeight(Math.max(44, Math.round(ch * 0.14))); } catch (_) {}
                 pane.series.volume = volPane.addSeries(LWC.HistogramSeries, {
                     priceFormat: { type: 'volume' },
                     priceLineVisible: false,
                     lastValueVisible: false
                 });
                 pane.volPane = volPane;
-                volumePaneToggled = true;
+                subPaneToggled = true;
             } catch (_) {}
         } else if (!wantVolPane && pane.series.volume) {
             try {
                 const prevRange = pane.chart.timeScale().getVisibleLogicalRange();
                 try { pane.chart.removeSeries(pane.series.volume); } catch (_) {}
-                if (typeof pane.chart.removePane === 'function') {
-                    const panes = typeof pane.chart.panes === 'function' ? pane.chart.panes() : [];
-                    if (panes.length > 1) {
-                        pane.chart.removePane(panes.length - 1);
-                    }
-                }
+                removeSubPaneSafely(pane.volPane);
                 pane.series.volume = null;
                 pane.volPane = null;
-                volumePaneToggled = true;
+                subPaneToggled = true;
                 if (prevRange) {
                     try { pane.chart.timeScale().setVisibleLogicalRange(prevRange); } catch (_) {}
                 }
@@ -2203,13 +2775,13 @@
 
         syncPaneIndicatorControlsUi(pane);
 
-        if (volumePaneToggled) {
+        if (subPaneToggled) {
             requestAnimationFrame(() => schedulePaneOverlayReposition(pane));
         }
     }
 
     function syncOptionalIndicatorControlsUi() {
-        document.querySelectorAll('.aic-ind-toggle[data-aic-ind]').forEach(cb => {
+        scopeQueryAll('.aic-ind-toggle[data-aic-ind]').forEach(cb => {
             const key = cb.dataset.aicInd;
             const enabled = Boolean(state.indicators[key]);
             cb.checked = enabled;
@@ -2217,14 +2789,14 @@
             if (wrap) wrap.classList.toggle('is-active', enabled);
         });
         const allOn = OPTIONAL_IND_KEYS.every(k => Boolean(state.indicators[k]));
-        ['aic-ind-toggle-all-btn', 'aic-fs-toggle-all-btn'].forEach(btnId => {
+        [elId('ind-toggle-all-btn'), elId('fs-toggle-all-btn')].forEach(btnId => {
             const allBtn = document.getElementById(btnId);
             if (!allBtn) return;
             allBtn.classList.toggle('is-clear', allOn);
             allBtn.dataset.i18n = allOn ? 'aic_ind_all_off' : 'aic_ind_all_on';
             allBtn.textContent = tr(allOn ? 'aic_ind_all_off' : 'aic_ind_all_on');
         });
-        ['aic-ind-my-picks-btn', 'aic-fs-my-picks-btn'].forEach(btnId => {
+        [elId('ind-my-picks-btn'), elId('fs-my-picks-btn')].forEach(btnId => {
             const mpBtn = document.getElementById(btnId);
             if (mpBtn) mpBtn.textContent = tr('aic_ind_my_picks');
         });
@@ -2300,11 +2872,25 @@
         const masterEl = pane.el.querySelector('.aic-ind-chip.is-ai-master');
         const winRateEl = pane.el.querySelector('.aic-ind-chip.is-ai-winrate');
         const ruleEl = pane.el.querySelector('.aic-ind-chip.is-rule');
+        const gateEl = pane.el.querySelector('.aid-gate-strip');
 
         if (masterEl) {
-            masterEl.textContent = `AI Expert (${pane.interval.toUpperCase()}): ${bias.strengthTier}`;
+            masterEl.textContent = isDigital
+                ? `AI DIGITAL (${pane.interval.toUpperCase()}): ${bias.strengthTier}`
+                : `AI Expert (${pane.interval.toUpperCase()}): ${bias.strengthTier}`;
             masterEl.className = 'aic-ind-chip is-ai-master ' +
                 (bias.direction === 'BUY' ? 'is-bull' : (bias.direction === 'SELL' ? 'is-bear' : 'is-neutral'));
+        }
+        if (isDigital && gateEl && analysis.snapshot) {
+            const sn = analysis.snapshot;
+            const adxTxt = sn.adx !== null ? `ADX ${sn.adx}${sn.adxRising ? '↑' : ''}` : 'ADX --';
+            const rsiTxt = sn.rsi !== null ? `RSI ${sn.rsi}` : 'RSI --';
+            const sqzTxt = sn.squeezeState === 'UP' ? 'SQZ↑' : (sn.squeezeState === 'DOWN' ? 'SQZ↓' : (sn.squeezeState === 'SQUEEZE' ? 'SQZ ON' : 'SQZ'));
+            const extraTxt = sn.volSpikeRequired
+                ? (sn.volRatio !== null ? `Vol ${sn.volRatio}x(≥1.5x)` : 'Vol≥1.5x')
+                : (sn.isIndex ? 'ATR SL' : '');
+            gateEl.textContent = `VWAP ${sn.vwapBias} · EMA ${sn.emaBias} · ${sqzTxt} · ${adxTxt} · ${rsiTxt}${extraTxt ? ' · ' + extraTxt : ''}`;
+            gateEl.className = 'aic-ind-chip aid-gate-strip ' + (sn.allPassed ? 'is-pass' : '');
         }
         if (winRateEl) {
             const resolved = st.targetHit + st.slHit;
@@ -2320,7 +2906,8 @@
         if (ledger) {
             const sigs = analysis.signals || [];
             if (sigs.length === 0) {
-                ledger.innerHTML = `<span class="aic-ledger-empty">${escapeHtml(tr('aic_ledger_empty', { min: bandMin, max: bandMax }))}</span>`;
+                const emptyKey = isDigital ? 'aid_ledger_empty' : 'aic_ledger_empty';
+                ledger.innerHTML = `<span class="aic-ledger-empty">${escapeHtml(tr(emptyKey, { min: bandMin, max: bandMax }))}</span>`;
             } else {
                 const recent = sigs.slice(-4).reverse();
                 ledger.innerHTML = recent.map(s => {
@@ -2354,7 +2941,7 @@
     // AM/PM Time + Option Entry Price + Standout Points Targeted + Tgt 1/2 +
     // Sl 1/2 + Results: Target 1 / Target 2 Achieved [Green] / SL [Red])
     // =========================================================================
-    function createAiSignalCardElement(pane, sig, decimals) {
+    function createAiSignalCardElement(pane, sig, decimals, precomputedPlan = null) {
         const card = document.createElement('div');
         const isBuy = sig.direction === 'BUY';
         const statusCls = sig.status === 'TARGET_HIT'
@@ -2372,7 +2959,7 @@
             tierLabel = window.RfI18n.translateText(tierLabel);
         }
 
-        const plan = getSignalOptionPlan(pane, sig);
+        const plan = precomputedPlan || getSignalOptionPlan(pane, sig);
         const pDec = plan ? plan.optDecimals : decimals;
         const pfx = plan ? '₹' : '';
 
@@ -2401,12 +2988,30 @@
             ? `<svg class="rf-ai-dir-svg" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3L21 14H15.5V21H8.5V14H3L12 3Z" fill="currentColor"/></svg>`
             : `<svg class="rf-ai-dir-svg" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 21L3 10H8.5V3H15.5V10H21L12 21Z" fill="currentColor"/></svg>`;
 
+        const sigIdStr = String(sig.id || '');
+        const aicMasterId = sigIdStr.startsWith('AIC_') ? sigIdStr : `AIC_${sigIdStr}`;
+        const isMasterCard = Boolean(
+            sig.isMasterCall ||
+            (window.__aidMasterCallIds && (
+                window.__aidMasterCallIds.has(sigIdStr) ||
+                (!isDigital && window.__aidMasterCallIds.has(aicMasterId))
+            ))
+        );
+        if (isMasterCard) {
+            card.classList.add('is-master-call');
+        }
+        const masterChipHtml = isMasterCard
+            ? `<span class="rf-ai-master-chip" title="Master Call — Highest Profit Point Potential & AI Charts All-Indicators Confluence">★ MASTER CALL</span>`
+            : '';
+        const possVal = Number.isFinite(Number(sig.possibilityPct)) ? Math.round(Number(sig.possibilityPct)) : (sig.strengthScore || sig.confidence || 75);
+
         const optBarHtml = plan
             ? `<div class="rf-ai-win-optbar">` +
                 `<span class="rf-ai-opt-tag ${isBuy ? 'is-ce' : 'is-pe'}">${escapeHtml(isBuy ? tr('aic_sig_atm_call') : tr('aic_sig_atm_put'))}${plan.expiryTag ? `<em class="rf-ai-opt-exp">${escapeHtml(plan.expiryTag)}</em>` : ''}</span>` +
                 `<strong class="rf-ai-opt-contract">${escapeHtml(plan.contractLabel)}</strong>` +
+                `${masterChipHtml}` +
               `</div>`
-            : '';
+            : (masterChipHtml ? `<div class="rf-ai-win-optbar">${masterChipHtml}</div>` : '');
 
         const inner = document.createElement('div');
         inner.className = 'rf-ai-win-inner';
@@ -2418,7 +3023,7 @@
                 </span>
                 <span class="rf-ai-win-head-meta">
                     <span class="rf-ai-win-time" title="${escapeHtml(tr('aic_sig_time'))}">${escapeHtml(sigTimeStr)}</span>
-                    <span class="rf-ai-win-status">${sig.strengthScore || sig.confidence || 75}%</span>
+                    <span class="rf-ai-win-status" title="Target Possibility (%)">${possVal}%</span>
                 </span>
             </div>
             ${optBarHtml}
@@ -2426,31 +3031,127 @@
                 <div class="rf-ai-win-row is-entry"><span>${escapeHtml(tr('aic_sig_entry_price'))}:</span><strong>${pfx}${fmtNum(entry, pDec)}</strong></div>
                 <div class="rf-ai-win-row is-pts"><span>${escapeHtml(tr('aic_sig_pts_targeted'))}:</span><strong>${escapeHtml(ptsText)}</strong></div>
             </div>
-            <div class="rf-ai-win-sec is-target-sec rf-ai-win-pair-grid">
-                <div class="rf-ai-win-row is-target"><span>${escapeHtml(tr('aic_sig_tgt1'))}:</span><strong>${pfx}${fmtNum(t1, pDec)}</strong></div>
-                <div class="rf-ai-win-row is-target is-col2"><span>${escapeHtml(tr('aic_sig_tgt2'))}:</span><strong>${pfx}${fmtNum(t2, pDec)}</strong></div>
-            </div>
-            <div class="rf-ai-win-sec is-sl-sec rf-ai-win-pair-grid">
-                <div class="rf-ai-win-row is-sl"><span>${escapeHtml(tr('aic_sig_sl1'))}:</span><strong>${pfx}${fmtNum(s1, pDec)}</strong></div>
-                <div class="rf-ai-win-row is-sl is-col2"><span>${escapeHtml(tr('aic_sig_sl2'))}:</span><strong>${pfx}${fmtNum(s2, pDec)}</strong></div>
+            <div class="rf-ai-win-sec rf-ai-win-tgt-sl-grid">
+                <div class="rf-ai-win-col is-tgt-col">
+                    <div class="rf-ai-win-row is-target"><span>${escapeHtml(tr('aic_sig_tgt1'))}:</span><strong>${pfx}${fmtNum(t1, pDec)}</strong></div>
+                    <div class="rf-ai-win-row is-target"><span>${escapeHtml(tr('aic_sig_tgt2'))}:</span><strong>${pfx}${fmtNum(t2, pDec)}</strong></div>
+                </div>
+                <div class="rf-ai-win-col is-sl-col">
+                    <div class="rf-ai-win-row is-sl"><span>${escapeHtml(tr('aic_sig_sl1'))}:</span><strong>${pfx}${fmtNum(s1, pDec)}</strong></div>
+                    <div class="rf-ai-win-row is-sl"><span>${escapeHtml(tr('aic_sig_sl2'))}:</span><strong>${pfx}${fmtNum(s2, pDec)}</strong></div>
+                </div>
             </div>
             <div class="rf-ai-win-sec is-result-sec">
                 <div class="rf-ai-win-row is-result"><span>${escapeHtml(tr('aic_sig_results'))}:</span><strong class="rf-ai-win-res-val">${escapeHtml(resultLabel)}</strong></div>
             </div>
         `;
         card.appendChild(inner);
+
+        // Enable moving/dragging suggestion cards by clicking and dragging anywhere on the card
+        card.addEventListener('pointerdown', (ev) => {
+            if (ev.target.closest('select, button, input')) return;
+            ev.stopPropagation();
+            const startX = ev.clientX;
+            const startY = ev.clientY;
+            const currentTransform = card.style.transform;
+            const match = currentTransform.match(/translate3d\(([-\d.]+)px,\s*([-\d.]+)px/);
+            const initLeft = match ? parseFloat(match[1]) : card.offsetLeft;
+            const initTop = match ? parseFloat(match[2]) : card.offsetTop;
+            card.classList.add('is-dragging');
+
+            const onMove = (mEv) => {
+                const dx = mEv.clientX - startX;
+                const dy = mEv.clientY - startY;
+                const nextLeft = initLeft + dx;
+                const nextTop = initTop + dy;
+                card.style.transform = `translate3d(${Math.round(nextLeft)}px, ${Math.round(nextTop)}px, 0)`;
+                if (!pane.customCardPosBySigId) pane.customCardPosBySigId = new Map();
+                pane.customCardPosBySigId.set(sig.id, { left: nextLeft, top: nextTop });
+                schedulePaneOverlayReposition(pane);
+            };
+            const onUp = () => {
+                card.classList.remove('is-dragging');
+                window.removeEventListener('pointermove', onMove);
+                window.removeEventListener('pointerup', onUp);
+            };
+            window.addEventListener('pointermove', onMove);
+            window.addEventListener('pointerup', onUp);
+        });
+
         return card;
     }
 
     function syncPaneSignalWindowsDom(pane, signals, decimals) {
         if (!pane || !pane.overlayLayer) return;
         const list = Array.isArray(signals) ? signals : [];
+        let visible = list.length > 60 ? list.slice(-60) : list;
         const lang = window.RfI18n?.getLang?.() || 'en';
         const ocVer = pane.ocReadyVersion || 0;
-        const sigHash = `${lang}||oc${ocVer}||` + list.map(s => `${s.id}:${s.status}:${s.targetHitLevel || (s.tgt2Hit ? 2 : 0)}`).join('|');
+
+        const planBySigId = new Map();
+        const sigHashParts = [];
+        for (let i = 0; i < visible.length; i++) {
+            const s = visible[i];
+            const plan = getSignalOptionPlan(pane, s);
+            if (plan) planBySigId.set(s.id, plan);
+            const planKey = plan
+                ? `${plan.contractLabel}|${plan.optEntry}|${plan.expiryTag || ''}|${plan.isLiveOc ? 1 : 0}`
+                : 'noplan';
+            sigHashParts.push(`${s.id}:${s.status}:${s.targetHitLevel || (s.tgt2Hit ? 2 : 0)}:${s.outcomeTime || ''}:${planKey}`);
+        }
+        const sigHash = `${lang}||e${aidLedgerResetEpoch}||tf${pane.interval || '5m'}||oc${ocVer}||${list.length}||` + sigHashParts.join('|');
+
+        // Enrich AI Charts signals with live Possibility (%) & AI CHARTS indicator score for unified ledger parity
+        // Note: generateAiChartSignals returns Object.freeze() signal objects — clone instead of mutating in place.
+        const DigitalApi = window.RfAiDigitalEngine;
+        if (!isDigital && visible.length > 0 && DigitalApi && typeof DigitalApi.computeSignalTargetPossibility === 'function' && pane.candles.length > 0) {
+            const aiInd = typeof DigitalApi.computeAiChartsIndicatorArrays === 'function'
+                ? DigitalApi.computeAiChartsIndicatorArrays(pane.candles)
+                : null;
+            const curSpot = (Number.isFinite(Number(pane.livePrice)) && Number(pane.livePrice) > 0)
+                ? Number(pane.livePrice)
+                : Number(pane.candles[pane.candles.length - 1]?.close || 0);
+            visible = visible.map(s => {
+                const conf = typeof DigitalApi.evaluateAiChartsConfluenceForSignal === 'function'
+                    ? DigitalApi.evaluateAiChartsConfluenceForSignal(s, pane.candles, aiInd, curSpot)
+                    : { score: 70, alignedCount: 5, totalCount: 8 };
+                const pRes = DigitalApi.computeSignalTargetPossibility({
+                    sig: s,
+                    candles: pane.candles,
+                    ind: null,
+                    aiChartsConfluence: conf,
+                    currentPrice: curSpot
+                });
+                return {
+                    ...s,
+                    possibilityPct: pRes.possibilityPct,
+                    aiChartsScore: conf.score,
+                    aiChartsAligned: conf.alignedCount,
+                    aiChartsTotal: conf.totalCount
+                };
+            });
+        }
+
+        // Always keep AI DIGITAL LIST synced with BOTH AI DIGITAL and AI CHARTS Suggestion Windows
+        if (visible.length > 0 && pane.lastLedgerSyncSig !== sigHash) {
+            pane.lastLedgerSyncSig = sigHash;
+            recordAiDigitalSignalsForLedger(
+                pane.ocSymbol || pane.chartSymbol,
+                visible,
+                planBySigId,
+                {
+                    source: isDigital ? 'ai_digital' : 'ai_charts',
+                    interval: pane.interval || '5m',
+                    decimals,
+                    silent: !pane.hasRecordedInitialLedger
+                }
+            );
+            pane.hasRecordedInitialLedger = true;
+        }
 
         if (pane.lastSignalSig === sigHash) {
             schedulePaneOverlayReposition(pane);
+            if (pane.pendingFocusSignal) applyPendingFocusSignal(pane);
             return;
         }
         pane.lastSignalSig = sigHash;
@@ -2464,10 +3165,9 @@
         pane.overlayLayer.appendChild(svg);
         pane.leaderSvg = svg;
 
-        const visible = list.length > 60 ? list.slice(-60) : list;
         const frag = document.createDocumentFragment();
         visible.forEach(s => {
-            const el = createAiSignalCardElement(pane, s, decimals);
+            const el = createAiSignalCardElement(pane, s, decimals, planBySigId.get(s.id) || null);
             const sid = String(s.id || '');
             el.addEventListener('mouseenter', () => {
                 pane.hoveredSigId = sid;
@@ -2488,6 +3188,79 @@
         });
         pane.overlayLayer.appendChild(frag);
         schedulePaneOverlayReposition(pane);
+        if (pane.pendingFocusSignal) {
+            applyPendingFocusSignal(pane);
+        }
+    }
+
+    function applyPendingFocusSignal(pane) {
+        const req = pane?.pendingFocusSignal;
+        if (!req || !pane.chart || !Array.isArray(pane.candles) || pane.candles.length === 0) return;
+        if (Date.now() - (req.requestedAt || 0) > 15000) {
+            pane.pendingFocusSignal = null;
+            return;
+        }
+        const targetSigId = String(req.sigId || '').replace(/^AIC_/, '');
+        const targetSec = Number(req.signalTimeSec) || 0;
+
+        // Find matching signal record in this pane
+        let matchedRec = null;
+        const recs = Array.isArray(pane.signalRecords) ? pane.signalRecords : [];
+        if (targetSigId) {
+            matchedRec = recs.find(r => String(r?.sig?.id || '') === targetSigId) || null;
+        }
+        if (!matchedRec && targetSec > 0) {
+            let bestDiff = Infinity;
+            for (let i = 0; i < recs.length; i++) {
+                const diff = Math.abs((Number(recs[i]?.sig?.signalTime) || 0) - targetSec);
+                if (diff <= 300 && diff < bestDiff) {
+                    bestDiff = diff;
+                    matchedRec = recs[i];
+                }
+            }
+        }
+
+        const focusTime = Number(matchedRec?.sig?.signalTime) || targetSec;
+        if (focusTime > 0) {
+            let candleIdx = -1;
+            let bestCandleDiff = Infinity;
+            for (let i = 0; i < pane.candles.length; i++) {
+                const d = Math.abs((Number(pane.candles[i]?.time) || 0) - focusTime);
+                if (d < bestCandleDiff) {
+                    bestCandleDiff = d;
+                    candleIdx = i;
+                }
+            }
+            if (candleIdx >= 0 && bestCandleDiff <= 1800) {
+                try {
+                    const total = pane.candles.length;
+                    const from = Math.max(0, candleIdx - 30);
+                    const to = Math.min(total + 6, Math.max(from + 65, candleIdx + 38));
+                    pane.chart.timeScale().setVisibleLogicalRange({ from, to });
+                } catch (_) {}
+            }
+        }
+
+        if (matchedRec && matchedRec.el) {
+            pane.overlayLayer?.querySelectorAll('.rf-ai-win-card.is-focused-sig').forEach(c => c.classList.remove('is-focused-sig'));
+            matchedRec.el.classList.add('is-focused-sig');
+            const focusedEl = matchedRec.el;
+            setTimeout(() => focusedEl.classList.remove('is-focused-sig'), 4200);
+            pane.pendingFocusSignal = null;
+            schedulePaneOverlayReposition(pane);
+        } else if (recs.length > 0 && focusTime > 0) {
+            pane.pendingFocusSignal = null;
+            schedulePaneOverlayReposition(pane);
+        }
+    }
+
+    function focusSignalOnPane(pane, opts = {}) {
+        if (!pane) return;
+        const sigId = String(opts.sigId || '').trim();
+        const signalTimeSec = Number(opts.signalTimeSec) || 0;
+        if (!sigId && !signalTimeSec) return;
+        pane.pendingFocusSignal = { sigId, signalTimeSec, requestedAt: Date.now() };
+        applyPendingFocusSignal(pane);
     }
 
     function formatOptAxisPrice(val, optDecimals) {
@@ -2693,7 +3466,9 @@
 
     function buildAiLeaderSvg(connectors) {
         if (!Array.isArray(connectors) || connectors.length === 0) return '';
-        const halo = isLightTheme() ? 'rgba(248, 250, 252, 0.88)' : 'rgba(9, 15, 29, 0.80)';
+        const light = isLightTheme();
+        const halo = light ? 'rgba(248, 250, 252, 0.90)' : 'rgba(9, 15, 29, 0.84)';
+        const badgeBg = light ? '#f8fafc' : '#0b1120';
         let out = '';
         for (let i = 0; i < connectors.length; i++) {
             const c = connectors[i];
@@ -2706,8 +3481,8 @@
             const tipBack = Math.min(6.2, dist * 0.45);
             const endX = (c.x2 - ux * tipBack).toFixed(1);
             const endY = (c.y2 - uy * tipBack).toFixed(1);
-            const arrowLen = 7.2;
-            const arrowHalfW = 3.4;
+            const arrowLen = 7.4;
+            const arrowHalfW = 3.5;
             const baseX = c.x2 - ux * arrowLen;
             const baseY = c.y2 - uy * arrowLen;
             const px = -uy;
@@ -2720,12 +3495,31 @@
             const p3y = (baseY - py * arrowHalfW).toFixed(1);
             const sidAttr = c.stampId ? ` data-stamp-id="${escapeHtml(c.stampId)}"` : '';
 
-            out += `<g class="rf-leader-group"${sidAttr}>` +
-                `<line class="rf-leader-halo" x1="${c.x1}" y1="${c.y1}" x2="${endX}" y2="${endY}" stroke="${halo}" stroke-width="3.2" stroke-linecap="round" />` +
-                `<line class="rf-leader-shaft" x1="${c.x1}" y1="${c.y1}" x2="${endX}" y2="${endY}" stroke="${c.color}" stroke-width="1.5" stroke-opacity="0.96" stroke-linecap="round" />` +
+            const isOutcome = c.role === 'outcome';
+            const dashAttr = isOutcome ? ' stroke-dasharray="5 3"' : '';
+            const roleClass = isOutcome ? ' is-outcome-leader' : ' is-entry-leader';
+            const outerR = isOutcome ? 4.8 : 3.4;
+
+            let badgeMarkup = '';
+            if (isOutcome && c.tagLabel && dist >= 40) {
+                const mx = (c.x1 + c.x2) / 2;
+                const my = (c.y1 + c.y2) / 2;
+                const tw = c.tagLabel.length > 2 ? 22 : 18;
+                const bx = (mx - tw / 2).toFixed(1);
+                const by = (my - 6.5).toFixed(1);
+                badgeMarkup =
+                    `<rect class="rf-leader-pill" x="${bx}" y="${by}" width="${tw}" height="13" rx="3.5" fill="${badgeBg}" stroke="${c.color}" stroke-width="1" />` +
+                    `<text x="${mx.toFixed(1)}" y="${(my + 3).toFixed(1)}" text-anchor="middle" font-family="'JetBrains Mono', monospace" font-size="8.5" font-weight="800" fill="${c.color}">${escapeHtml(c.tagLabel)}</text>`;
+            }
+
+            out += `<g class="rf-leader-group${roleClass}"${sidAttr}>` +
+                `<line class="rf-leader-halo" x1="${c.x1}" y1="${c.y1}" x2="${endX}" y2="${endY}" stroke="${halo}" stroke-width="3.4" stroke-linecap="round"${dashAttr} />` +
+                `<line class="rf-leader-shaft" x1="${c.x1}" y1="${c.y1}" x2="${endX}" y2="${endY}" stroke="${c.color}" stroke-width="${isOutcome ? '1.7' : '1.5'}" stroke-opacity="0.96" stroke-linecap="round"${dashAttr} />` +
                 `<polygon class="rf-leader-tip" points="${p1x},${p1y} ${p2x},${p2y} ${p3x},${p3y}" fill="${c.color}" stroke="${halo}" stroke-width="0.7" stroke-linejoin="round" />` +
-                `<circle cx="${c.x1}" cy="${c.y1}" r="2.5" fill="${c.color}" stroke="${halo}" stroke-width="0.9" />` +
-                `<circle cx="${p1x}" cy="${p1y}" r="3.4" fill="none" stroke="${c.color}" stroke-width="1.1" stroke-opacity="0.72" />` +
+                `<circle cx="${c.x1}" cy="${c.y1}" r="2.6" fill="${c.color}" stroke="${halo}" stroke-width="0.9" />` +
+                `<circle cx="${p1x}" cy="${p1y}" r="${outerR}" fill="none" stroke="${c.color}" stroke-width="1.25" stroke-opacity="0.86" />` +
+                (isOutcome ? `<circle cx="${p1x}" cy="${p1y}" r="2.1" fill="${c.color}" />` : '') +
+                badgeMarkup +
                 `</g>`;
         }
         return out;
@@ -2872,9 +3666,12 @@
 
             el.style.display = 'block';
             el.style.visibility = '';
+            const customPos = pane.customCardPosBySigId?.get(s.id);
+            const finalLeft = customPos ? customPos.left : placed.left;
+            const finalTop = customPos ? customPos.top : placed.top;
             const scaleStr = placed.scale < 0.995 ? ` scale(${placed.scale})` : '';
             el.style.transformOrigin = placed.scale < 0.995 ? 'top left' : '';
-            el.style.transform = `translate3d(${placed.left}px, ${placed.top}px, 0)${scaleStr}`;
+            el.style.transform = `translate3d(${Math.round(finalLeft)}px, ${Math.round(finalTop)}px, 0)${scaleStr}`;
             if (el.firstElementChild && placed.transformOrigin) {
                 el.firstElementChild.style.transformOrigin = placed.transformOrigin;
             }
@@ -2884,16 +3681,74 @@
                 delete el.dataset.pinnedFallback;
             }
 
+            const dx = finalLeft - placed.left;
+            const dy = finalTop - placed.top;
+
             if (placed.line) {
                 const isCall = s.direction === 'BUY';
-                let lineColor = isCall ? '#10b981' : '#ef4444';
-                if (s.status === 'TARGET_HIT') lineColor = '#10b981';
-                else if (s.status === 'SL_HIT') lineColor = '#ef4444';
+                const entryColor = isCall ? '#38bdf8' : '#f59e0b';
                 connectors.push({
-                    ...placed.line,
+                    x1: placed.line.x1 + dx,
+                    y1: placed.line.y1 + dy,
+                    x2: placed.line.x2,
+                    y2: placed.line.y2,
+                    role: 'entry',
                     stampId: s.id || '',
-                    color: lineColor
+                    color: (s.status === 'ACTIVE') ? (isCall ? '#10b981' : '#ef4444') : entryColor
                 });
+            }
+
+            // Second connector line linking the Target-Achieved or SL-Triggered candle directly to this Suggestion Window
+            if ((s.status === 'TARGET_HIT' || s.status === 'SL_HIT') && Number.isFinite(Number(s.outcomeTime))) {
+                const outcomeBuilder = window.RfAiChartsEngine?.computeOutcomeLeaderConnector;
+                if (typeof outcomeBuilder === 'function') {
+                    let outX = null;
+                    let outHighY = null;
+                    let outLowY = null;
+                    let outPriceY = null;
+                    let entryX = null;
+                    try {
+                        outX = ts.timeToCoordinate(s.outcomeTime);
+                        entryX = ts.timeToCoordinate(s.signalTime);
+                        const outCandle = pane.candleByTime.get(s.outcomeTime);
+                        const outPrice = Number.isFinite(Number(s.outcomePrice))
+                            ? Number(s.outcomePrice)
+                            : (outCandle ? Number(outCandle.close) : null);
+                        outPriceY = Number.isFinite(outPrice) ? cs.priceToCoordinate(outPrice) : null;
+                        outHighY = outCandle ? cs.priceToCoordinate(outCandle.high) : outPriceY;
+                        outLowY = outCandle ? cs.priceToCoordinate(outCandle.low) : outPriceY;
+                    } catch (_) {
+                        outX = null;
+                    }
+                    const outConn = outcomeBuilder({
+                        boxLeft: finalLeft,
+                        boxTop: finalTop,
+                        boxW: placed.effW || 184,
+                        boxH: placed.effH || 120,
+                        outX,
+                        outHighY,
+                        outLowY,
+                        outPriceY,
+                        entryX,
+                        paneW,
+                        paneH
+                    });
+                    if (outConn) {
+                        const isT2 = s.status === 'TARGET_HIT' && (s.tgt2Hit || Number(s.targetHitLevel) >= 2);
+                        const tagLabel = s.status === 'TARGET_HIT' ? (isT2 ? 'T2' : 'T1') : 'SL';
+                        const lightMode = isLightTheme();
+                        const outColor = s.status === 'TARGET_HIT'
+                            ? (lightMode ? '#16a34a' : '#22c55e')
+                            : (lightMode ? '#dc2626' : '#f87171');
+                        connectors.push({
+                            ...outConn,
+                            role: 'outcome',
+                            tagLabel,
+                            stampId: s.id || '',
+                            color: outColor
+                        });
+                    }
+                }
             }
         }
 
@@ -2901,8 +3756,7 @@
             pane.leaderSvg.innerHTML = buildAiLeaderSvg(connectors);
             if (pane.hoveredSigId) {
                 const esc = typeof CSS !== 'undefined' && CSS.escape ? CSS.escape(pane.hoveredSigId) : pane.hoveredSigId;
-                const activeG = pane.leaderSvg.querySelector(`.rf-leader-group[data-stamp-id="${esc}"]`);
-                if (activeG) activeG.classList.add('is-active');
+                pane.leaderSvg.querySelectorAll(`.rf-leader-group[data-stamp-id="${esc}"]`).forEach(g => g.classList.add('is-active'));
             }
         }
     }
@@ -2964,7 +3818,7 @@
 
     function wireTopControls() {
         // Quick script buttons
-        document.querySelectorAll('.aic-quick-chip').forEach(btn => {
+        scopeQueryAll('.aic-quick-chip').forEach(btn => {
             btn.addEventListener('click', () => {
                 const sym = btn.dataset.aicSym;
                 if (sym) selectOptionChainScript(sym, true);
@@ -2972,13 +3826,13 @@
         });
 
         // Script select dropdown
-        document.getElementById('aic-oc-symbol-select')?.addEventListener('change', (e) => {
+        document.getElementById(elId('oc-symbol-select'))?.addEventListener('change', (e) => {
             selectOptionChainScript(e.target.value, true);
         });
 
         // Custom NSE search input
         let searchTimer = null;
-        const searchInput = document.getElementById('aic-script-search');
+        const searchInput = document.getElementById(elId('script-search'));
         if (searchInput) {
             searchInput.addEventListener('input', () => {
                 const q = searchInput.value.trim();
@@ -2998,7 +3852,7 @@
                 }
             });
         }
-        document.getElementById('aic-script-go-btn')?.addEventListener('click', () => {
+        document.getElementById(elId('script-go-btn'))?.addEventListener('click', () => {
             const q = searchInput?.value?.trim().toUpperCase();
             if (q) {
                 selectOptionChainScript(q, true);
@@ -3007,7 +3861,7 @@
         });
 
         // Expiry date select
-        document.getElementById('aic-expiry-select')?.addEventListener('change', (e) => {
+        document.getElementById(elId('expiry-select'))?.addEventListener('change', (e) => {
             state.ocExpiry = e.target.value || '';
             state.panes.forEach(p => {
                 if (p && p.ocSymbol === state.ocSymbol) {
@@ -3019,14 +3873,14 @@
         });
 
         // Strike window range select
-        document.getElementById('aic-oc-range-select')?.addEventListener('change', (e) => {
+        document.getElementById(elId('oc-range-select'))?.addEventListener('change', (e) => {
             state.ocRange = e.target.value || '12';
             if (state.ocLastData) renderAiOptionChain(state.ocLastData);
         });
 
-        // Profit filter Min / Max points (Default 50 to 100 pts; locked per script: Sensex 300-500, Gold/Silver 500-1000)
-        const minInp = document.getElementById('aic-min-pts');
-        const maxInp = document.getElementById('aic-max-pts');
+        // Profit filter Min / Max points
+        const minInp = document.getElementById(elId('min-pts'));
+        const maxInp = document.getElementById(elId('max-pts'));
         const applyPtsFilter = () => {
             const minV = Math.max(5, Math.min(1000, Number(minInp?.value) || 50));
             const maxV = Math.max(minV, Math.min(1000, Number(maxInp?.value) || 100));
@@ -3043,11 +3897,10 @@
         maxInp?.addEventListener('change', applyPtsFilter);
 
         // Layout mode buttons: Single / Split / Grid / Cascade
-        document.querySelectorAll('.aic-layout-btn').forEach(btn => {
+        scopeQueryAll('.aic-layout-btn').forEach(btn => {
             btn.addEventListener('click', () => {
                 setLayout(btn.dataset.aicLayout);
             });
-            // Double-clicking any layout button (Single / Split / Grid / Cascade) opens full-screen directly in that layout
             btn.addEventListener('dblclick', (e) => {
                 e.preventDefault();
                 e.stopPropagation();
@@ -3056,22 +3909,25 @@
             });
         });
 
-        // Double-click anywhere on ANY AI Chart layout (1×1 Single, Split 2, Grid 2×2, Cascade) -> Full Screen!
-        document.getElementById('aic-workspace-stage')?.addEventListener('dblclick', (e) => {
+        // Double-click anywhere on ANY AI Chart layout -> Full Screen
+        document.getElementById(elId('workspace-stage'))?.addEventListener('dblclick', (e) => {
             if (e.target.closest('select, button, input, option')) return;
             e.preventDefault();
             toggleGridFullscreen();
         });
 
         // Fullscreen toolbar & exit buttons + ESC key handler
-        document.getElementById('aic-grid-fs-btn')?.addEventListener('click', () => {
+        document.getElementById(elId('grid-fs-btn'))?.addEventListener('click', () => {
             toggleGridFullscreen();
         });
-        document.getElementById('aic-grid-fs-exit-btn')?.addEventListener('click', () => {
+        document.getElementById(elId('grid-fs-exit-btn'))?.addEventListener('click', () => {
             toggleGridFullscreen(false);
         });
+        document.getElementById(elId('grid-fs-close-btn'))?.addEventListener('click', () => {
+            closeCurrentAidFullscreenTab(isDigital ? 'ai_digital' : 'ai_charts');
+        });
         document.addEventListener('keydown', (e) => {
-            if (e.key === 'Escape' && state.gridFullscreen) {
+            if (e.key === 'Escape' && state.active && state.gridFullscreen) {
                 toggleGridFullscreen(false);
             }
         });
@@ -3086,20 +3942,20 @@
         });
 
         // Add Chart Screen button
-        document.getElementById('aic-add-chart-btn')?.addEventListener('click', () => {
+        document.getElementById(elId('add-chart-btn'))?.addEventListener('click', () => {
             if (state.panes.length >= 6) return;
-            const presets = ['NIFTY', 'BANKNIFTY', 'SENSEX', 'SILVER', 'GOLD', 'RELIANCE'];
+            const presets = ['SENSEX', 'NIFTY', 'SILVERM', 'GOLDM', 'BANKNIFTY', 'SILVER', 'GOLD', 'RELIANCE'];
             const used = new Set(state.panes.map(p => p.ocSymbol));
             const nextSym = presets.find(s => !used.has(s)) || state.ocSymbol || 'NIFTY';
             if (state.layout === 'single') {
                 state.layout = 'split';
-                document.querySelectorAll('.aic-layout-btn').forEach(btn => {
+                scopeQueryAll('.aic-layout-btn').forEach(btn => {
                     btn.classList.toggle('active', btn.dataset.aicLayout === 'split');
                 });
                 updateFullscreenUiLabels();
             } else if (state.layout === 'split' && state.panes.length >= 2) {
                 state.layout = 'grid';
-                document.querySelectorAll('.aic-layout-btn').forEach(btn => {
+                scopeQueryAll('.aic-layout-btn').forEach(btn => {
                     btn.classList.toggle('active', btn.dataset.aicLayout === 'grid');
                 });
                 updateFullscreenUiLabels();
@@ -3109,30 +3965,30 @@
         });
 
         // Arrange Cascade button
-        document.getElementById('aic-arrange-cascade-btn')?.addEventListener('click', () => {
+        document.getElementById(elId('arrange-cascade-btn'))?.addEventListener('click', () => {
             arrangeCascadeWindows();
         });
 
         // Toggle Option Chain Drawer
-        document.getElementById('aic-toggle-oc-btn')?.addEventListener('click', () => {
+        document.getElementById(elId('toggle-oc-btn'))?.addEventListener('click', () => {
             state.showOptionChain = !state.showOptionChain;
             syncOptionChainDrawerState();
             if (state.showOptionChain) fetchAiOptionChain();
         });
 
-        // Optional Indicator Checkboxes (Top bar + Full Screen bar: EMA Cross, Supertrend, VWAP, Bollinger, Pivot, Volume)
-        document.querySelectorAll('.aic-ind-toggle[data-aic-ind]').forEach(cb => {
+        // Indicator Checkboxes
+        scopeQueryAll('.aic-ind-toggle[data-aic-ind]').forEach(cb => {
             cb.addEventListener('change', () => {
                 setOptionalIndicator(cb.dataset.aicInd, cb.checked);
             });
         });
-        ['aic-ind-toggle-all-btn', 'aic-fs-toggle-all-btn'].forEach(btnId => {
+        [elId('ind-toggle-all-btn'), elId('fs-toggle-all-btn')].forEach(btnId => {
             document.getElementById(btnId)?.addEventListener('click', () => {
                 const allCurrentlyOn = OPTIONAL_IND_KEYS.every(k => Boolean(state.indicators[k]));
                 setAllOptionalIndicators(!allCurrentlyOn);
             });
         });
-        ['aic-ind-my-picks-btn', 'aic-fs-my-picks-btn'].forEach(btnId => {
+        [elId('ind-my-picks-btn'), elId('fs-my-picks-btn')].forEach(btnId => {
             document.getElementById(btnId)?.addEventListener('click', () => {
                 applyMySavedIndicators();
             });
@@ -3151,8 +4007,8 @@
         });
         syncOptionalIndicatorControlsUi();
 
-        // Click on CE/PE LTP inside Option Chain table -> pin strike on active AI chart & sync script
-        document.getElementById('aic-oc-tbody')?.addEventListener('click', (e) => {
+        // Click on CE/PE LTP inside Option Chain table -> pin strike on active chart & sync script
+        document.getElementById(elId('oc-tbody'))?.addEventListener('click', (e) => {
             const cell = e.target.closest('.aic-ltp-cell');
             if (!cell) return;
             const sym = String(cell.dataset.sym || state.ocSymbol || 'NIFTY').toUpperCase();
@@ -3186,14 +4042,18 @@
         });
     }
 
-    function initAiChartsTab() {
+    function initTab() {
         state.active = true;
         if (!state.initialized) {
             state.initialized = true;
             wireTopControls();
             loadScriptsCatalog();
             if (state.panes.length === 0) {
-                createPane('NIFTY', '5m');
+                if (isDigital) {
+                    setLayout('grid');
+                } else {
+                    createPane('NIFTY', '5m');
+                }
             }
             syncOptionChainDrawerState();
             updateFullscreenUiLabels();
@@ -3219,7 +4079,7 @@
         setTimeout(resizeAllPaneCharts, 80);
     }
 
-    function pauseAiChartsTab() {
+    function pauseTab() {
         state.active = false;
         if (state.gridFullscreen) toggleGridFullscreen(false);
         stopPolling();
@@ -3244,9 +4104,67 @@
         }
     }
 
-    window.RfAiCharts = {
-        init: initAiChartsTab,
-        pause: pauseAiChartsTab,
+    function primeOptionChainCache(sym, data) {
+        const cleanSym = String(sym || '').trim().toUpperCase();
+        if (!cleanSym || !data || !Array.isArray(data.rows) || data.rows.length === 0) return;
+        state.ocCacheBySymbol.set(cleanSym, data);
+    }
+
+    function syncPanesToLedger(silent = true) {
+        const src = isDigital ? 'ai_digital' : 'ai_charts';
+        const DigitalApi = window.RfAiDigitalEngine;
+        for (let i = 0; i < state.panes.length; i++) {
+            const p = state.panes[i];
+            if (!p || !Array.isArray(p.candles) || p.candles.length === 0) continue;
+            const rawSigs = Array.isArray(p.lastAnalysis?.signals) ? p.lastAnalysis.signals : [];
+            if (rawSigs.length === 0) continue;
+            let visible = rawSigs.length > 60 ? rawSigs.slice(-60) : rawSigs;
+            const planMap = new Map();
+            for (let j = 0; j < visible.length; j++) {
+                const s = visible[j];
+                const plan = getSignalOptionPlan(p, s);
+                if (plan) planMap.set(s.id, plan);
+            }
+            if (!isDigital && DigitalApi && typeof DigitalApi.computeSignalTargetPossibility === 'function') {
+                const aiInd = typeof DigitalApi.computeAiChartsIndicatorArrays === 'function'
+                    ? DigitalApi.computeAiChartsIndicatorArrays(p.candles)
+                    : null;
+                const curSpot = (Number.isFinite(Number(p.livePrice)) && Number(p.livePrice) > 0)
+                    ? Number(p.livePrice)
+                    : Number(p.candles[p.candles.length - 1]?.close || 0);
+                visible = visible.map(s => {
+                    const conf = typeof DigitalApi.evaluateAiChartsConfluenceForSignal === 'function'
+                        ? DigitalApi.evaluateAiChartsConfluenceForSignal(s, p.candles, aiInd, curSpot)
+                        : { score: 70, alignedCount: 5, totalCount: 8 };
+                    const pRes = DigitalApi.computeSignalTargetPossibility({
+                        sig: s,
+                        candles: p.candles,
+                        ind: null,
+                        aiChartsConfluence: conf,
+                        currentPrice: curSpot
+                    });
+                    return {
+                        ...s,
+                        possibilityPct: pRes.possibilityPct,
+                        aiChartsScore: conf.score,
+                        aiChartsAligned: conf.alignedCount,
+                        aiChartsTotal: conf.totalCount
+                    };
+                });
+            }
+            recordAiDigitalSignalsForLedger(p.ocSymbol || p.chartSymbol, visible, planMap, {
+                source: src,
+                interval: p.interval || '5m',
+                decimals: getDecimalsForChart(p.chartSymbol),
+                silent,
+                skipRender: true
+            });
+        }
+    }
+
+    return {
+        init: initTab,
+        pause: pauseTab,
         setLayout,
         toggleGridFullscreen,
         setOptionalIndicator,
@@ -3258,7 +4176,1300 @@
         createPane,
         arrangeCascadeWindows,
         selectOptionChainScript,
+        changePaneSymbol,
+        ensurePaneOptionChain,
+        primeOptionChainCache,
+        focusPane,
+        focusSignalOnPane,
+        syncPanesToLedger,
+        getActivePane,
         getState: () => state
     };
-    window.initAiChartsTab = initAiChartsTab;
+    }
+
+    // =========================================================================
+    // AI DIGITAL LIST Master Ledger & Real-Time Live OC Sync / Alerts
+    // =========================================================================
+    const AID_LIST_STORAGE_KEY = 'rf_ai_digital_master_ledger_v2';
+    const AID_LIST_LEGACY_KEY = 'rf_ai_digital_master_ledger_v1';
+    const APP_SESSION_OPENED_MS = Date.now();
+    const APP_SESSION_OPENED_SEC = Math.floor(APP_SESSION_OPENED_MS / 1000);
+    window.__rfAppOpenedAtSec = APP_SESSION_OPENED_SEC;
+    let aidLedgerResetEpoch = 0;
+    const notifiedAidEventKeys = new Set();
+    const aidLiveOcCache = new Map();
+    const aidLiveOcFetchedAt = new Map();
+    const aidLiveSpotCache = new Map();
+    let aidLiveLtpRefreshInFlight = false;
+
+    function getLiveOcForLedgerScript(scriptCode) {
+        const code = getScriptCodeForChart(scriptCode);
+        const direct = aidLiveOcCache.get(code);
+        if (direct && Array.isArray(direct.rows) && direct.rows.length > 0) return direct;
+        const digOc = window.RfAiDigital?.getState?.()?.ocCacheBySymbol?.get(code);
+        if (digOc && Array.isArray(digOc.rows) && digOc.rows.length > 0) return digOc;
+        const chtOc = window.RfAiCharts?.getState?.()?.ocCacheBySymbol?.get(code);
+        if (chtOc && Array.isArray(chtOc.rows) && chtOc.rows.length > 0) return chtOc;
+        return null;
+    }
+
+    function applyLiveOcPricesToAidListRows(onlyCode = null) {
+        const tbody = document.getElementById('aid-list-tbody');
+        if (!tbody) return;
+        const api = aidLedgerApi();
+        if (!api || typeof api.resolveLedgerItemLiveLtp !== 'function') return;
+        const selector = onlyCode
+            ? `tr[data-aid-sym="${String(onlyCode).replace(/"/g, '\\"')}"]`
+            : 'tr[data-aid-sym]';
+        tbody.querySelectorAll(selector).forEach(tr => {
+            const code = tr.getAttribute('data-aid-sym');
+            const ocData = getLiveOcForLedgerScript(code);
+            if (!ocData) return;
+            const spotVal = aidLiveSpotCache.get(code) || null;
+            const itemProxy = {
+                symbol: code,
+                entry: tr.getAttribute('data-aid-entry') || '',
+                contractLabel: tr.getAttribute('data-aid-contract') || '',
+                direction: tr.getAttribute('data-aid-dir') || 'BUY',
+                optStrike: Number(tr.getAttribute('data-aid-strike')) || 0,
+                optType: tr.getAttribute('data-aid-opttype') || 'CE',
+                optDecimals: Number(tr.getAttribute('data-aid-optdec'))
+            };
+            const resolved = api.resolveLedgerItemLiveLtp(itemProxy, ocData, spotVal);
+            const valEl = tr.querySelector('.aid-ltp-val');
+            if (valEl && resolved.text) {
+                const ltpCell = tr.querySelector('.aid-ltp-cell');
+                if (ltpCell && resolved.fromOc && resolved.matchedStrike) {
+                    ltpCell.title = `${code} ${resolved.matchedStrike} ${resolved.optType} · Live Option Chain LTP`;
+                }
+                if (valEl.textContent !== resolved.text) {
+                    valEl.textContent = resolved.text;
+                    valEl.classList.remove('is-tick');
+                    void valEl.offsetWidth;
+                    valEl.classList.add('is-tick');
+                }
+            }
+        });
+    }
+
+    window.__rfPublishLiveOptionChain = function publishLiveOptionChain(rawSym, data) {
+        if (!data || !Array.isArray(data.rows) || data.rows.length === 0) return;
+        const code = getScriptCodeForChart(rawSym || data.symbol);
+        if (!code) return;
+        aidLiveOcCache.set(code, data);
+        aidLiveOcFetchedAt.set(code, Date.now());
+        if (Number.isFinite(Number(data.spotPrice)) && Number(data.spotPrice) > 0) {
+            aidLiveSpotCache.set(code, Number(data.spotPrice));
+        }
+        const listPane = document.getElementById('ai-digital-list-tab-content');
+        if (listPane && !listPane.classList.contains('hidden')) {
+            applyLiveOcPricesToAidListRows(code);
+        }
+    };
+
+    const AID_SCAN_INDICES = ['NIFTY', 'SENSEX', 'BANKNIFTY', 'GOLDM', 'SILVERM'];
+    const AID_SCAN_STOCKS = [
+        'RELIANCE', 'HDFCBANK', 'ICICIBANK', 'SBIN', 'TCS', 'INFY',
+        'AXISBANK', 'KOTAKBANK', 'BAJFINANCE', 'BHARTIARTL', 'LT',
+        'ITC', 'MARUTI', 'SUNPHARMA', 'HCLTECH', 'M&M'
+    ];
+
+    function aidLedgerApi() {
+        return window.RfAiDigitalEngine || null;
+    }
+
+    function parseEntryTimestamp(item) {
+        const api = aidLedgerApi();
+        if (api && typeof api.parseLedgerEntryTimestamp === 'function') {
+            return api.parseLedgerEntryTimestamp(item);
+        }
+        if (!item) return 0;
+        if (Number.isFinite(Number(item.signalTimeSec)) && Number(item.signalTimeSec) > 1e8) {
+            return Math.round(Number(item.signalTimeSec) * 1000);
+        }
+        if (item.dateStr && item.timeStr) {
+            const cleanTime = String(item.timeStr).replace(/\s*(am|pm)$/i, (_, ap) => ` ${ap.toUpperCase()}`).trim();
+            const parsed = Date.parse(`${item.dateStr} ${cleanTime} GMT+0530`);
+            if (Number.isFinite(parsed) && parsed > 0) return parsed;
+        }
+        if (Number.isFinite(item.createdAt) && item.createdAt > 0) return item.createdAt;
+        if (Number.isFinite(item.timestamp) && item.timestamp > 0) return item.timestamp;
+        return 0;
+    }
+
+    function getStandardDisplaySymbol(rawSym) {
+        const api = aidLedgerApi();
+        if (api && typeof api.getStandardDisplaySymbol === 'function') {
+            return api.getStandardDisplaySymbol(rawSym);
+        }
+        const s = String(rawSym || '').toUpperCase().trim();
+        if (s === '^NSEI' || s === 'NSEI' || s === 'NIFTY' || s === 'NIFTY50' || s === 'NIFTY 50') return 'NIFTY 50';
+        if (s === '^BSESN' || s === 'BSESN' || s === 'SENSEX') return 'SENSEX';
+        if (s === '^NSEBANK' || s === 'NSEBANK' || s === 'BANKNIFTY' || s === 'BANK NIFTY') return 'BANK NIFTY';
+        if (s === 'GOLD_INR' || s === 'GOLD') return 'GOLD';
+        if (s === 'GOLDM_INR' || s === 'GOLDM' || s === 'GOLD MINI') return 'GOLD MINI';
+        if (s === 'SILVER_INR' || s === 'SILVER') return 'SILVER';
+        if (s === 'SILVERM_INR' || s === 'SILVERM' || s === 'SILVER MINI') return 'SILVER MINI';
+        return s.replace(/\.NS$|\.BO$/i, '').replace(/^\^/, '').trim();
+    }
+
+    function getScriptCodeForChart(rawSym) {
+        const api = aidLedgerApi();
+        if (api && typeof api.getScriptCodeForChart === 'function') {
+            return api.getScriptCodeForChart(rawSym);
+        }
+        const s = String(rawSym || '').toUpperCase().trim();
+        if (s === '^NSEI' || s === 'NSEI' || s === 'NIFTY' || s === 'NIFTY50' || s === 'NIFTY 50') return 'NIFTY';
+        if (s === '^BSESN' || s === 'BSESN' || s === 'SENSEX') return 'SENSEX';
+        if (s === '^NSEBANK' || s === 'NSEBANK' || s === 'BANKNIFTY' || s === 'BANK NIFTY') return 'BANKNIFTY';
+        if (s === 'GOLD_INR' || s === 'GOLD') return 'GOLD';
+        if (s === 'GOLDM_INR' || s === 'GOLDM' || s === 'GOLD MINI') return 'GOLDM';
+        if (s === 'SILVER_INR' || s === 'SILVER') return 'SILVER';
+        if (s === 'SILVERM_INR' || s === 'SILVERM' || s === 'SILVER MINI') return 'SILVERM';
+        return s.replace(/\.NS$|\.BO$/i, '').replace(/^\^/, '').trim();
+    }
+
+    function isStockSymbol(sym) {
+        const api = aidLedgerApi();
+        if (api && typeof api.isStockSymbol === 'function') {
+            return api.isStockSymbol(sym);
+        }
+        const code = getScriptCodeForChart(sym);
+        return !['NIFTY', 'BANKNIFTY', 'SENSEX', 'GOLD', 'GOLDM', 'SILVER', 'SILVERM'].includes(code);
+    }
+
+    function aidOcToChartSymbol(ocSym) {
+        const clean = String(ocSym || 'NIFTY').trim().toUpperCase();
+        const found = DEFAULT_SCRIPTS.find(s => s.oc === clean);
+        if (found) return found.chart;
+        if (clean.startsWith('^') || clean.endsWith('.NS') || clean.endsWith('.BO') || clean.endsWith('_INR')) return clean;
+        return `${clean}.NS`;
+    }
+
+    function aidMcxExpiryKey(chartSym) {
+        const s = String(chartSym || '').toUpperCase();
+        if (s === 'GOLD_INR') return 'gold';
+        if (s === 'GOLDM_INR') return 'goldMini';
+        if (s === 'SILVER_INR') return 'silver';
+        if (s === 'SILVERM_INR') return 'silverMini';
+        return '';
+    }
+
+    function getAiDigitalMasterLedger() {
+        if (typeof localStorage === 'undefined') return [];
+        try {
+            // Remove legacy v1 cache that contained hardcoded fake seeds & pre-OC synthetic prices
+            if (localStorage.getItem(AID_LIST_LEGACY_KEY)) {
+                try { localStorage.removeItem(AID_LIST_LEGACY_KEY); } catch (_) {}
+            }
+            const raw = localStorage.getItem(AID_LIST_STORAGE_KEY);
+            if (!raw) return [];
+            let parsed = [];
+            try { parsed = JSON.parse(raw); } catch (_) { parsed = []; }
+            if (!Array.isArray(parsed) || parsed.length === 0) return [];
+
+            const api = aidLedgerApi();
+            if (api && typeof api.mergeAiDigitalLedgerRecords === 'function') {
+                const { ledger, mutated } = api.mergeAiDigitalLedgerRecords(parsed, []);
+                if (mutated) {
+                    localStorage.setItem(AID_LIST_STORAGE_KEY, JSON.stringify(ledger));
+                }
+                return ledger;
+            }
+            const now = Date.now();
+            const maxAgeMs = 100 * 24 * 60 * 60 * 1000;
+            return parsed
+                .filter(it => it && !String(it.id || '').startsWith('seed_aid_') && (now - parseEntryTimestamp(it) <= maxAgeMs))
+                .sort((a, b) => parseEntryTimestamp(b) - parseEntryTimestamp(a));
+        } catch (_) {
+            return [];
+        }
+    }
+
+    function saveAiDigitalMasterLedger(items) {
+        if (typeof localStorage === 'undefined') return;
+        try {
+            const now = Date.now();
+            const maxAgeMs = 100 * 24 * 60 * 60 * 1000;
+            const valid = (Array.isArray(items) ? items : [])
+                .filter(item => item && !String(item.id || '').startsWith('seed_aid_') && (now - parseEntryTimestamp(item) <= maxAgeMs));
+            valid.sort((a, b) => parseEntryTimestamp(b) - parseEntryTimestamp(a));
+            localStorage.setItem(AID_LIST_STORAGE_KEY, JSON.stringify(valid.slice(0, 3000)));
+        } catch (_) {}
+    }
+
+    function playAidBeep() {
+        try {
+            const AudioCtx = window.AudioContext || window.webkitAudioContext;
+            if (!AudioCtx) return;
+            const ctx = new AudioCtx();
+            const osc = ctx.createOscillator();
+            const gain = ctx.createGain();
+            osc.type = 'sine';
+            osc.frequency.setValueAtTime(880, ctx.currentTime);
+            osc.frequency.exponentialRampToValueAtTime(1760, ctx.currentTime + 0.12);
+            gain.gain.setValueAtTime(0.25, ctx.currentTime);
+            gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.25);
+            osc.connect(gain);
+            gain.connect(ctx.destination);
+            osc.start();
+            osc.stop(ctx.currentTime + 0.25);
+        } catch (_) {}
+    }
+
+    const openAidChartTabs = []; // [{ key: 'ai_charts:RELIANCE', code: 'RELIANCE', source: 'ai_charts', label: 'RELIANCE', sigId: '', signalTimeSec: 0 }]
+    let activeAidChartTabKey = null;
+
+    function normalizeChartTabSource(src) {
+        const s = String(src || '').trim().toLowerCase();
+        return (s === 'ai_charts' || s === 'aicharts' || s === 'ai charts' || s === 'standard' || s === 'aic')
+            ? 'ai_charts'
+            : 'ai_digital';
+    }
+
+    function makeChartTabKey(code, source) {
+        return `${normalizeChartTabSource(source)}:${getScriptCodeForChart(code)}`;
+    }
+
+    function renderAidChartTabsUi() {
+        const fsStrips = [
+            document.getElementById('aid-fs-tab-strip'),
+            document.getElementById('aic-fs-tab-strip')
+        ].filter(Boolean);
+        const listBar = document.getElementById('aid-open-tabs-bar');
+
+        fsStrips.forEach(fsStrip => {
+            const listChip = `<button type="button" class="aid-fs-tab-chip is-list-btn" data-aid-go-list="1" title="Switch directly to AI DIGITAL LIST (Alt+Shift)"><i class="fa-solid fa-list-ul"></i> AI DIGITAL LIST <span class="aid-fs-tab-kbd">Alt+Shift</span></button>`;
+            const chartChips = openAidChartTabs.map(tab => {
+                const isAct = tab.key === activeAidChartTabKey;
+                const srcTag = tab.source === 'ai_charts' ? 'CHARTS' : 'DIGITAL';
+                return `<div class="aid-fs-tab-chip ${isAct ? 'is-active' : ''}" role="tab" aria-selected="${isAct ? 'true' : 'false'}" data-aid-tab-key="${escapeHtml(tab.key)}" data-aid-tab-code="${escapeHtml(tab.code)}">` +
+                    `<span class="aid-fs-tab-label">${escapeHtml(tab.label)}</span>` +
+                    `<span class="aid-fs-tab-src">${srcTag}</span>` +
+                    `<button type="button" class="aid-fs-tab-x" data-aid-tab-close="${escapeHtml(tab.key)}" aria-label="Close ${escapeHtml(tab.label)} chart" title="Close tab">×</button>` +
+                    `</div>`;
+            }).join('');
+            fsStrip.innerHTML = listChip + chartChips;
+
+            fsStrip.querySelector('[data-aid-go-list]')?.addEventListener('click', () => {
+                switchDirectlyToAiDigitalList();
+            });
+            fsStrip.querySelectorAll('[data-aid-tab-key]').forEach(el => {
+                el.addEventListener('click', (ev) => {
+                    if (ev.target.closest('[data-aid-tab-close]')) return;
+                    const key = el.getAttribute('data-aid-tab-key');
+                    const tab = openAidChartTabs.find(t => t.key === key);
+                    if (tab) {
+                        openAidChartFullscreenForScript(tab.code, {
+                            source: tab.source,
+                            sigId: tab.sigId,
+                            signalTimeSec: tab.signalTimeSec
+                        });
+                    }
+                });
+            });
+            fsStrip.querySelectorAll('[data-aid-tab-close]').forEach(btn => {
+                btn.addEventListener('click', (ev) => {
+                    ev.stopPropagation();
+                    const key = btn.getAttribute('data-aid-tab-close');
+                    if (key) closeAidFullscreenTab(key);
+                });
+            });
+        });
+
+        if (listBar) {
+            if (openAidChartTabs.length === 0) {
+                listBar.classList.add('hidden');
+                listBar.innerHTML = '';
+            } else {
+                listBar.classList.remove('hidden');
+                const chips = openAidChartTabs.map(tab => {
+                    const isAct = tab.key === activeAidChartTabKey;
+                    const srcTag = tab.source === 'ai_charts' ? 'CHARTS' : 'DIGITAL';
+                    return `<div class="aid-fs-tab-chip ${isAct ? 'is-active' : ''}" role="tab" data-aid-tab-key="${escapeHtml(tab.key)}" data-aid-tab-code="${escapeHtml(tab.code)}">` +
+                        `<i class="fa-solid fa-chart-line"></i>` +
+                        `<span class="aid-fs-tab-label">${escapeHtml(tab.label)}</span>` +
+                        `<span class="aid-fs-tab-src">${srcTag}</span>` +
+                        `<button type="button" class="aid-fs-tab-x" data-aid-tab-close="${escapeHtml(tab.key)}" aria-label="Close ${escapeHtml(tab.label)} chart" title="Close tab">×</button>` +
+                        `</div>`;
+                }).join('');
+                listBar.innerHTML = `<span class="aid-open-tabs-label"><i class="fa-solid fa-window-restore"></i> Open Chart Tabs:</span>${chips}`;
+
+                listBar.querySelectorAll('[data-aid-tab-key]').forEach(el => {
+                    el.addEventListener('click', (ev) => {
+                        if (ev.target.closest('[data-aid-tab-close]')) return;
+                        const key = el.getAttribute('data-aid-tab-key');
+                        const tab = openAidChartTabs.find(t => t.key === key);
+                        if (tab) {
+                            openAidChartFullscreenForScript(tab.code, {
+                                source: tab.source,
+                                sigId: tab.sigId,
+                                signalTimeSec: tab.signalTimeSec
+                            });
+                        }
+                    });
+                });
+                listBar.querySelectorAll('[data-aid-tab-close]').forEach(btn => {
+                    btn.addEventListener('click', (ev) => {
+                        ev.stopPropagation();
+                        const key = btn.getAttribute('data-aid-tab-close');
+                        if (key) closeAidFullscreenTab(key, { stayOnList: true });
+                    });
+                });
+            }
+        }
+    }
+
+    function switchDirectlyToAiDigitalList() {
+        const aid = window.RfAiDigital;
+        const aic = window.RfAiCharts;
+        window.__aidReturnToListOnExit = false;
+        if (aid && typeof aid.getState === 'function' && aid.getState()?.gridFullscreen) {
+            aid.toggleGridFullscreen(false);
+        }
+        if (aic && typeof aic.getState === 'function' && aic.getState()?.gridFullscreen) {
+            aic.toggleGridFullscreen(false);
+        }
+        const tabList = document.getElementById('tab-ai-digital-list');
+        if (tabList) tabList.click();
+        renderAidChartTabsUi();
+    }
+    window.switchDirectlyToAiDigitalList = switchDirectlyToAiDigitalList;
+
+    function closeAidFullscreenTab(keyOrCode, opts = {}) {
+        let idx = openAidChartTabs.findIndex(t => t.key === keyOrCode);
+        if (idx < 0) {
+            const clean = getScriptCodeForChart(keyOrCode);
+            idx = openAidChartTabs.findIndex(t => t.code === clean);
+        }
+        const removed = idx >= 0 ? openAidChartTabs.splice(idx, 1)[0] : null;
+
+        if (opts.stayOnList) {
+            if (removed && activeAidChartTabKey === removed.key) {
+                activeAidChartTabKey = openAidChartTabs[openAidChartTabs.length - 1]?.key || null;
+            }
+            renderAidChartTabsUi();
+            return;
+        }
+
+        if (openAidChartTabs.length > 0) {
+            const nextTab = openAidChartTabs[Math.min(Math.max(0, idx), openAidChartTabs.length - 1)] || openAidChartTabs[0];
+            activeAidChartTabKey = nextTab.key;
+            renderAidChartTabsUi();
+            openAidChartFullscreenForScript(nextTab.code, {
+                source: nextTab.source,
+                sigId: nextTab.sigId,
+                signalTimeSec: nextTab.signalTimeSec
+            });
+        } else {
+            activeAidChartTabKey = null;
+            renderAidChartTabsUi();
+            const ws = removed?.source === 'ai_charts' ? window.RfAiCharts : window.RfAiDigital;
+            if (ws && typeof ws.toggleGridFullscreen === 'function' && ws.getState?.()?.gridFullscreen) {
+                window.__aidReturnToListOnExit = true;
+                ws.toggleGridFullscreen(false);
+            } else {
+                switchDirectlyToAiDigitalList();
+            }
+        }
+    }
+
+    function closeCurrentAidFullscreenTab(currentSource = 'ai_digital') {
+        const normSrc = normalizeChartTabSource(currentSource);
+        const ws = normSrc === 'ai_charts' ? window.RfAiCharts : window.RfAiDigital;
+        const activePane = ws?.getActivePane ? ws.getActivePane() : null;
+        const paneKey = activePane ? makeChartTabKey(activePane.ocSymbol, normSrc) : null;
+        const targetKey = (activeAidChartTabKey && openAidChartTabs.some(t => t.key === activeAidChartTabKey))
+            ? activeAidChartTabKey
+            : (paneKey && openAidChartTabs.some(t => t.key === paneKey) ? paneKey : null);
+        if (targetKey) {
+            closeAidFullscreenTab(targetKey);
+        } else {
+            activeAidChartTabKey = null;
+            renderAidChartTabsUi();
+            if (ws && typeof ws.toggleGridFullscreen === 'function') {
+                ws.toggleGridFullscreen(false);
+            }
+        }
+    }
+
+    function openAidChartFullscreenForScript(rawSymbol, opts = {}) {
+        const source = normalizeChartTabSource(opts.source);
+        const targetCode = getScriptCodeForChart(rawSymbol || 'NIFTY');
+        const displayLabel = getStandardDisplaySymbol(targetCode);
+        const tabKey = makeChartTabKey(targetCode, source);
+        const sigId = String(opts.sigId || '').trim();
+        const signalTimeSec = Number(opts.signalTimeSec) || 0;
+
+        const existingTab = openAidChartTabs.find(t => t.key === tabKey);
+        if (existingTab) {
+            if (sigId) existingTab.sigId = sigId;
+            if (signalTimeSec) existingTab.signalTimeSec = signalTimeSec;
+        } else {
+            openAidChartTabs.push({ key: tabKey, code: targetCode, source, label: displayLabel, sigId, signalTimeSec });
+            if (openAidChartTabs.length > 8) openAidChartTabs.shift();
+        }
+        activeAidChartTabKey = tabKey;
+        renderAidChartTabsUi();
+
+        // Exit fullscreen on the opposite workspace before switching if needed
+        const otherWs = source === 'ai_charts' ? window.RfAiDigital : window.RfAiCharts;
+        window.__aidReturnToListOnExit = false;
+        if (otherWs && typeof otherWs.getState === 'function' && otherWs.getState()?.gridFullscreen) {
+            otherWs.toggleGridFullscreen(false);
+        }
+
+        window.__aidReturnToListOnExit = true;
+        const tabEl = document.getElementById(source === 'ai_charts' ? 'tab-ai-charts' : 'tab-ai-digital');
+        if (tabEl) tabEl.click();
+
+        setTimeout(() => {
+            const ws = source === 'ai_charts' ? window.RfAiCharts : window.RfAiDigital;
+            if (!ws) return;
+            const wsState = typeof ws.getState === 'function' ? ws.getState() : null;
+            const panes = Array.isArray(wsState?.panes) ? wsState.panes : [];
+            const matching = panes.find(pane => pane && pane.ocSymbol === targetCode);
+            const p = matching || panes[0] || (typeof ws.getActivePane === 'function' ? ws.getActivePane() : null);
+            if (p && typeof ws.focusPane === 'function') {
+                ws.focusPane(p);
+            }
+            if (typeof ws.setLayout === 'function') {
+                ws.setLayout('single');
+            }
+            if (typeof ws.selectOptionChainScript === 'function') {
+                ws.selectOptionChainScript(targetCode, false);
+            }
+            if (p && typeof ws.focusSignalOnPane === 'function' && (sigId || signalTimeSec)) {
+                ws.focusSignalOnPane(p, { sigId, signalTimeSec });
+            }
+            const reqInterval = opts.interval && VALID_TFS.includes(String(opts.interval).toLowerCase())
+                ? String(opts.interval).toLowerCase()
+                : '';
+            if (p && reqInterval && p.interval !== reqInterval) {
+                p.interval = reqInterval;
+                const tfSel = p.el?.querySelector('.aic-pane-tf-select');
+                if (tfSel) tfSel.value = reqInterval;
+                p.lastSignalSig = '';
+                p.didInitialFit = false;
+            }
+            if (p && typeof ws.changePaneSymbol === 'function') {
+                if (p.ocSymbol !== targetCode || !p.candles || p.candles.length === 0 || (reqInterval && p.interval === reqInterval && p.lastSignalSig === '')) {
+                    ws.changePaneSymbol(p, targetCode);
+                } else {
+                    if (typeof ws.ensurePaneOptionChain === 'function') ws.ensurePaneOptionChain(p);
+                    if (typeof ws.focusSignalOnPane === 'function' && (sigId || signalTimeSec)) {
+                        setTimeout(() => ws.focusSignalOnPane(p, { sigId, signalTimeSec }), 220);
+                    }
+                }
+            }
+            if (typeof ws.toggleGridFullscreen === 'function') {
+                ws.toggleGridFullscreen(true);
+            }
+            renderAidChartTabsUi();
+        }, 180);
+    }
+    window.openAidChartFullscreenForScript = openAidChartFullscreenForScript;
+
+    function requestAidNotificationPermissionOnce() {
+        try {
+            if (typeof Notification !== 'undefined' && Notification.permission === 'default') {
+                Notification.requestPermission().catch(() => {});
+            }
+        } catch (_) {}
+    }
+
+    function showAidNotificationToast(title, message, symbol, opts = {}) {
+        const source = normalizeChartTabSource(opts.source);
+        const srcBadge = source === 'ai_charts' ? 'AI CHARTS' : 'AI DIGITAL';
+        playAidBeep();
+        // Fire OS desktop notification even when browser/window is minimized
+        try {
+            if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+                const n = new Notification(`[${srcBadge}] ${title} — ${symbol}`, {
+                    body: message,
+                    tag: `${source}_${symbol}_${opts.sigId || Date.now()}`
+                });
+                n.onclick = () => {
+                    try { window.focus(); } catch (_) {}
+                    openAidChartFullscreenForScript(symbol, {
+                        source,
+                        sigId: opts.sigId,
+                        signalTimeSec: opts.signalTimeSec
+                    });
+                };
+            }
+        } catch (_) {}
+
+        let container = document.getElementById('aid-toast-container');
+        if (!container) {
+            container = document.createElement('div');
+            container.id = 'aid-toast-container';
+            container.className = 'aid-toast-container';
+            document.body.appendChild(container);
+        }
+        // Prevent stacked toast overload — keep at most 3 live popups visible simultaneously
+        while (container.children.length >= 3) {
+            container.firstElementChild?.remove();
+        }
+        const toast = document.createElement('div');
+        toast.className = 'aid-toast-item';
+        toast.dataset.aidToastSource = source;
+        toast.innerHTML = `
+            <div class="aid-toast-head">
+                <strong><i class="fa-solid fa-bell"></i> ${escapeHtml(title)}</strong>
+                <span class="aid-toast-sym">${escapeHtml(symbol)} · ${srcBadge}</span>
+            </div>
+            <div class="aid-toast-body">${escapeHtml(message)}</div>
+        `;
+        toast.addEventListener('click', () => {
+            toast.remove();
+            openAidChartFullscreenForScript(symbol, {
+                source,
+                sigId: opts.sigId,
+                signalTimeSec: opts.signalTimeSec,
+                interval: opts.interval
+            });
+        });
+        container.appendChild(toast);
+        setTimeout(() => {
+            toast.classList.add('is-fadeout');
+            setTimeout(() => toast.remove(), 400);
+        }, 7000);
+    }
+    window.showAidNotificationToast = showAidNotificationToast;
+
+    function recordAiDigitalSignalsForLedger(symbol, signals, planMap, opts = {}) {
+        if (!Array.isArray(signals) || signals.length === 0) return;
+        const api = aidLedgerApi();
+        const existingLedger = getAiDigitalMasterLedger();
+        const silent = Boolean(opts.silent);
+        const source = normalizeChartTabSource(opts.source);
+        const interval = String(opts.interval || '5m').toLowerCase();
+
+        const incomingRecords = [];
+        for (const s of signals) {
+            const plan = planMap?.get(s.id) || null;
+            if (api && typeof api.buildAiDigitalLedgerRecord === 'function') {
+                const rec = api.buildAiDigitalLedgerRecord(symbol, s, plan, {
+                    source,
+                    interval,
+                    decimals: opts.decimals
+                });
+                if (rec) incomingRecords.push(rec);
+            }
+        }
+        if (incomingRecords.length === 0) return;
+
+        const merged = (api && typeof api.mergeAiDigitalLedgerRecords === 'function')
+            ? api.mergeAiDigitalLedgerRecords(existingLedger, incomingRecords)
+            : { ledger: existingLedger, mutated: false, notifications: [] };
+
+        if (merged.mutated) {
+            saveAiDigitalMasterLedger(merged.ledger);
+            if (!opts.skipRender && typeof window.renderAiDigitalListTable === 'function') {
+                window.renderAiDigitalListTable({ skipAutoScan: true, skipPaneSync: true });
+            }
+        }
+
+        if (!silent && Array.isArray(merged.notifications) && merged.notifications.length > 0) {
+            const nowSec = Math.floor(Date.now() / 1000);
+            for (const notif of merged.notifications) {
+                const rec = notif.record;
+                if (!rec) continue;
+                const recSrc = normalizeChartTabSource(rec.source || source);
+                const recTf = String(rec.interval || interval || '5m').toLowerCase();
+
+                // STRICT RULE: Only pop up NEW suggestions (or Target/SL hits) formed AFTER the app was opened.
+                // Pre-existing / historical entries from earlier today or previous days NEVER burst as popups!
+                const allowNotify = (api && typeof api.shouldEmitLiveLedgerNotification === 'function')
+                    ? api.shouldEmitLiveLedgerNotification(notif, {
+                        appOpenedAtSec: APP_SESSION_OPENED_SEC,
+                        nowSec,
+                        interval: recTf,
+                        source: recSrc,
+                        silent,
+                        forceNotify: Boolean(opts.forceNotify)
+                    })
+                    : Boolean(opts.forceNotify);
+                if (!allowNotify) continue;
+
+                const evKey = `${notif.type}|${recSrc}|${rec.id}|${rec.status}`;
+                if (!opts.forceNotify && notifiedAidEventKeys.has(evKey)) continue;
+                notifiedAidEventKeys.add(evKey);
+
+                const srcLabel = recSrc === 'ai_charts' ? 'AI CHARTS' : 'AI DIGITAL';
+                if (notif.type === 'NEW') {
+                    showAidNotificationToast(
+                        `New ${srcLabel} Signal (${rec.direction})`,
+                        `${rec.symbol} @ ${rec.entry} · Target: ${rec.pointsTargeted} · Possibility: ${rec.possibilityPct ?? '--'}%`,
+                        rec.symbol,
+                        { source: recSrc, sigId: rec.sigId, signalTimeSec: rec.signalTimeSec, interval: recTf }
+                    );
+                } else if (notif.type === 'STATUS') {
+                    const title = rec.status === 'TARGET_HIT'
+                        ? `${srcLabel} Target Achieved!`
+                        : (rec.status === 'SL_HIT' ? `${srcLabel} Stop Loss Triggered` : `${srcLabel} Signal Updated`);
+                    showAidNotificationToast(
+                        title,
+                        `${rec.symbol} — ${rec.resultText}`,
+                        rec.symbol,
+                        { source: recSrc, sigId: rec.sigId, signalTimeSec: rec.signalTimeSec, interval: recTf }
+                    );
+                }
+            }
+        }
+    }
+    window.recordAiDigitalSignalsForLedger = recordAiDigitalSignalsForLedger;
+
+    const aidScanState = {
+        indices: { inFlight: false, lastCompletedAt: 0, baselineDone: false },
+        stocks: { inFlight: false, lastCompletedAt: 0, baselineDone: false }
+    };
+
+    function buildPlansMapForSignals(signals, {
+        sanitized,
+        candleByTime,
+        lastBar,
+        mState,
+        stampMap,
+        stampKey,
+        ocData,
+        chartSym,
+        effectiveLive,
+        cleanOc,
+        SharedEngine
+    }) {
+        const planMap = new Map();
+        for (let i = 0; i < signals.length; i++) {
+            const sig = signals[i];
+            const sigCandle = candleByTime.get(sig.signalTime) || null;
+            let stampedOhlc = null;
+            if (sigCandle && typeof SharedEngine.resolveStampedCandleAtmOptionOhlc === 'function') {
+                const isClosedBar = mState === 'CLOSED' || !lastBar || Number(sig.signalTime) < Number(lastBar.time);
+                const resolved = SharedEngine.resolveStampedCandleAtmOptionOhlc({
+                    bar: sigCandle,
+                    barTimeSec: sig.signalTime,
+                    stampMap,
+                    stampStorageKey: stampKey,
+                    ocData,
+                    chartSymbol: chartSym,
+                    liveSpot: effectiveLive,
+                    ocSymbol: cleanOc,
+                    isClosedBar,
+                    persist: isClosedBar
+                });
+                stampedOhlc = resolved?.stampedOhlc || null;
+            }
+            const candLeg = stampedOhlc ? (sig.direction === 'BUY' ? stampedOhlc.ce : stampedOhlc.pe) : null;
+            const lockedEntry = (candLeg && Number.isFinite(Number(candLeg.close)) && Number(candLeg.close) > 0)
+                ? candLeg.close
+                : undefined;
+            const forcedAtmStrike = stampedOhlc?.atmStrike || null;
+            const plan = SharedEngine.buildOptionSuggestionPlan(
+                sig,
+                ocData,
+                chartSym,
+                cleanOc,
+                lockedEntry,
+                sigCandle ? Number(sigCandle.close) : null,
+                forcedAtmStrike
+            );
+            if (plan) planMap.set(sig.id, plan);
+        }
+        return planMap;
+    }
+
+    async function scanSingleScriptForAidLedger(ocSym, scanOpts = {}) {
+        const DigitalEngine = window.RfAiDigitalEngine;
+        const SharedEngine = window.RfAiChartsEngine;
+        if (!DigitalEngine || !SharedEngine) return;
+
+        const cleanOc = String(ocSym || '').trim().toUpperCase();
+        const chartSym = aidOcToChartSymbol(cleanOc);
+        const expKey = aidMcxExpiryKey(chartSym);
+        const selExp = expKey ? String(window.__rfHeaderSelectedExpiries?.[expKey] || '').trim() : '';
+        const todayIstIso = new Date(Date.now() + 19800000).toISOString().slice(0, 10);
+        const expQs = (/^\d{4}-\d{2}-\d{2}$/.test(selExp) && selExp >= todayIstIso) ? `&expiry=${encodeURIComponent(selExp)}` : '';
+
+        const [yRes, oRes] = await Promise.all([
+            fetch(`/api/yahoo?symbol=${encodeURIComponent(chartSym)}&interval=5m${expQs}`, { cache: 'no-store' }),
+            fetch(`/api/option-chain?symbol=${encodeURIComponent(cleanOc)}&full=1`, { cache: 'no-store' })
+        ]);
+        if (!yRes.ok) return;
+        const yData = await yRes.json();
+        let ocData = null;
+        if (oRes.ok) {
+            try {
+                const parsedOc = await oRes.json();
+                if (parsedOc && Array.isArray(parsedOc.rows) && parsedOc.rows.length > 0) {
+                    ocData = parsedOc;
+                    aidLiveOcCache.set(cleanOc, ocData);
+                    if (Number.isFinite(Number(ocData.spotPrice)) && Number(ocData.spotPrice) > 0) {
+                        aidLiveSpotCache.set(cleanOc, Number(ocData.spotPrice));
+                    }
+                    if (window.RfAiDigital && typeof window.RfAiDigital.primeOptionChainCache === 'function') {
+                        window.RfAiDigital.primeOptionChainCache(cleanOc, ocData);
+                    }
+                    if (window.RfAiCharts && typeof window.RfAiCharts.primeOptionChainCache === 'function') {
+                        window.RfAiCharts.primeOptionChainCache(cleanOc, ocData);
+                    }
+                }
+            } catch (_) {}
+        }
+
+        const rawCandles = Array.isArray(yData?.candles) ? yData.candles : [];
+        const sanitized = (window.RfTvCharts && typeof window.RfTvCharts.sanitizeCandlesForTv === 'function')
+            ? window.RfTvCharts.sanitizeCandlesForTv(rawCandles)
+            : rawCandles.filter(c => c && Number.isFinite(c.time) && c.close > 0);
+        if (sanitized.length === 0) return;
+
+        const apiLive = Number(yData?.livePrice);
+        const effectiveLive = (Number.isFinite(apiLive) && apiLive > 0)
+            ? apiLive
+            : Number(sanitized[sanitized.length - 1].close);
+        const mState = String(yData?.marketState || '').toUpperCase();
+
+        if (typeof SharedEngine.mergeLiveTickIntoAiCandles === 'function' && Number.isFinite(effectiveLive) && effectiveLive > 0) {
+            const liveEpoch = mState === 'OPEN'
+                ? Math.floor(Date.now() / 1000)
+                : (Number(yData?.liveTime) || Math.floor(Date.now() / 1000));
+            SharedEngine.mergeLiveTickIntoAiCandles(sanitized, '5m', {
+                livePrice: effectiveLive,
+                liveTime: liveEpoch,
+                marketState: mState || null
+            });
+        }
+
+        const decimals = typeof SharedEngine.getPrecisionForSymbol === 'function'
+            ? SharedEngine.getPrecisionForSymbol(chartSym)
+            : ((chartSym === 'GOLD_INR' || chartSym === 'GOLDM_INR' || chartSym === 'SILVER_INR' || chartSym === 'SILVERM_INR') ? 0 : 2);
+
+        const aidState = window.RfAiDigital?.getState ? window.RfAiDigital.getState() : null;
+        const aicState = window.RfAiCharts?.getState ? window.RfAiCharts.getState() : null;
+        const minProfitPts = aidState?.minProfitPts || 50;
+        const maxProfitPts = aidState?.maxProfitPts || 100;
+        const aicMinPts = aicState?.minProfitPts || 50;
+        const aicMaxPts = aicState?.maxProfitPts || 100;
+
+        // Pre-stamp closed candles identically to preStampPaneClosedCandles so chart Suggestion Windows match 100%
+        const exp = String(ocData?.expiry || ocData?.activeExpiry || yData?.expiry || '').trim();
+        let stampKey = '';
+        let stampMap = null;
+        if (typeof SharedEngine.buildCandleOptStampCacheKey === 'function' && typeof SharedEngine.resolveStampedCandleAtmOptionOhlc === 'function') {
+            stampKey = SharedEngine.buildCandleOptStampCacheKey({ chartSymbol: chartSym, interval: '5m', expiry: exp });
+            stampMap = SharedEngine.loadCandleOptionStampMap(stampKey);
+            const lastBar = sanitized[sanitized.length - 1];
+            const lastBarTime = Number(lastBar?.time);
+            const isMarketClosed = mState === 'CLOSED';
+            let didAny = false;
+            for (let i = 0; i < sanitized.length; i++) {
+                const b = sanitized[i];
+                const bTime = Number(b?.time);
+                const isClosedBar = isMarketClosed || (Number.isFinite(lastBarTime) && bTime < lastBarTime);
+                const res = SharedEngine.resolveStampedCandleAtmOptionOhlc({
+                    bar: b,
+                    barTimeSec: bTime,
+                    stampMap,
+                    stampStorageKey: stampKey,
+                    ocData,
+                    chartSymbol: chartSym,
+                    liveSpot: effectiveLive,
+                    ocSymbol: cleanOc,
+                    isClosedBar,
+                    persist: false
+                });
+                if (res && res.didStamp) didAny = true;
+            }
+            if (didAny && typeof SharedEngine.saveCandleOptionStampMap === 'function') {
+                SharedEngine.saveCandleOptionStampMap(stampKey, stampMap);
+            }
+        }
+
+        const candleByTime = new Map();
+        for (let i = 0; i < sanitized.length; i++) candleByTime.set(sanitized[i].time, sanitized[i]);
+        const lastBar = sanitized[sanitized.length - 1];
+        const planCtx = {
+            sanitized,
+            candleByTime,
+            lastBar,
+            mState,
+            stampMap,
+            stampKey,
+            ocData,
+            chartSym,
+            effectiveLive,
+            cleanOc,
+            SharedEngine
+        };
+        const silent = scanOpts.silent !== undefined ? Boolean(scanOpts.silent) : true;
+
+        // 1) Scan & Record AI DIGITAL signals
+        try {
+            const digitalAnalysis = DigitalEngine.generateAiDigitalSignals(sanitized, {
+                symbol: chartSym,
+                interval: '5m',
+                minProfitPts,
+                maxProfitPts,
+                decimals,
+                livePrice: effectiveLive,
+                excludeLastBar: true
+            });
+            const digitalSignals = Array.isArray(digitalAnalysis?.signals) ? digitalAnalysis.signals : [];
+            if (digitalSignals.length > 0) {
+                const digitalPlanMap = buildPlansMapForSignals(digitalSignals, planCtx);
+                recordAiDigitalSignalsForLedger(cleanOc, digitalSignals, digitalPlanMap, {
+                    source: 'ai_digital',
+                    decimals,
+                    silent
+                });
+            }
+        } catch (err) {
+            console.warn('[AID Ledger] AI DIGITAL scan skipped for', cleanOc, err);
+        }
+
+        // 2) Scan & Record AI CHARTS signals on the exact same live candles & OC
+        // Note: generateAiChartSignals returns Object.freeze() signal objects — clone instead of mutating in place.
+        if (typeof SharedEngine.generateAiChartSignals === 'function') {
+            try {
+                const chartsAnalysis = SharedEngine.generateAiChartSignals(sanitized, {
+                    symbol: chartSym,
+                    interval: '5m',
+                    minProfitPts: aicMinPts,
+                    maxProfitPts: aicMaxPts,
+                    decimals,
+                    livePrice: effectiveLive,
+                    excludeLastBar: true
+                });
+                const rawChartSignals = Array.isArray(chartsAnalysis?.signals) ? chartsAnalysis.signals : [];
+                const slicedChartSignals = rawChartSignals.length > 60 ? rawChartSignals.slice(-60) : rawChartSignals;
+                if (slicedChartSignals.length > 0) {
+                    const aiInd = typeof DigitalEngine.computeAiChartsIndicatorArrays === 'function'
+                        ? DigitalEngine.computeAiChartsIndicatorArrays(sanitized)
+                        : null;
+                    const chartSignals = slicedChartSignals.map(s => {
+                        const conf = typeof DigitalEngine.evaluateAiChartsConfluenceForSignal === 'function'
+                            ? DigitalEngine.evaluateAiChartsConfluenceForSignal(s, sanitized, aiInd, effectiveLive)
+                            : { score: 70, alignedCount: 5, totalCount: 8 };
+                        const pRes = typeof DigitalEngine.computeSignalTargetPossibility === 'function'
+                            ? DigitalEngine.computeSignalTargetPossibility({
+                                sig: s,
+                                candles: sanitized,
+                                ind: null,
+                                aiChartsConfluence: conf,
+                                currentPrice: effectiveLive
+                            })
+                            : { possibilityPct: s.status === 'TARGET_HIT' ? 100 : (s.status === 'SL_HIT' ? 0 : 72) };
+                        return {
+                            ...s,
+                            possibilityPct: pRes.possibilityPct,
+                            aiChartsScore: conf.score,
+                            aiChartsAligned: conf.alignedCount,
+                            aiChartsTotal: conf.totalCount
+                        };
+                    });
+                    const chartPlanMap = buildPlansMapForSignals(chartSignals, planCtx);
+                    recordAiDigitalSignalsForLedger(cleanOc, chartSignals, chartPlanMap, {
+                        source: 'ai_charts',
+                        decimals,
+                        silent
+                    });
+                }
+            } catch (err) {
+                console.warn('[AID Ledger] AI CHARTS scan skipped for', cleanOc, err);
+            }
+        }
+    }
+
+    async function scanAiDigitalScriptsForLedger(category = 'indices', force = false, scanOpts = {}) {
+        const cat = category === 'stocks' ? 'stocks' : 'indices';
+        const st = aidScanState[cat];
+        if (!st || st.inFlight) return;
+        const now = Date.now();
+        if (!force && st.lastCompletedAt > 0 && (now - st.lastCompletedAt) < 60000) return;
+
+        st.inFlight = true;
+        renderAiDigitalListTable({ skipAutoScan: true });
+
+        // First scan after page load is silent (historical backfill); subsequent live scans notify on NEW/STATUS
+        const silent = scanOpts.silent !== undefined ? Boolean(scanOpts.silent) : !st.baselineDone;
+        const list = cat === 'stocks' ? AID_SCAN_STOCKS : AID_SCAN_INDICES;
+        const batchSize = 4;
+        try {
+            for (let i = 0; i < list.length; i += batchSize) {
+                const batch = list.slice(i, i + batchSize);
+                await Promise.allSettled(batch.map(sym => scanSingleScriptForAidLedger(sym, { silent })));
+            }
+            st.lastCompletedAt = Date.now();
+            st.baselineDone = true;
+        } finally {
+            st.inFlight = false;
+            renderAiDigitalListTable({ skipAutoScan: true });
+        }
+    }
+    window.scanAiDigitalScriptsForLedger = scanAiDigitalScriptsForLedger;
+
+    let activeAidCategory = 'indices'; // 'indices' or 'stocks'
+    let activeAidSourceFilter = 'all'; // 'all' | 'ai_digital' | 'ai_charts'
+
+    function renderAiDigitalListTable(opts = {}) {
+        const tbody = document.getElementById('aid-list-tbody');
+        const statsBanner = document.getElementById('aid-stats-banner');
+        if (!tbody) return;
+
+        // Immediately sync any currently loaded AI Charts / AI DIGITAL workspace panes (silently)
+        // so suggestions visible on open AI Charts screens are guaranteed to appear in AI DIGITAL LIST.
+        if (!opts.skipPaneSync) {
+            try { window.RfAiCharts?.syncPanesToLedger?.(true); } catch (_) {}
+            try { window.RfAiDigital?.syncPanesToLedger?.(true); } catch (_) {}
+        }
+
+        const api = aidLedgerApi();
+        const ledger = getAiDigitalMasterLedger();
+        const catItems = ledger.filter(item => {
+            const isStock = item.category === 'stock' || isStockSymbol(item.symbol);
+            if (activeAidCategory === 'stocks' ? !isStock : isStock) return false;
+            const tsSec = Math.floor(parseEntryTimestamp(item) / 1000);
+            const itemSrc = normalizeChartTabSource(item.source);
+            const itemTf = String(item.interval || '5m').toLowerCase();
+            if (api && typeof api.isWithinLedgerSessionWindow === 'function') {
+                return api.isWithinLedgerSessionWindow(tsSec, item.symbol, itemSrc, itemTf);
+            }
+            if (api && typeof api.isWithinAiDigitalSessionWindow === 'function') {
+                return api.isWithinAiDigitalSessionWindow(tsSec, item.symbol, itemTf);
+            }
+            return true;
+        }).sort((a, b) => parseEntryTimestamp(b) - parseEntryTimestamp(a));
+
+        // Update source filter counts (All / AI DIGITAL / AI CHARTS)
+        const countAll = catItems.length;
+        const countDigital = catItems.filter(i => normalizeChartTabSource(i.source) === 'ai_digital').length;
+        const countCharts = catItems.filter(i => normalizeChartTabSource(i.source) === 'ai_charts').length;
+        const cntAllEl = document.getElementById('aid-src-cnt-all');
+        const cntDigEl = document.getElementById('aid-src-cnt-digital');
+        const cntChtEl = document.getElementById('aid-src-cnt-charts');
+        if (cntAllEl) cntAllEl.textContent = String(countAll);
+        if (cntDigEl) cntDigEl.textContent = String(countDigital);
+        if (cntChtEl) cntChtEl.textContent = String(countCharts);
+
+        const filteredRaw = activeAidSourceFilter === 'all'
+            ? catItems
+            : catItems.filter(item => normalizeChartTabSource(item.source) === activeAidSourceFilter);
+
+        // Rank Master Call(s) within the active category using AI CHARTS all-indicator confluence + profit potential + market movement
+        const filtered = (api && typeof api.applyMasterCallRanking === 'function')
+            ? api.applyMasterCallRanking(filteredRaw)
+            : filteredRaw;
+
+        // Share Master Call IDs globally so full-screen chart suggestion cards show the ★ MASTER CALL ribbon too
+        if (!window.__aidMasterCallIds) window.__aidMasterCallIds = new Set();
+        filtered.forEach(item => {
+            const idKey = String(item.id || '');
+            const rawIdKey = String(item.sigId || '');
+            if (item.isMasterCall) {
+                if (idKey) window.__aidMasterCallIds.add(idKey);
+                if (rawIdKey) window.__aidMasterCallIds.add(rawIdKey);
+            } else {
+                if (idKey) window.__aidMasterCallIds.delete(idKey);
+                if (rawIdKey) window.__aidMasterCallIds.delete(rawIdKey);
+            }
+        });
+
+        const total = filtered.length;
+        const openCount = filtered.filter(i => i.status === 'ACTIVE').length;
+        const wins = filtered.filter(i => i.status === 'TARGET_HIT').length;
+        const losses = filtered.filter(i => i.status === 'SL_HIT').length;
+        const masterCount = filtered.filter(i => i.isMasterCall).length;
+        const winRate = (total > 0 && (wins + losses) > 0) ? ((wins / (wins + losses)) * 100).toFixed(1) : '0.0';
+
+        if (statsBanner) {
+            statsBanner.innerHTML = `
+                <div class="aid-stat-item"><span>Total Signals:</span> <strong class="aid-stat-val">${total}</strong></div>
+                <div class="aid-stat-item"><span>Open:</span> <strong class="aid-stat-val is-open">${openCount}</strong></div>
+                <div class="aid-stat-item"><span>Target Success (Wins):</span> <strong class="aid-stat-val is-win">${wins}</strong></div>
+                <div class="aid-stat-item"><span>Stop Loss (Failures):</span> <strong class="aid-stat-val is-loss">${losses}</strong></div>
+                <div class="aid-stat-item"><span>Success Ratio (Win Rate):</span> <strong class="aid-stat-val">${winRate}%</strong></div>
+                <div class="aid-stat-item"><span>★ Master Call:</span> <strong class="aid-stat-val is-master">${masterCount}</strong></div>
+            `;
+        }
+
+        const catState = aidScanState[activeAidCategory];
+        const hasChartsInCat = countCharts > 0;
+        if (!opts.skipAutoScan && catState && !catState.inFlight && (countAll === 0 || !hasChartsInCat || (Date.now() - catState.lastCompletedAt) >= 60000)) {
+            scanAiDigitalScriptsForLedger(activeAidCategory, !hasChartsInCat);
+        }
+
+        if (filtered.length === 0) {
+            const msg = catState?.inFlight
+                ? `Scanning live AI DIGITAL & AI CHARTS signals & Option Chain prices for ${activeAidCategory === 'stocks' ? 'NSE Equities / Stocks' : 'Indices & Bullions'}...`
+                : `No ${activeAidSourceFilter === 'ai_charts' ? 'AI CHARTS' : (activeAidSourceFilter === 'ai_digital' ? 'AI DIGITAL' : 'AI DIGITAL / AI CHARTS')} signals recorded yet for ${activeAidCategory === 'stocks' ? 'NSE Equities / Stocks' : 'Indices & Bullions'}. Click Refresh to scan live Option Chain signals.`;
+            tbody.innerHTML = `<tr><td colspan="12" class="aid-list-empty">${escapeHtml(msg)}</td></tr>`;
+            return;
+        }
+
+        renderAidChartTabsUi();
+        const nowMs = Date.now();
+        const isFresh24h = (item) => {
+            if (api && typeof api.isLedgerEntryFresh24h === 'function') {
+                return api.isLedgerEntryFresh24h(item, nowMs);
+            }
+            const ts = parseEntryTimestamp(item);
+            return Number.isFinite(ts) && ts > 0 && (nowMs - ts) < 24 * 60 * 60 * 1000;
+        };
+
+        const staleOcScripts = new Set();
+        const ocFreshLimitMs = 2500;
+
+        tbody.innerHTML = filtered.map(item => {
+            const displaySym = getStandardDisplaySymbol(item.symbol);
+            const scriptCode = getScriptCodeForChart(item.symbol);
+            const itemSource = normalizeChartTabSource(item.source);
+            const itemInterval = String(item.interval || '5m').toLowerCase();
+            const srcBadgeCls = itemSource === 'ai_charts' ? 'is-charts' : 'is-digital';
+            const srcBadgeText = itemSource === 'ai_charts' ? 'AI CHARTS' : 'AI DIGITAL';
+            const sigIdAttr = String(item.sigId || item.id || '');
+            const sigSecAttr = String(Math.floor(parseEntryTimestamp(item) / 1000));
+
+            const ocData = getLiveOcForLedgerScript(scriptCode);
+            const fetchedAt = aidLiveOcFetchedAt.get(scriptCode) || 0;
+            if (!ocData || (nowMs - fetchedAt) > ocFreshLimitMs) {
+                staleOcScripts.add(scriptCode);
+            }
+            const spotVal = aidLiveSpotCache.get(scriptCode) || null;
+            const ltpRes = (api && typeof api.resolveLedgerItemLiveLtp === 'function')
+                ? api.resolveLedgerItemLiveLtp(item, ocData, spotVal)
+                : { text: item.entry || '--', isLive: false };
+            const parsedContract = (api && typeof api.parseContractStrikeAndType === 'function')
+                ? api.parseContractStrikeAndType(item.contractLabel, item.direction)
+                : { strike: item.optStrike || null, optType: item.optType || (item.direction === 'SELL' ? 'PE' : 'CE') };
+            const cpMeta = (api && typeof api.resolveLedgerCallPutMeta === 'function')
+                ? api.resolveLedgerCallPutMeta(item)
+                : ((parsedContract.optType === 'PE' || String(item.direction || '').toUpperCase() === 'SELL')
+                    ? { isPut: true, optType: 'PE', side: 'PUT', arrow: '▼', cls: 'is-put' }
+                    : { isPut: false, optType: 'CE', side: 'CALL', arrow: '▲', cls: 'is-call' });
+            const rowStrike = Number(item.optStrike) || parsedContract.strike || 0;
+            const rowOptType = item.optType || cpMeta.optType || 'CE';
+            const rowOptDec = Number.isFinite(Number(item.optDecimals)) ? Number(item.optDecimals) : (String(item.entry || '').includes('.') ? 2 : 0);
+            const ltpTitle = (ltpRes.fromOc && ltpRes.matchedStrike)
+                ? `${scriptCode} ${ltpRes.matchedStrike} ${ltpRes.optType || rowOptType} · Live Option Chain LTP`
+                : (item.contractLabel
+                    ? `Live Option Chain LTP for ${item.contractLabel}`
+                    : `Live Option Chain LTP for ${displaySym} (${rowOptType})`);
+
+            const isNew = isFresh24h(item);
+            const isMaster = Boolean(item.isMasterCall);
+            const rowClasses = [];
+            if (isNew) rowClasses.push('aid-row-new');
+            if (isMaster) rowClasses.push('aid-row-master');
+            const newTag = isNew ? '<span class="aid-new-dot">NEW</span>' : '';
+            const srcTag = `<span class="aid-src-badge ${srcBadgeCls}">${srcBadgeText}</span>`;
+            const masterTag = isMaster
+                ? `<span class="aid-master-badge" title="Master Call — Highest profit point potential with strong AI CHARTS all-indicator confluence">★ MASTER CALL</span>`
+                : '';
+            const dirArrowHtml = `<span class="aid-dir-arrow ${cpMeta.cls}" data-opt-side="${cpMeta.optType}" title="${cpMeta.isPut ? 'PUT (PE) Signal' : 'CALL (CE) Signal'}" aria-label="${cpMeta.side} (${cpMeta.optType})">${cpMeta.arrow}</span>`;
+
+            const resText = item.status === 'ACTIVE' ? 'OPEN' : String(item.resultText || 'OPEN');
+            const resBadgeCls = item.status === 'ACTIVE' ? 'is-open' : String(item.badgeClass || 'is-open');
+
+            const poss = Number.isFinite(Number(item.possibilityPct))
+                ? Math.max(0, Math.min(100, Math.round(Number(item.possibilityPct))))
+                : (item.status === 'TARGET_HIT' ? 100 : (item.status === 'SL_HIT' ? 0 : 72));
+            const possTier = item.status === 'TARGET_HIT'
+                ? 'is-hit'
+                : (item.status === 'SL_HIT' ? 'is-sl' : (poss >= 75 ? 'is-high' : (poss >= 55 ? 'is-mid' : 'is-low')));
+            const possTooltip = item.aiChartsAligned
+                ? `Target Possibility: ${poss}% · AI CHARTS Indicators Aligned: ${item.aiChartsAligned}/${item.aiChartsTotal || 8}`
+                : `Target Possibility: ${poss}% (Live Market & Indicator Confluence)`;
+
+            return `
+            <tr class="${rowClasses.join(' ')}" data-aid-sym="${escapeHtml(scriptCode)}" data-aid-source="${escapeHtml(itemSource)}" data-aid-interval="${escapeHtml(itemInterval)}" data-aid-sig-id="${escapeHtml(sigIdAttr)}" data-aid-sec="${escapeHtml(sigSecAttr)}" data-aid-ts="${escapeHtml(String(parseEntryTimestamp(item)))}" data-aid-master="${isMaster ? '1' : '0'}" data-aid-strike="${escapeHtml(String(rowStrike))}" data-aid-opttype="${escapeHtml(rowOptType)}" data-aid-optdec="${escapeHtml(String(rowOptDec))}" data-aid-contract="${escapeHtml(String(item.contractLabel || ''))}" data-aid-entry="${escapeHtml(String(item.entry || ''))}" data-aid-dir="${escapeHtml(String(item.direction || 'BUY'))}">
+                <td>${escapeHtml(item.dateStr)}${newTag}</td>
+                <td>${escapeHtml(item.timeStr)}</td>
+                <td class="aid-script-cell"><span class="aid-script-wrap"><strong>${escapeHtml(displaySym)}</strong>${dirArrowHtml}${srcTag}${masterTag}</span></td>
+                <td><span style="color: #fbbf24; font-weight: 650;">${escapeHtml(item.pointsTargeted)}</span></td>
+                <td>${escapeHtml(item.entry)}</td>
+                <td class="aid-ltp-cell" title="${escapeHtml(ltpTitle)}">
+                    <span class="aid-ltp-wrap">
+                        <span class="aid-ltp-val">${escapeHtml(ltpRes.text)}</span>
+                        <span class="aid-ltp-dot" aria-hidden="true"></span>
+                    </span>
+                </td>
+                <td>${escapeHtml(item.tgt1)}</td>
+                <td>${escapeHtml(item.tgt2)}</td>
+                <td>${escapeHtml(item.sl1)}</td>
+                <td>${escapeHtml(item.sl2)}</td>
+                <td><span class="aid-badge-result ${escapeHtml(resBadgeCls)}">${escapeHtml(resText)}</span></td>
+                <td>
+                    <div class="aid-poss-cell ${possTier}" title="${escapeHtml(possTooltip)}">
+                        <span class="aid-poss-val">${poss}%</span>
+                        <span class="aid-poss-bar"><span class="aid-poss-fill" style="width:${poss}%"></span></span>
+                    </div>
+                </td>
+            </tr>
+        `;
+        }).join('');
+
+        tbody.querySelectorAll('tr[data-aid-sym]').forEach(tr => {
+            tr.addEventListener('click', () => {
+                requestAidNotificationPermissionOnce();
+                const scriptCode = tr.getAttribute('data-aid-sym') || 'NIFTY';
+                const source = tr.getAttribute('data-aid-source') || 'ai_digital';
+                const interval = tr.getAttribute('data-aid-interval') || '5m';
+                const sigId = tr.getAttribute('data-aid-sig-id') || '';
+                const signalTimeSec = Number(tr.getAttribute('data-aid-sec')) || 0;
+                openAidChartFullscreenForScript(scriptCode, { source, interval, sigId, signalTimeSec });
+            });
+        });
+
+        if (staleOcScripts.size > 0) {
+            refreshVisibleAidListLivePrices(Array.from(staleOcScripts));
+        }
+    }
+    window.renderAiDigitalListTable = renderAiDigitalListTable;
+
+    async function refreshVisibleAidListLivePrices(explicitSyms = null) {
+        if (aidLiveLtpRefreshInFlight) return;
+        const tbody = document.getElementById('aid-list-tbody');
+        if (!tbody) return;
+        const rows = Array.from(tbody.querySelectorAll('tr[data-aid-sym]'));
+        if (rows.length === 0) return;
+
+        const syms = Array.isArray(explicitSyms) && explicitSyms.length > 0
+            ? explicitSyms
+            : Array.from(new Set(rows.map(r => r.getAttribute('data-aid-sym')).filter(Boolean)));
+        if (syms.length === 0) return;
+
+        aidLiveLtpRefreshInFlight = true;
+        try {
+            const batchSize = 6;
+            const bust = Date.now();
+            for (let i = 0; i < syms.length; i += batchSize) {
+                const batch = syms.slice(i, i + batchSize);
+                await Promise.allSettled(batch.map(async (code) => {
+                    try {
+                        const res = await fetch(`/api/option-chain?symbol=${encodeURIComponent(code)}&full=1&_t=${bust}`, { cache: 'no-store' });
+                        if (!res.ok) return;
+                        const data = await res.json();
+                        if (data && Array.isArray(data.rows) && data.rows.length > 0) {
+                            aidLiveOcCache.set(code, data);
+                            aidLiveOcFetchedAt.set(code, Date.now());
+                            if (Number.isFinite(Number(data.spotPrice)) && Number(data.spotPrice) > 0) {
+                                aidLiveSpotCache.set(code, Number(data.spotPrice));
+                            }
+                            window.RfAiDigital?.primeOptionChainCache?.(code, data);
+                            window.RfAiCharts?.primeOptionChainCache?.(code, data);
+                            // Stream-update matching rows immediately without waiting for other symbols
+                            applyLiveOcPricesToAidListRows(code);
+                        }
+                    } catch (_) {}
+                }));
+            }
+        } finally {
+            aidLiveLtpRefreshInFlight = false;
+        }
+    }
+    window.refreshVisibleAidListLivePrices = refreshVisibleAidListLivePrices;
+
+    // Fast Live Option Chain LTP ticker for AI DIGITAL LIST while tab is open (refreshes every 2.5s in place)
+    setInterval(() => {
+        const listPane = document.getElementById('ai-digital-list-tab-content');
+        if (!listPane || listPane.classList.contains('hidden')) return;
+        if (sessionStorage.getItem('isLoggedIn') !== 'true') return;
+        refreshVisibleAidListLivePrices();
+    }, 2500);
+
+    // Global ALT+SHIFT shortcut -> jump directly to AI DIGITAL LIST (keeping fullscreen chart tabs open)
+    window.addEventListener('keydown', (e) => {
+        if (e.repeat || e.ctrlKey || e.metaKey) return;
+        const isAltShift = (e.key === 'Shift' && e.altKey) || (e.key === 'Alt' && e.shiftKey);
+        if (!isAltShift) return;
+        e.preventDefault();
+        switchDirectlyToAiDigitalList();
+    });
+
+    // Auto-expire 24h highlight background without requiring a manual page reload
+    setInterval(() => {
+        const listPane = document.getElementById('ai-digital-list-tab-content');
+        if (!listPane || listPane.classList.contains('hidden')) return;
+        const nowMs = Date.now();
+        document.querySelectorAll('#aid-list-tbody tr.aid-row-new[data-aid-ts]').forEach(tr => {
+            const ts = Number(tr.getAttribute('data-aid-ts'));
+            if (Number.isFinite(ts) && ts > 0 && (nowMs - ts) >= 24 * 60 * 60 * 1000) {
+                tr.classList.remove('aid-row-new');
+                tr.querySelector('.aid-new-dot')?.remove();
+            }
+        });
+    }, 60000);
+
+    // Background live watcher: polls both AI DIGITAL & AI CHARTS every 75s so genuinely NEW post-open suggestions pop up
+    setInterval(() => {
+        try {
+            if (sessionStorage.getItem('isLoggedIn') !== 'true') return;
+            const api = aidLedgerApi();
+            const nowSec = Math.floor(Date.now() / 1000);
+            if (api && typeof api.isWithinLedgerSessionWindow === 'function') {
+                if (api.isWithinLedgerSessionWindow(nowSec, 'NIFTY', 'ai_charts', '5m')) {
+                    scanAiDigitalScriptsForLedger('indices', true, { silent: !aidScanState.indices.baselineDone });
+                }
+                if (api.isWithinLedgerSessionWindow(nowSec, 'RELIANCE', 'ai_charts', '5m')) {
+                    scanAiDigitalScriptsForLedger('stocks', true, { silent: !aidScanState.stocks.baselineDone });
+                }
+            }
+        } catch (_) {}
+    }, 75000);
+
+    document.addEventListener('DOMContentLoaded', () => {
+        renderAiDigitalListTable();
+        ['tab-ai-charts', 'tab-ai-digital', 'tab-ai-digital-list'].forEach(id => {
+            document.getElementById(id)?.addEventListener('click', () => {
+                requestAidNotificationPermissionOnce();
+            });
+        });
+        document.querySelectorAll('.aid-list-tab-btn').forEach(btn => {
+            btn.addEventListener('click', () => {
+                requestAidNotificationPermissionOnce();
+                document.querySelectorAll('.aid-list-tab-btn').forEach(b => b.classList.remove('active'));
+                btn.classList.add('active');
+                activeAidCategory = btn.dataset.aidCat === 'stocks' ? 'stocks' : 'indices';
+                renderAiDigitalListTable();
+            });
+        });
+        document.querySelectorAll('.aid-src-filter-btn').forEach(btn => {
+            btn.addEventListener('click', () => {
+                document.querySelectorAll('.aid-src-filter-btn').forEach(b => b.classList.remove('active'));
+                btn.classList.add('active');
+                const val = String(btn.dataset.aidSrc || 'all');
+                activeAidSourceFilter = (val === 'ai_digital' || val === 'ai_charts') ? val : 'all';
+                renderAiDigitalListTable({ skipAutoScan: true, skipPaneSync: true });
+            });
+        });
+        document.getElementById('aid-list-refresh-btn')?.addEventListener('click', () => {
+            requestAidNotificationPermissionOnce();
+            scanAiDigitalScriptsForLedger(activeAidCategory, true, { silent: false });
+        });
+        document.getElementById('aid-list-clear-btn')?.addEventListener('click', () => {
+            localStorage.removeItem(AID_LIST_STORAGE_KEY);
+            localStorage.removeItem(AID_LIST_LEGACY_KEY);
+            aidLedgerResetEpoch += 1;
+            aidScanState.indices.lastCompletedAt = 0;
+            aidScanState.indices.baselineDone = false;
+            aidScanState.stocks.lastCompletedAt = 0;
+            aidScanState.stocks.baselineDone = false;
+            renderAiDigitalListTable({ skipAutoScan: true, skipPaneSync: true });
+        });
+    });
+
+    window.RfAiCharts = createAiWorkspace({
+        idPrefix: 'aic',
+        tabContentId: 'ai-charts-tab-content',
+        bodyFsClass: 'aic-grid-fullscreen',
+        mode: 'standard'
+    });
+    window.RfAiDigital = createAiWorkspace({
+        idPrefix: 'aid',
+        tabContentId: 'ai-digital-tab-content',
+        bodyFsClass: 'aid-grid-fullscreen',
+        mode: 'digital'
+    });
+    window.initAiChartsTab = window.RfAiCharts.init;
+    window.initAiDigitalTab = window.RfAiDigital.init;
 })();

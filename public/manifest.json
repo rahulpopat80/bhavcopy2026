@@ -1,18 +1,32 @@
 {
-  "name": "Rahul Finance",
-  "short_name": "Rahul Finance",
-  "description": "Premium NSE/BSE Stock Bhavcopy Analytics and Portfolio Tracker Dashboard",
-  "start_url": "./index.html",
+  "id": "/",
+  "name": "Rahul Finance — Trading Terminal",
+  "short_name": "RahulFinance",
+  "description": "Real-time Indian & Global markets, AI Charts, Option Chain, Bhavcopy Research, and Offline Portfolio Tracker",
+  "start_url": "/",
+  "scope": "/",
   "display": "standalone",
-  "background_color": "#0b0e14",
-  "theme_color": "#0b0e14",
+  "background_color": "#0b1120",
+  "theme_color": "#0b1120",
   "orientation": "any",
   "icons": [
     {
-      "src": "./icon.png",
+      "src": "/pwa-192x192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/pwa-512x512.png",
       "sizes": "512x512",
       "type": "image/png",
-      "purpose": "any maskable"
+      "purpose": "any"
+    },
+    {
+      "src": "/pwa-maskable-512x512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
     }
   ]
 }

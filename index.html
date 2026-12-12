@@ -23,7 +23,7 @@
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
     <meta name="apple-mobile-web-app-title" content="RahulFinance">
     <!-- Stylesheet -->
-    <link rel="stylesheet" href="/style.css">
+    <link rel="stylesheet" href="/style.css?v=20261212a">
     <!-- Import Map for @tanstack/table-core v9 ESM -->
     <script type="importmap">
     {
@@ -41,7 +41,7 @@
     <script src="/vendor/lightweight-charts.standalone.production.js" defer></script>
     <script src="/vendor/echarts.min.js" defer></script>
     <script src="/vendor/lucide.min.js" defer></script>
-    <script src="/rf-option-chain.js" defer></script>
+    <script src="/rf-option-chain.js?v=20261212a" defer></script>
     <!-- Firebase SDK (Compat Version) -->
     <script src="https://www.gstatic.com/firebasejs/10.8.0/firebase-app-compat.js" defer></script>
     <script src="https://www.gstatic.com/firebasejs/10.8.0/firebase-firestore-compat.js" defer></script>
@@ -99,6 +99,14 @@
                     <button class="nav-btn" id="tab-ai-charts" data-workspace-title="AI Charts — Multi-Screen &amp; Option Chain" data-i18n-workspace-title="ws_ai_charts">
                         <i data-lucide="cpu" class="rf-icon"></i>
                         <span data-i18n="nav_ai_charts">AI Charts</span>
+                    </button>
+                    <button class="nav-btn" id="tab-ai-digital" data-workspace-title="AI DIGITAL — Strict Institutional Strategy" data-i18n-workspace-title="ws_ai_digital">
+                        <i data-lucide="radar" class="rf-icon"></i>
+                        <span data-i18n="nav_ai_digital">AI DIGITAL</span>
+                    </button>
+                    <button class="nav-btn" id="tab-ai-digital-list" data-workspace-title="AI DIGITAL LIST" data-i18n-workspace-title="ws_ai_digital_list">
+                        <i data-lucide="list-check" class="rf-icon"></i>
+                        <span data-i18n="nav_ai_digital_list">AI DIGITAL LIST</span>
                     </button>
                     <button class="nav-btn" id="tab-option-tips" data-workspace-title="OPTION TIPS — 2x/s Live" data-i18n-workspace-title="ws_option_tips">
                         <i data-lucide="zap" class="rf-icon"></i>
@@ -1840,7 +1848,7 @@
                             <button type="button" id="aic-add-chart-btn" class="aic-action-btn" data-i18n="aic_add_chart" title="Open Another Script Chart">+ Add Chart</button>
                             <button type="button" id="aic-grid-fs-btn" class="aic-action-btn" data-i18n="aic_single_fs_btn" title="Open Current Layout in Full Screen (or Double-Click Chart)">Full Screen (1×1)</button>
                             <button type="button" id="aic-arrange-cascade-btn" class="aic-action-btn hidden" data-i18n="aic_arrange_cascade" title="Re-stack Cascade Windows">Arrange Cascade</button>
-                            <button type="button" id="aic-toggle-oc-btn" class="aic-action-btn active" data-i18n="aic_toggle_oc" title="Show / Hide Call Put Option Chain">Option Chain</button>
+                            <button type="button" id="aic-toggle-oc-btn" class="aic-action-btn" data-i18n="aic_toggle_oc" title="Show / Hide Call Put Option Chain">Option Chain</button>
                         </div>
                     </div>
 
@@ -1934,7 +1942,10 @@
                 </header>
 
                 <div id="aic-grid-fs-bar" class="aic-grid-fs-bar hidden" role="region" aria-label="Full Screen Chart Controls">
-                    <span class="aic-grid-fs-title" data-i18n="aic_grid_fs_title">AI Charts — Grid (2×2) Full Screen (Double-Click or ESC to Exit)</span>
+                    <div class="aid-fs-left-group">
+                        <div id="aic-fs-tab-strip" class="aid-fs-tab-strip" role="tablist" aria-label="Open Chart Tabs"></div>
+                        <span class="aic-grid-fs-title" data-i18n="aic_grid_fs_title">AI Charts — Grid (2×2) Full Screen (Double-Click or ESC to Exit)</span>
+                    </div>
                     <div class="aic-fs-ind-bar" role="group" aria-label="Full Screen Indicators">
                         <label class="aic-ind-toggle-chip is-compact" data-aic-ind-wrap="emaCross">
                             <input type="checkbox" class="aic-ind-toggle" data-aic-ind="emaCross">
@@ -1969,10 +1980,13 @@
                         <button type="button" id="aic-fs-my-picks-btn" class="aic-ind-mypicks-btn" data-i18n="aic_ind_my_picks" title="Apply Your Saved Indicators">My Picks</button>
                         <button type="button" id="aic-fs-toggle-all-btn" class="aic-ind-all-btn" data-i18n="aic_ind_all_on" title="Toggle All Indicators">All On</button>
                     </div>
-                    <button type="button" id="aic-grid-fs-exit-btn" class="aic-action-btn aic-grid-fs-exit-btn" data-i18n="aic_grid_fs_exit">Exit Full Screen</button>
+                    <div class="aic-grid-fs-actions">
+                        <button type="button" id="aic-grid-fs-exit-btn" class="aic-action-btn aic-grid-fs-exit-btn" data-i18n="aic_grid_fs_exit">Exit Full Screen</button>
+                        <button type="button" id="aic-grid-fs-close-btn" class="aic-action-btn aic-grid-fs-close-btn" title="Close Full Screen Chart"><i class="fa-solid fa-xmark"></i> Close</button>
+                    </div>
                 </div>
 
-                <div id="aic-main-grid" class="aic-main-grid">
+                <div id="aic-main-grid" class="aic-main-grid is-oc-hidden">
                     <div id="aic-workspace-stage" class="aic-workspace-stage" data-layout="single" data-testid="aic-workspace-stage"></div>
 
                     <aside id="aic-option-chain-panel" class="aic-oc-panel" aria-label="Live Call Put Option Chain">
@@ -2032,6 +2046,263 @@
                     </aside>
                 </div>
             </section>
+        </div>
+
+        <!-- Tab 12C: AI DIGITAL — Strict 5-Indicator Institutional Strategy Terminal -->
+        <div id="ai-digital-tab-content" class="hidden">
+            <section class="aic-shell aid-shell" aria-label="AI DIGITAL Strict Strategy Workspace">
+                <header class="aic-topbar aid-topbar">
+                    <div class="aic-topbar-row aic-topbar-primary">
+                        <div class="aic-brand-block">
+                            <h2 class="aic-title" data-i18n="aid_title">AI DIGITAL</h2>
+                            <span class="aic-subtitle" data-i18n="aid_subtitle">Strict 5-Gate Strategy (5M) · VWAP + BB(20,2)/KC TTM Squeeze + ADX(&gt;22) + EMA(9,21) + RSI(&gt;60/&lt;40) · ATR SL &amp; MCX 1.5x Vol</span>
+                        </div>
+                        <div class="aic-layout-controls" role="group" aria-label="AI DIGITAL Layout Mode">
+                            <button type="button" class="aic-layout-btn active" data-aic-layout="single" data-i18n="aic_layout_single" title="1×1 Single Chart (Double-Click for Full Screen)">1×1 Single</button>
+                            <button type="button" class="aic-layout-btn" data-aic-layout="split" data-i18n="aic_layout_split" title="2 Charts Side-by-Side (Double-Click for Full Screen)">Split (2)</button>
+                            <button type="button" class="aic-layout-btn" data-aic-layout="grid" data-i18n="aic_layout_grid" title="4 Charts Multi-Screen Grid (Double-Click for Full Screen)">Grid (2×2)</button>
+                            <button type="button" class="aic-layout-btn" data-aic-layout="cascade" data-i18n="aic_layout_cascade" title="Cascade Draggable Multi-Windows (Double-Click for Full Screen)">Cascade</button>
+                            <button type="button" id="aid-add-chart-btn" class="aic-action-btn" data-i18n="aic_add_chart" title="Open Another Script Chart">+ Add Chart</button>
+                            <button type="button" id="aid-grid-fs-btn" class="aic-action-btn" data-i18n="aic_single_fs_btn" title="Open Current Layout in Full Screen (or Double-Click Chart)">Full Screen (1×1)</button>
+                            <button type="button" id="aid-arrange-cascade-btn" class="aic-action-btn hidden" data-i18n="aic_arrange_cascade" title="Re-stack Cascade Windows">Arrange Cascade</button>
+                            <button type="button" id="aid-toggle-oc-btn" class="aic-action-btn" data-i18n="aic_toggle_oc" title="Show / Hide Call Put Option Chain">Option Chain</button>
+                        </div>
+                    </div>
+
+                    <div class="aic-topbar-row aic-topbar-controls">
+                        <div class="aic-quick-scripts" role="group" aria-label="Quick Scripts">
+                            <button type="button" class="aic-quick-chip active" data-aic-sym="NIFTY">NIFTY 50</button>
+                            <button type="button" class="aic-quick-chip" data-aic-sym="BANKNIFTY">BANK NIFTY</button>
+                            <button type="button" class="aic-quick-chip" data-aic-sym="SENSEX">SENSEX</button>
+                            <button type="button" class="aic-quick-chip" data-aic-sym="GOLD">GOLD</button>
+                            <button type="button" class="aic-quick-chip" data-aic-sym="GOLDM">GOLD MINI</button>
+                            <button type="button" class="aic-quick-chip" data-aic-sym="SILVER">SILVER</button>
+                            <button type="button" class="aic-quick-chip" data-aic-sym="SILVERM">SILVER MINI</button>
+                            <button type="button" class="aic-quick-chip" data-aic-sym="RELIANCE">RELIANCE</button>
+                            <button type="button" class="aic-quick-chip" data-aic-sym="HDFCBANK">HDFCBANK</button>
+                            <button type="button" class="aic-quick-chip" data-aic-sym="TCS">TCS</button>
+                        </div>
+
+                        <div class="aic-selectors-group">
+                            <label class="aic-field" for="aid-oc-symbol-select">
+                                <span data-i18n="aic_field_script">Script</span>
+                                <select id="aid-oc-symbol-select" aria-label="Select Script for Option Chain &amp; AI DIGITAL Chart">
+                                    <option value="NIFTY">NIFTY — NIFTY 50</option>
+                                    <option value="BANKNIFTY">BANKNIFTY — BANK NIFTY</option>
+                                    <option value="SENSEX">SENSEX — BSE SENSEX</option>
+                                    <option value="GOLD">GOLD — MCX GOLD</option>
+                                    <option value="GOLDM">GOLDM — MCX GOLD MINI</option>
+                                    <option value="SILVER">SILVER — MCX SILVER</option>
+                                    <option value="SILVERM">SILVERM — MCX SILVER MINI</option>
+                                </select>
+                            </label>
+
+                            <div class="aic-search-box">
+                                <input type="text" id="aid-script-search" list="aid-scripts-datalist" placeholder="Search any NSE script..." data-i18n-placeholder="aic_search_placeholder" aria-label="Search NSE Script">
+                                <datalist id="aid-scripts-datalist"></datalist>
+                                <button type="button" id="aid-script-go-btn" class="aic-go-btn" data-i18n="aic_btn_load">Load</button>
+                            </div>
+
+                            <label class="aic-field" for="aid-expiry-select">
+                                <span data-i18n="aic_field_expiry">Expiry</span>
+                                <select id="aid-expiry-select" aria-label="Select Option Expiry Date">
+                                    <option value="">Loading Expiry...</option>
+                                </select>
+                            </label>
+
+                            <div class="aic-pts-filter" title="AI DIGITAL Profit Filter (Points)">
+                                <span data-i18n="aic_field_pts">Profit Pts</span>
+                                <input type="number" id="aid-min-pts" value="50" min="5" max="1000" step="5" aria-label="Minimum Profit Points">
+                                <em>–</em>
+                                <input type="number" id="aid-max-pts" value="100" min="10" max="1000" step="5" aria-label="Maximum Profit Points">
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="aic-topbar-row aic-ind-bar" role="group" aria-label="AI DIGITAL Strict 5 Indicators">
+                        <span class="aic-ind-bar-label" data-i18n="aid_indicators_label">AI DIGITAL 5 Indicators:</span>
+                        <div class="aic-ind-toggle-list">
+                            <label class="aic-ind-toggle-chip is-active" data-aic-ind-wrap="vwap">
+                                <input type="checkbox" class="aic-ind-toggle" data-aic-ind="vwap" checked>
+                                <span class="aic-ind-swatch"><i style="background:#facc15"></i></span>
+                                <span class="aic-ind-toggle-text" data-i18n="aid_ind_vwap">VWAP</span>
+                            </label>
+                            <label class="aic-ind-toggle-chip is-active" data-aic-ind-wrap="ema921">
+                                <input type="checkbox" class="aic-ind-toggle" data-aic-ind="ema921" checked>
+                                <span class="aic-ind-swatch is-dual"><i style="background:#22d3ee"></i><i style="background:#c084fc"></i></span>
+                                <span class="aic-ind-toggle-text" data-i18n="aid_ind_ema921">EMA (9, 21)</span>
+                            </label>
+                            <label class="aic-ind-toggle-chip is-active" data-aic-ind-wrap="squeeze">
+                                <input type="checkbox" class="aic-ind-toggle" data-aic-ind="squeeze" checked>
+                                <span class="aic-ind-swatch is-dual"><i style="background:#38bdf8"></i><i style="background:#f472b6"></i></span>
+                                <span class="aic-ind-toggle-text" data-i18n="aid_ind_squeeze">BB(20,2)+KC TTM Squeeze</span>
+                            </label>
+                            <label class="aic-ind-toggle-chip is-active" data-aic-ind-wrap="adxRsi">
+                                <input type="checkbox" class="aic-ind-toggle" data-aic-ind="adxRsi" checked>
+                                <span class="aic-ind-swatch is-dual"><i style="background:#fbbf24"></i><i style="background:#a855f7"></i></span>
+                                <span class="aic-ind-toggle-text" data-i18n="aid_ind_adx_rsi">ADX(14 &gt;22) + RSI(14)</span>
+                            </label>
+                            <label class="aic-ind-toggle-chip is-active" data-aic-ind-wrap="volume">
+                                <input type="checkbox" class="aic-ind-toggle" data-aic-ind="volume" checked>
+                                <span class="aic-ind-swatch is-dual"><i style="background:#22d3ee"></i><i style="background:#f59e0b"></i></span>
+                                <span class="aic-ind-toggle-text" data-i18n="aid_ind_vol">VOL (1.5x Spike)</span>
+                            </label>
+                        </div>
+                        <button type="button" id="aid-ind-toggle-all-btn" class="aic-ind-all-btn is-clear" data-i18n="aic_ind_all_off" title="Toggle All 5 AI DIGITAL Indicators">Clear All</button>
+                    </div>
+                </header>
+
+                <div id="aid-grid-fs-bar" class="aic-grid-fs-bar hidden" role="region" aria-label="Full Screen AI DIGITAL Controls">
+                    <div class="aid-fs-left-group">
+                        <div id="aid-fs-tab-strip" class="aid-fs-tab-strip" role="tablist" aria-label="Open Chart Tabs"></div>
+                        <span class="aic-grid-fs-title" data-i18n="aid_grid_fs_title">AI DIGITAL — Grid (2×2) Full Screen (Double-Click or ESC to Exit)</span>
+                    </div>
+                    <div class="aic-fs-ind-bar" role="group" aria-label="Full Screen AI DIGITAL Indicators">
+                        <label class="aic-ind-toggle-chip is-compact is-active" data-aic-ind-wrap="vwap">
+                            <input type="checkbox" class="aic-ind-toggle" data-aic-ind="vwap" checked>
+                            <span class="aic-ind-swatch"><i style="background:#facc15"></i></span>
+                            <span class="aic-ind-toggle-text">VWAP</span>
+                        </label>
+                        <label class="aic-ind-toggle-chip is-compact is-active" data-aic-ind-wrap="ema921">
+                            <input type="checkbox" class="aic-ind-toggle" data-aic-ind="ema921" checked>
+                            <span class="aic-ind-swatch is-dual"><i style="background:#22d3ee"></i><i style="background:#c084fc"></i></span>
+                            <span class="aic-ind-toggle-text">EMA(9,21)</span>
+                        </label>
+                        <label class="aic-ind-toggle-chip is-compact is-active" data-aic-ind-wrap="squeeze">
+                            <input type="checkbox" class="aic-ind-toggle" data-aic-ind="squeeze" checked>
+                            <span class="aic-ind-swatch is-dual"><i style="background:#38bdf8"></i><i style="background:#f472b6"></i></span>
+                            <span class="aic-ind-toggle-text">BB+KC SQZ</span>
+                        </label>
+                        <label class="aic-ind-toggle-chip is-compact is-active" data-aic-ind-wrap="adxRsi">
+                            <input type="checkbox" class="aic-ind-toggle" data-aic-ind="adxRsi" checked>
+                            <span class="aic-ind-swatch is-dual"><i style="background:#fbbf24"></i><i style="background:#a855f7"></i></span>
+                            <span class="aic-ind-toggle-text">ADX+RSI</span>
+                        </label>
+                        <label class="aic-ind-toggle-chip is-compact is-active" data-aic-ind-wrap="volume">
+                            <input type="checkbox" class="aic-ind-toggle" data-aic-ind="volume" checked>
+                            <span class="aic-ind-swatch is-dual"><i style="background:#22d3ee"></i><i style="background:#f59e0b"></i></span>
+                            <span class="aic-ind-toggle-text">VOL(1.5x)</span>
+                        </label>
+                        <button type="button" id="aid-fs-toggle-all-btn" class="aic-ind-all-btn is-clear" data-i18n="aic_ind_all_off" title="Toggle All Indicators">Clear All</button>
+                    </div>
+                    <div class="aic-grid-fs-actions">
+                        <button type="button" id="aid-grid-fs-exit-btn" class="aic-action-btn aic-grid-fs-exit-btn" data-i18n="aic_grid_fs_exit">Exit Full Screen</button>
+                        <button type="button" id="aid-grid-fs-close-btn" class="aic-action-btn aic-grid-fs-close-btn" title="Close Full Screen Chart"><i class="fa-solid fa-xmark"></i> Close</button>
+                    </div>
+                </div>
+
+                <div id="aid-main-grid" class="aic-main-grid is-oc-hidden">
+                    <div id="aid-workspace-stage" class="aic-workspace-stage" data-layout="single" data-testid="aid-workspace-stage"></div>
+
+                    <aside id="aid-option-chain-panel" class="aic-oc-panel" aria-label="Live Call Put Option Chain">
+                        <div class="aic-oc-head">
+                            <div class="aic-oc-head-top">
+                                <h3 data-i18n="aic_oc_title">Call / Put Option Chain</h3>
+                                <select id="aid-oc-range-select" aria-label="Strikes Around ATM">
+                                    <option value="10" data-i18n="aic_oc_range_10">±10 Strikes</option>
+                                    <option value="12" selected data-i18n="aic_oc_range_12">±12 Strikes</option>
+                                    <option value="20" data-i18n="aic_oc_range_20">±20 Strikes</option>
+                                    <option value="all" data-i18n="aic_oc_range_all">All Strikes</option>
+                                </select>
+                            </div>
+                            <div class="aic-oc-metrics">
+                                <div class="aic-oc-metric">
+                                    <span data-i18n="aic_oc_spot">Spot</span>
+                                    <strong id="aid-oc-spot" class="aic-oc-metric-val">--</strong>
+                                </div>
+                                <div class="aic-oc-metric">
+                                    <span data-i18n="aic_oc_atm">ATM</span>
+                                    <strong id="aid-oc-atm" class="aic-oc-metric-val">--</strong>
+                                </div>
+                                <div class="aic-oc-metric">
+                                    <span data-i18n="aic_oc_pcr">PCR</span>
+                                    <strong id="aid-oc-pcr" class="aic-oc-metric-val">--</strong>
+                                </div>
+                            </div>
+                            <div id="aid-oc-status" class="aic-oc-status">NIFTY Option Chain loading...</div>
+                        </div>
+
+                        <div class="aic-oc-table-wrap">
+                            <table class="aic-oc-table">
+                                <thead>
+                                    <tr class="aic-oc-superhead">
+                                        <th colspan="4" class="is-ce-head" data-i18n="aic_oc_calls">CALLS (CE)</th>
+                                        <th class="is-strike-head" data-i18n="aic_oc_strike">STRIKE</th>
+                                        <th colspan="4" class="is-pe-head" data-i18n="aic_oc_puts">PUTS (PE)</th>
+                                    </tr>
+                                    <tr>
+                                        <th>OI</th>
+                                        <th>VOL</th>
+                                        <th>IV</th>
+                                        <th>LTP</th>
+                                        <th data-i18n="aic_oc_price">PRICE</th>
+                                        <th>LTP</th>
+                                        <th>IV</th>
+                                        <th>VOL</th>
+                                        <th>OI</th>
+                                    </tr>
+                                </thead>
+                                <tbody id="aid-oc-tbody">
+                                    <tr><td colspan="9" class="aic-oc-empty">Loading Option Chain...</td></tr>
+                                </tbody>
+                            </table>
+                        </div>
+                        <div class="aic-oc-foot" data-i18n="aic_oc_foot">Click any CE / PE LTP to pin strike on the active AI Chart</div>
+                    </aside>
+                </div>
+            </section>
+        </div>
+
+        <!-- Tab 12D: AI DIGITAL LIST — Master History Ledger & Real-Time Alerts -->
+        <div id="ai-digital-list-tab-content" class="hidden">
+            <div class="aid-list-shell">
+                <div class="aid-list-topbar">
+                    <div class="aid-list-title-group">
+                        <h2 class="aid-list-title">AI DIGITAL LIST</h2>
+                        <p class="aid-list-subtitle">Tracks all AI DIGITAL &amp; AI CHARTS signals across SENSEX, NIFTY 50, BANK NIFTY, Gold/Silver Mini &amp; NSE stocks with automatic 100-day retention &amp; live popup alerts.</p>
+                    </div>
+                    <div class="aid-list-tabs" role="group" aria-label="AI Digital List Category">
+                        <button type="button" class="aid-list-tab-btn active" data-aid-cat="indices">Indices &amp; Bullions (Sensex, Nifty, Gold/Silver Mini · 9:30 AM–11:30 PM)</button>
+                        <button type="button" class="aid-list-tab-btn" data-aid-cat="stocks">NSE Equities / Stocks (Reliance, HDFC, TCS · 9:30 AM–3:30 PM)</button>
+                    </div>
+                    <div class="aid-list-actions">
+                        <button type="button" id="aid-list-refresh-btn" class="aid-list-btn"><i class="fa-solid fa-rotate"></i> Refresh</button>
+                        <button type="button" id="aid-list-clear-btn" class="aid-list-btn is-danger"><i class="fa-solid fa-trash"></i> Clear History</button>
+                    </div>
+                </div>
+                <div id="aid-open-tabs-bar" class="aid-open-tabs-bar hidden" role="tablist" aria-label="Open Fullscreen Chart Tabs"></div>
+                <div id="aid-source-filter-bar" class="aid-source-filter-bar" role="group" aria-label="Filter by Signal Source">
+                    <button type="button" class="aid-src-filter-btn active" data-aid-src="all">All Signals <span id="aid-src-cnt-all" class="aid-src-cnt">0</span></button>
+                    <button type="button" class="aid-src-filter-btn is-digital" data-aid-src="ai_digital">AI DIGITAL <span id="aid-src-cnt-digital" class="aid-src-cnt">0</span></button>
+                    <button type="button" class="aid-src-filter-btn is-charts" data-aid-src="ai_charts">AI CHARTS <span id="aid-src-cnt-charts" class="aid-src-cnt">0</span></button>
+                </div>
+                <div id="aid-stats-banner" class="aid-stats-banner">
+                    <!-- Win/Loss Success Ratio Summary -->
+                </div>
+                <div class="aid-list-table-wrap">
+                    <table class="aid-list-tbl">
+                        <thead>
+                            <tr>
+                                <th>તારીખ<br><span>(Date)</span></th>
+                                <th>સમય<br><span>(Time)</span></th>
+                                <th>સ્ક્રીપ્ટનું નામ<br><span>(Script)</span></th>
+                                <th>પોઇન્ટ ટાર્ગેટેડ<br><span>(Points)</span></th>
+                                <th>એન્ટ્રી<br><span>(Entry)</span></th>
+                                <th>લાઇવ ભાવ<br><span>(Live LTP)</span></th>
+                                <th>ટાર્ગેટ-1<br><span>(Tgt 1)</span></th>
+                                <th>ટાર્ગેટ-2<br><span>(Tgt 2)</span></th>
+                                <th>સ્ટોપ લોસ-1<br><span>(SL 1)</span></th>
+                                <th>સ્ટોપ લોસ-2<br><span>(SL 2)</span></th>
+                                <th>રીઝલ્ટ<br><span>(Result)</span></th>
+                                <th>Possibility<br><span>(%)</span></th>
+                            </tr>
+                        </thead>
+                        <tbody id="aid-list-tbody">
+                            <tr><td colspan="12" class="aid-list-empty">Loading AI DIGITAL signals history...</td></tr>
+                        </tbody>
+                    </table>
+                </div>
+            </div>
         </div>
 
         <!-- Tab 13: Candle Chart Terminal (TradingView Lightweight Charts v5 + Order Ticket) -->
@@ -3210,8 +3481,10 @@
 
     <script src="/rf-i18n.js" defer></script>
     <script src="/rf-tradingview-charts.js" defer></script>
-    <script src="/ai-charts-engine.js" defer></script>
-    <script src="/rf-ai-charts.js" defer></script>
+    <script src="/ai-charts-engine.js?v=20261212a" defer></script>
+    <script src="/ai-digital-engine.js?v=20261212a" defer></script>
+    <script src="/rf-ai-charts.js?v=20261212a" defer></script>
+    <script src="/rf-net-health.js?v=20261212a" defer></script>
     <script src="/rf-terminal-ui.js" defer></script>
     <script type="module" src="/rf-tanstack-grid.js"></script>
     <script src="/rf-auth-admin.js" defer></script>

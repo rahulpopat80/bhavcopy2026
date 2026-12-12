@@ -47,6 +47,14 @@ app.all('/api/wa-proxy', async (req, res) => {
 
 app.use(express.json());
 
+// Lightweight real-time connectivity probe (never cached)
+app.get('/api/health', (req, res) => {
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+  res.setHeader('Pragma', 'no-cache');
+  res.setHeader('Expires', '0');
+  res.status(200).json({ ok: true, ts: Date.now() });
+});
+
 // Mount Vercel-style API routes
 app.all('/api/ibja', async (req, res) => {
   try {
