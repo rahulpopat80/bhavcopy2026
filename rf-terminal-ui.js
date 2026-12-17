@@ -30,7 +30,13 @@
     let wsConn = null;
     let wsConnected = false;
     let lastWsMessageAt = 0;
+    let wsConnectStartedAt = 0;
     let wsReconnectTimer = null;
+    let wsWatchdogTimer = null;
+    let wsRetryAttempt = 0;
+    let wsListenersBound = false;
+    let pendingTickData = null;
+    let pendingTickRaf = null;
     let wsDisabledByUser = false;
     let orderSide = 'BUY';
     let lastLiveSnapshot = null;
@@ -152,11 +158,105 @@
         }
     }
 
+    function flushPendingTick() {
+        pendingTickRaf = null;
+        const data = pendingTickData;
+        pendingTickData = null;
+        if (!data || document.hidden) return;
+        if (typeof window.applyLiveMarketPayload === 'function') {
+            window.applyLiveMarketPayload(data);
+        }
+        syncOrderTicketWithLiveData(data);
+    }
+
+    function scheduleTickFlush(data) {
+        pendingTickData = data;
+        if (document.hidden) return;
+        if (pendingTickRaf !== null) return;
+        if (typeof requestAnimationFrame === 'function') {
+            pendingTickRaf = requestAnimationFrame(flushPendingTick);
+        } else {
+            flushPendingTick();
+        }
+    }
+
+    function scheduleWsReconnect(immediate = false) {
+        if (wsDisabledByUser) return;
+        if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+        if (wsReconnectTimer) {
+            if (!immediate) return;
+            clearTimeout(wsReconnectTimer);
+            wsReconnectTimer = null;
+        }
+        const baseDelay = immediate
+            ? 50
+            : Math.min(5000, Math.round(600 * Math.pow(1.8, Math.min(wsRetryAttempt, 5))));
+        const jitter = immediate ? 0 : Math.floor(Math.random() * 250);
+        wsRetryAttempt += 1;
+        wsReconnectTimer = setTimeout(() => {
+            wsReconnectTimer = null;
+            connectMarketStream();
+        }, baseDelay + jitter);
+    }
+
+    function ensureWsLifecycleHandlers() {
+        if (!wsWatchdogTimer) {
+            wsWatchdogTimer = setInterval(() => {
+                if (wsDisabledByUser || document.hidden) return;
+                if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+                const now = Date.now();
+                if (!wsConn || wsConn.readyState === WebSocket.CLOSED || wsConn.readyState === WebSocket.CLOSING) {
+                    scheduleWsReconnect(false);
+                    return;
+                }
+                const staleOpen = wsConn.readyState === WebSocket.OPEN && lastWsMessageAt > 0 && (now - lastWsMessageAt) > 7000;
+                const stuckConnecting = wsConn.readyState === WebSocket.CONNECTING && wsConnectStartedAt > 0 && (now - wsConnectStartedAt) > 7000;
+                if (staleOpen || stuckConnecting) {
+                    wsConnected = false;
+                    try { wsConn.close(); } catch (_) {}
+                    wsConn = null;
+                    scheduleWsReconnect(true);
+                }
+            }, 3000);
+        }
+        if (wsListenersBound) return;
+        wsListenersBound = true;
+
+        window.addEventListener('online', () => {
+            wsRetryAttempt = 0;
+            if (!wsDisabledByUser && !isMarketStreamWsActive()) {
+                scheduleWsReconnect(true);
+            }
+        });
+
+        document.addEventListener('visibilitychange', () => {
+            if (document.hidden) return;
+            if (pendingTickData) {
+                scheduleTickFlush(pendingTickData);
+            } else if (lastLiveSnapshot && typeof window.applyLiveMarketPayload === 'function') {
+                scheduleTickFlush(lastLiveSnapshot);
+            }
+            if (!wsDisabledByUser && !isMarketStreamWsActive()) {
+                wsRetryAttempt = 0;
+                scheduleWsReconnect(true);
+            }
+        });
+
+        window.addEventListener('pageshow', () => {
+            if (!wsDisabledByUser && !isMarketStreamWsActive()) {
+                wsRetryAttempt = 0;
+                scheduleWsReconnect(true);
+            }
+        });
+    }
+
     function connectMarketStream() {
         try {
             const pref = localStorage.getItem('rf_stream_pref');
             wsDisabledByUser = pref === 'http';
         } catch (_) {}
+
+        ensureWsLifecycleHandlers();
 
         if (wsDisabledByUser) {
             setStreamStatusUi('HTTP Live · 2x/s', false);
@@ -169,14 +269,17 @@
         const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
         const wsUrl = `${proto}//${location.host}/api/market-stream`;
         try {
+            wsConnectStartedAt = Date.now();
             wsConn = new WebSocket(wsUrl);
         } catch (_) {
             setStreamStatusUi('HTTP Live · 2x/s', false);
+            scheduleWsReconnect(false);
             return;
         }
 
         wsConn.onopen = () => {
             wsConnected = true;
+            wsRetryAttempt = 0;
             lastWsMessageAt = Date.now();
             setStreamStatusUi('WS Stream · 2x/s', true);
         };
@@ -187,10 +290,7 @@
                 if (msg && msg.type === 'market_tick' && msg.data) {
                     lastWsMessageAt = Date.now();
                     lastLiveSnapshot = msg.data;
-                    if (typeof window.applyLiveMarketPayload === 'function') {
-                        window.applyLiveMarketPayload(msg.data);
-                    }
-                    syncOrderTicketWithLiveData(msg.data);
+                    scheduleTickFlush(msg.data);
                 }
             } catch (_) {}
         };
@@ -202,13 +302,9 @@
 
         wsConn.onclose = () => {
             wsConnected = false;
+            wsConn = null;
             setStreamStatusUi('HTTPS Live · 2x/s', false);
-            if (!wsDisabledByUser && !wsReconnectTimer) {
-                wsReconnectTimer = setTimeout(() => {
-                    wsReconnectTimer = null;
-                    connectMarketStream();
-                }, 4000);
-            }
+            scheduleWsReconnect(false);
         };
     }
 

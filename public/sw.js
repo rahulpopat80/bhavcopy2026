@@ -4,9 +4,9 @@
 // read-only market API snapshots for genuine offline viewing, and supports
 // Periodic Background Sync / Background Sync when online.
 // =========================================================================
-const SHELL_CACHE = 'rahul-finance-shell-v62-20261211b';
-const API_CACHE = 'rahul-finance-api-v62-20261211b';
-const ASSET_CACHE = 'rahul-finance-assets-v62-20261211b';
+const SHELL_CACHE = 'rahul-finance-shell-v63-20261212a';
+const API_CACHE = 'rahul-finance-api-v63-20261212a';
+const ASSET_CACHE = 'rahul-finance-assets-v63-20261212a';
 const ACTIVE_CACHES = [SHELL_CACHE, API_CACHE, ASSET_CACHE];
 
 const SHELL_ASSETS = [
@@ -17,6 +17,7 @@ const SHELL_ASSETS = [
   '/ai-charts-engine.js',
   '/ai-digital-engine.js',
   '/rf-ai-charts.js',
+  '/rf-net-health.js',
   '/rf-tradingview-charts.js',
   '/rf-option-chain.js',
   '/rf-terminal-ui.js',
@@ -72,6 +73,7 @@ function isBypassedUrl(urlObj) {
   const href = urlObj.href;
   const path = urlObj.pathname;
   if (
+    path.startsWith('/api/health') ||
     path.startsWith('/api/samco-proxy') ||
     path.startsWith('/api/wa-proxy') ||
     path.startsWith('/api/samco-ws') ||

@@ -289,6 +289,7 @@ function startDashboardAfterLogin() {
     }
     if (!liveMarket1sTimer) {
         liveMarket1sTimer = setInterval(() => {
+            if (document.hidden) return;
             if (typeof fetchLiveMarket1s === 'function') {
                 fetchLiveMarket1s();
             }
@@ -298,13 +299,16 @@ function startDashboardAfterLogin() {
     // Fetch segment indices (Large/Mid/Small Cap leader) every 1s via live NSE/Groww
     fetchMarketIndices();
     if (!marketIndicesTimer) {
-        marketIndicesTimer = setInterval(fetchMarketIndices, 1000);
+        marketIndicesTimer = setInterval(() => {
+            if (document.hidden) return;
+            fetchMarketIndices();
+        }, 1000);
     }
 
     // Central 2x/sec (500ms) live price updater for ALL active stock/index tabs (guarded by in-flight flag)
     if (!autoRefreshTimer) {
         autoRefreshTimer = setInterval(async () => {
-            if (isAutoRefreshInFlight) return;
+            if (document.hidden || isAutoRefreshInFlight) return;
             isAutoRefreshInFlight = true;
             try {
                 const activeTab = document.querySelector('.nav-btn.active');
@@ -393,7 +397,7 @@ function startDashboardAfterLogin() {
     // 2x/sec (500ms) live updater for કોલ પુટ (Call Put) Option Chain & Tickertape Market Mood Index
     if (!callPutTimer) {
         callPutTimer = setInterval(() => {
-            if (!isTabActive('tab-call-put')) return;
+            if (document.hidden || !isTabActive('tab-call-put')) return;
             if (typeof fetchCallPutAndMmiData === 'function') {
                 fetchCallPutAndMmiData(false);
             }
@@ -403,7 +407,7 @@ function startDashboardAfterLogin() {
     // 2x/sec (500ms) live updater for OPTION TIPS (Options CE/PE + Gold/Silver + All NSE + 12 Brokerages)
     if (!optionTipsTimer) {
         optionTipsTimer = setInterval(() => {
-            if (!isTabActive('tab-option-tips')) return;
+            if (document.hidden || !isTabActive('tab-option-tips')) return;
             if (typeof window.fetchOptionTipsData === 'function') {
                 window.fetchOptionTipsData(false);
             }
@@ -413,6 +417,7 @@ function startDashboardAfterLogin() {
     // Live 2x/sec (500ms) candle updater for active Candle Chart tab or open Research/Price modals
     if (!candle1sTimer) {
         candle1sTimer = setInterval(() => {
+            if (document.hidden) return;
             if (typeof refreshVisibleCandles1s === 'function') {
                 refreshVisibleCandles1s();
             }
@@ -8373,18 +8378,30 @@ function updateTickerPair(valId, chgId, item, opts = {}) {
     const pct = Number(item.changePercent || 0);
 
     if (valEl) {
-        valEl.textContent = `${prefix}${price.toLocaleString('en-IN', {
+        const nextValText = `${prefix}${price.toLocaleString('en-IN', {
             minimumFractionDigits: decimals,
             maximumFractionDigits: decimals
         })}`;
+        if (valEl._rfLastText !== nextValText) {
+            valEl._rfLastText = nextValText;
+            valEl.textContent = nextValText;
+        }
     }
     if (chgEl) {
         const sign = change >= 0 ? '+' : '';
-        chgEl.textContent = `${sign}${change.toLocaleString('en-IN', {
+        const nextChgText = `${sign}${change.toLocaleString('en-IN', {
             minimumFractionDigits: decimals,
             maximumFractionDigits: decimals
         })} (${sign}${pct.toFixed(2)}%)`;
-        chgEl.style.color = change >= 0 ? 'var(--success-color)' : 'var(--danger-color)';
+        const nextColor = change >= 0 ? 'var(--success-color)' : 'var(--danger-color)';
+        if (chgEl._rfLastText !== nextChgText) {
+            chgEl._rfLastText = nextChgText;
+            chgEl.textContent = nextChgText;
+        }
+        if (chgEl._rfLastColor !== nextColor) {
+            chgEl._rfLastColor = nextColor;
+            chgEl.style.color = nextColor;
+        }
     }
 }
 
@@ -8392,15 +8409,22 @@ function updateRibbonStateBadge(stateId, item) {
     const el = document.getElementById(stateId);
     if (!el || !item) return;
     const st = String(item.marketState || (item.isOpen ? 'OPEN' : 'CLOSED')).toUpperCase();
+    let nextText = st;
+    let nextClass = 'index-state st-closed';
     if (st === 'OPEN') {
-        el.textContent = 'OPEN';
-        el.className = 'index-state st-open';
+        nextText = 'OPEN';
+        nextClass = 'index-state st-open';
     } else if (st === 'PARITY') {
-        el.textContent = 'SPOT PARITY';
-        el.className = 'index-state st-parity';
-    } else {
-        el.textContent = st;
-        el.className = 'index-state st-closed';
+        nextText = 'SPOT PARITY';
+        nextClass = 'index-state st-parity';
+    }
+    if (el._rfLastText !== nextText) {
+        el._rfLastText = nextText;
+        el.textContent = nextText;
+    }
+    if (el._rfLastClass !== nextClass) {
+        el._rfLastClass = nextClass;
+        el.className = nextClass;
     }
 }
 

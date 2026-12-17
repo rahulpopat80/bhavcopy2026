@@ -190,9 +190,31 @@ const server = http.createServer(app);
 const wss = new WebSocketServer({ noServer: true, maxPayload: 64 * 1024 * 1024 });
 const marketStreamClients = new Set();
 let marketBroadcastTimer = null;
+let marketPingTimer = null;
 let marketBroadcastInFlight = false;
+const MAX_WS_BUFFERED_BYTES = 512 * 1024;
 
 function ensureMarketBroadcastLoop() {
+  if (!marketPingTimer) {
+    marketPingTimer = setInterval(() => {
+      if (marketStreamClients.size === 0) {
+        clearInterval(marketPingTimer);
+        marketPingTimer = null;
+        return;
+      }
+      for (const ws of marketStreamClients) {
+        if (ws.isAlive === false) {
+          marketStreamClients.delete(ws);
+          try { ws.terminate(); } catch (_) {}
+          continue;
+        }
+        ws.isAlive = false;
+        try {
+          if (ws.readyState === WebSocket.OPEN) ws.ping();
+        } catch (_) {}
+      }
+    }, 20000);
+  }
   if (marketBroadcastTimer) return;
   marketBroadcastTimer = setInterval(async () => {
     if (marketStreamClients.size === 0) {
@@ -206,7 +228,7 @@ function ensureMarketBroadcastLoop() {
       const payload = await getLiveMarketSnapshot();
       const msg = JSON.stringify({ type: 'market_tick', data: payload });
       for (const ws of marketStreamClients) {
-        if (ws.readyState === WebSocket.OPEN) {
+        if (ws.readyState === WebSocket.OPEN && ws.bufferedAmount <= MAX_WS_BUFFERED_BYTES) {
           ws.send(msg);
         }
       }
@@ -229,6 +251,10 @@ server.on('upgrade', (req, socket, head) => {
 
   if (reqUrl.pathname === '/api/market-stream') {
     wss.handleUpgrade(req, socket, head, async (clientWs) => {
+      clientWs.isAlive = true;
+      clientWs.on('pong', () => {
+        clientWs.isAlive = true;
+      });
       marketStreamClients.add(clientWs);
       ensureMarketBroadcastLoop();
       clientWs.on('close', () => {

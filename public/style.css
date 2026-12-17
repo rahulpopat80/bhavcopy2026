@@ -9691,3 +9691,262 @@ body.light-theme .aid-ltp-dot {
     background: #16a34a;
 }
 
+/* AI DIGITAL LIST Large Call (Green Up) / Put (Red Down) Directional Arrow next to Script Name */
+.aid-script-cell {
+    vertical-align: middle;
+}
+.aid-script-wrap {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    flex-wrap: nowrap;
+}
+.aid-dir-arrow {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 18px;
+    line-height: 1;
+    font-weight: 900;
+    flex-shrink: 0;
+    transform: translateY(-0.5px);
+}
+.aid-dir-arrow.is-call {
+    color: #22c55e;
+    text-shadow: 0 0 8px rgba(34, 197, 94, 0.45);
+}
+.aid-dir-arrow.is-put {
+    color: #ef4444;
+    text-shadow: 0 0 8px rgba(239, 68, 68, 0.45);
+}
+:root[data-theme="light"] .aid-dir-arrow.is-call,
+body.light-theme .aid-dir-arrow.is-call {
+    color: #15803d;
+    text-shadow: none;
+}
+:root[data-theme="light"] .aid-dir-arrow.is-put,
+body.light-theme .aid-dir-arrow.is-put {
+    color: #dc2626;
+    text-shadow: none;
+}
+
+/* Global Always-Visible Connectivity Health Beacon (All Tabs, Scroll & Fullscreen) */
+.rf-net-health-beacon {
+    position: fixed;
+    right: 16px;
+    bottom: 16px;
+    z-index: 2147483000;
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    padding: 6px 11px 6px 9px;
+    border-radius: 999px;
+    border: 1px solid rgba(34, 197, 94, 0.55);
+    background: rgba(9, 15, 28, 0.92);
+    backdrop-filter: blur(10px);
+    -webkit-backdrop-filter: blur(10px);
+    box-shadow: 0 6px 20px rgba(0, 0, 0, 0.45), 0 0 0 1px rgba(255, 255, 255, 0.04) inset;
+    color: #dcfce7;
+    font-family: 'Inter', system-ui, -apple-system, sans-serif;
+    font-size: 11px;
+    font-weight: 800;
+    letter-spacing: 0.04em;
+    line-height: 1;
+    cursor: pointer;
+    user-select: none;
+    transition: border-color 0.2s ease, background 0.2s ease, color 0.2s ease, transform 0.15s ease;
+}
+.rf-net-health-beacon:hover {
+    transform: translateY(-1px);
+}
+.rf-net-health-beacon .rf-nh-led {
+    width: 11px;
+    height: 11px;
+    border-radius: 50%;
+    flex-shrink: 0;
+}
+.rf-net-health-beacon .rf-nh-text {
+    font-weight: 900;
+    letter-spacing: 0.05em;
+}
+.rf-net-health-beacon .rf-nh-rtt {
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 10px;
+    font-weight: 700;
+    opacity: 0.85;
+}
+
+/* Healthy Connectivity -> Blinking Green */
+.rf-net-health-beacon.is-good {
+    border-color: rgba(34, 197, 94, 0.65);
+    color: #86efac;
+    box-shadow: 0 6px 20px rgba(0, 0, 0, 0.45), 0 0 12px rgba(34, 197, 94, 0.22);
+}
+.rf-net-health-beacon.is-good .rf-nh-led {
+    background: #22c55e;
+    box-shadow: 0 0 0 0 rgba(34, 197, 94, 0.85), 0 0 10px #22c55e;
+    animation: rfNetBlinkGreen 1.15s ease-in-out infinite;
+}
+
+/* Offline or Slow Connectivity -> Urgent Blinking Red */
+.rf-net-health-beacon.is-bad {
+    border-color: rgba(239, 68, 68, 0.9);
+    background: rgba(45, 10, 16, 0.96);
+    color: #fca5a5;
+    box-shadow: 0 6px 24px rgba(239, 68, 68, 0.38), 0 0 16px rgba(239, 68, 68, 0.4);
+    animation: rfNetBadgeAlert 0.85s ease-in-out infinite;
+}
+.rf-net-health-beacon.is-bad .rf-nh-led {
+    background: #ef4444;
+    box-shadow: 0 0 0 0 rgba(239, 68, 68, 0.95), 0 0 12px #ef4444;
+    animation: rfNetBlinkRed 0.65s ease-in-out infinite;
+}
+
+/* In Fullscreen Charts, dock cleanly inside the open top-bar gap so zero chart/ATM/footer controls are covered */
+body.aic-grid-fullscreen .rf-net-health-beacon,
+body.aid-grid-fullscreen .rf-net-health-beacon,
+body.aic-grid-fullscreen ~ .rf-net-health-beacon,
+body.aid-grid-fullscreen ~ .rf-net-health-beacon {
+    top: 7px;
+    right: 224px;
+    bottom: auto;
+    padding: 5px 10px 5px 8px;
+}
+
+@keyframes rfNetBlinkGreen {
+    0%, 100% {
+        opacity: 1;
+        background: #4ade80;
+        box-shadow: 0 0 0 0 rgba(34, 197, 94, 0.85), 0 0 12px rgba(74, 222, 128, 0.95);
+    }
+    50% {
+        opacity: 0.35;
+        background: #16a34a;
+        box-shadow: 0 0 0 7px rgba(34, 197, 94, 0), 0 0 3px rgba(34, 197, 94, 0.35);
+    }
+}
+@keyframes rfNetBlinkRed {
+    0%, 100% {
+        opacity: 1;
+        background: #ff3b30;
+        box-shadow: 0 0 0 0 rgba(239, 68, 68, 0.95), 0 0 14px rgba(255, 59, 48, 1);
+    }
+    50% {
+        opacity: 0.2;
+        background: #b91c1c;
+        box-shadow: 0 0 0 9px rgba(239, 68, 68, 0), 0 0 2px rgba(239, 68, 68, 0.25);
+    }
+}
+@keyframes rfNetBadgeAlert {
+    0%, 100% { border-color: rgba(248, 113, 113, 0.98); }
+    50% { border-color: rgba(239, 68, 68, 0.35); }
+}
+
+:root[data-theme="light"] .rf-net-health-beacon.is-good,
+body.light-theme .rf-net-health-beacon.is-good {
+    background: rgba(255, 255, 255, 0.95);
+    color: #15803d;
+    border-color: rgba(22, 163, 74, 0.55);
+    box-shadow: 0 4px 16px rgba(15, 23, 42, 0.14);
+}
+:root[data-theme="light"] .rf-net-health-beacon.is-bad,
+body.light-theme .rf-net-health-beacon.is-bad {
+    background: rgba(254, 242, 242, 0.97);
+    color: #b91c1c;
+    border-color: rgba(220, 38, 38, 0.85);
+    box-shadow: 0 4px 18px rgba(220, 38, 38, 0.26);
+}
+@media (max-width: 768px) {
+    .rf-net-health-beacon {
+        right: 10px;
+        bottom: max(10px, env(safe-area-inset-bottom));
+        padding: 5px 9px 5px 7px;
+        font-size: 10px;
+    }
+    body.aic-grid-fullscreen .rf-net-health-beacon,
+    body.aid-grid-fullscreen .rf-net-health-beacon {
+        top: max(6px, env(safe-area-inset-top));
+        right: 10px;
+        bottom: auto;
+    }
+}
+
+/* =========================================================================
+   ADAPTIVE VIEWPORT, SAFE-AREA & SMOOTH-SCROLL HARDENING
+   ========================================================================= */
+html,
+body {
+    max-width: 100%;
+    overflow-x: clip;
+}
+
+.app-main,
+.workspace-stage,
+.tab-content,
+.market-ribbon {
+    min-width: 0;
+}
+
+.table-responsive,
+.data-table-wrapper,
+.oc-table-wrap,
+.table-container {
+    max-width: 100%;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+    overscroll-behavior-x: contain;
+}
+
+@supports (height: 100dvh) {
+    .app-container {
+        min-height: 100dvh;
+    }
+    .app-sidebar {
+        height: 100dvh;
+    }
+}
+
+@media (max-width: 1023px) {
+    .app-topbar {
+        gap: 0.5rem;
+    }
+    .topbar-actions {
+        flex-wrap: wrap;
+        justify-content: flex-end;
+        gap: 0.4rem;
+    }
+    .market-ribbon {
+        overflow-x: auto;
+        -webkit-overflow-scrolling: touch;
+        scrollbar-width: thin;
+    }
+}
+
+@media (max-width: 600px) {
+    .header-indices-widget {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 0.45rem;
+    }
+    .index-card {
+        padding: 0.5rem 0.6rem;
+    }
+    .aic-toolbar,
+    .aid-toolbar,
+    .cc-toolbar {
+        flex-wrap: wrap;
+        gap: 0.4rem;
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+        animation-duration: 0.01ms !important;
+        animation-iteration-count: 1 !important;
+        transition-duration: 0.01ms !important;
+        scroll-behavior: auto !important;
+    }
+}
+
+

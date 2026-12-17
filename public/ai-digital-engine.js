@@ -1800,6 +1800,23 @@
         };
     }
 
+    function resolveLedgerCallPutMeta(item) {
+        if (!item) return { isPut: false, optType: 'CE', side: 'CALL', arrow: '▲', cls: 'is-call' };
+        const rawType = String(item.optType || '').toUpperCase().trim();
+        let isPut = false;
+        if (rawType === 'PE' || rawType === 'PUT') {
+            isPut = true;
+        } else if (rawType === 'CE' || rawType === 'CALL') {
+            isPut = false;
+        } else {
+            const parsed = parseContractStrikeAndType(item.contractLabel, item.direction);
+            isPut = parsed.optType === 'PE';
+        }
+        return isPut
+            ? { isPut: true, optType: 'PE', side: 'PUT', arrow: '▼', cls: 'is-put' }
+            : { isPut: false, optType: 'CE', side: 'CALL', arrow: '▲', cls: 'is-call' };
+    }
+
     function resolveLedgerItemLiveLtp(item, ocData = null, liveSpotPrice = null) {
         if (!item) return { ltp: null, text: '--', isLive: false };
         const dec = Number.isFinite(Number(item.optDecimals))
@@ -1808,7 +1825,7 @@
         const hasRupee = String(item.entry || '').includes('₹') || Boolean(item.contractLabel);
         const pfx = hasRupee ? '₹' : '';
 
-        // 1) Exact Option Chain contract LTP lookup (matches entry's exact Strike + CE/PE)
+        // 1) Exact Option Chain contract LTP lookup (matches entry's exact Strike + CE/PE from /api/option-chain)
         if (ocData && Array.isArray(ocData.rows) && ocData.rows.length > 0) {
             const parsed = parseContractStrikeAndType(item.contractLabel, item.direction);
             const targetStrike = Number.isFinite(Number(item.optStrike)) && Number(item.optStrike) > 0
@@ -1832,26 +1849,34 @@
                     }
                 }
             } else {
-                const atm = Number(ocData.atmStrike || ocData.spotPrice);
-                if (Number.isFinite(atm) && atm > 0) {
-                    let bestDist = Infinity;
-                    for (let i = 0; i < ocData.rows.length; i++) {
-                        const d = Math.abs(Number(ocData.rows[i]?.strike) - atm);
-                        if (Number.isFinite(d) && d < bestDist) {
-                            bestDist = d;
-                            row = ocData.rows[i];
+                row = ocData.rows.find(r => Boolean(r && r.isAtm)) || null;
+                if (!row) {
+                    const atm = Number(ocData.atmStrike || ocData.spotPrice);
+                    if (Number.isFinite(atm) && atm > 0) {
+                        let bestDist = Infinity;
+                        for (let i = 0; i < ocData.rows.length; i++) {
+                            const d = Math.abs(Number(ocData.rows[i]?.strike) - atm);
+                            if (Number.isFinite(d) && d < bestDist) {
+                                bestDist = d;
+                                row = ocData.rows[i];
+                            }
                         }
                     }
                 }
             }
             if (row) {
+                // Support both /api/option-chain flat fields (ceLtp/peLtp) and nested objects (ce.ltp/pe.ltp)
+                const flatLtp = targetType === 'PE' ? row.peLtp : row.ceLtp;
                 const leg = targetType === 'PE' ? row.pe : row.ce;
-                const ltpVal = Number(leg?.ltp ?? leg?.lastPrice);
+                const ltpVal = Number(flatLtp ?? leg?.ltp ?? leg?.lastPrice);
                 if (Number.isFinite(ltpVal) && ltpVal > 0) {
                     return {
                         ltp: ltpVal,
                         text: `₹${formatLedgerNumber(ltpVal, dec)}`,
-                        isLive: true
+                        isLive: true,
+                        fromOc: true,
+                        matchedStrike: Number(row.strike) || targetStrike || null,
+                        optType: targetType
                     };
                 }
             }
@@ -2242,6 +2267,7 @@
         computeSignalTargetPossibility,
         applyMasterCallRanking,
         parseContractStrikeAndType,
+        resolveLedgerCallPutMeta,
         resolveLedgerItemLiveLtp,
         buildAiDigitalLedgerRecord,
         mergeAiDigitalLedgerRecords

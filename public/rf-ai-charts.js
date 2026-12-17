@@ -489,6 +489,9 @@
                 if (data && Array.isArray(data.rows) && data.rows.length > 0) {
                     state.ocCacheBySymbol.set(sym, data);
                     refreshPanesAfterOptionChainUpdate(sym, data);
+                    if (typeof window.__rfPublishLiveOptionChain === 'function') {
+                        window.__rfPublishLiveOptionChain(sym, data);
+                    }
                     return data;
                 }
             } catch (_) {
@@ -603,6 +606,9 @@
             if (data && Array.isArray(data.rows) && data.rows.length > 0) {
                 state.ocCacheBySymbol.set(sym, data);
                 refreshPanesAfterOptionChainUpdate(sym, data);
+                if (typeof window.__rfPublishLiveOptionChain === 'function') {
+                    window.__rfPublishLiveOptionChain(sym, data);
+                }
             }
             renderAiOptionChain(data);
         } catch (err) {
@@ -4192,6 +4198,7 @@
     let aidLedgerResetEpoch = 0;
     const notifiedAidEventKeys = new Set();
     const aidLiveOcCache = new Map();
+    const aidLiveOcFetchedAt = new Map();
     const aidLiveSpotCache = new Map();
     let aidLiveLtpRefreshInFlight = false;
 
@@ -4205,6 +4212,60 @@
         if (chtOc && Array.isArray(chtOc.rows) && chtOc.rows.length > 0) return chtOc;
         return null;
     }
+
+    function applyLiveOcPricesToAidListRows(onlyCode = null) {
+        const tbody = document.getElementById('aid-list-tbody');
+        if (!tbody) return;
+        const api = aidLedgerApi();
+        if (!api || typeof api.resolveLedgerItemLiveLtp !== 'function') return;
+        const selector = onlyCode
+            ? `tr[data-aid-sym="${String(onlyCode).replace(/"/g, '\\"')}"]`
+            : 'tr[data-aid-sym]';
+        tbody.querySelectorAll(selector).forEach(tr => {
+            const code = tr.getAttribute('data-aid-sym');
+            const ocData = getLiveOcForLedgerScript(code);
+            if (!ocData) return;
+            const spotVal = aidLiveSpotCache.get(code) || null;
+            const itemProxy = {
+                symbol: code,
+                entry: tr.getAttribute('data-aid-entry') || '',
+                contractLabel: tr.getAttribute('data-aid-contract') || '',
+                direction: tr.getAttribute('data-aid-dir') || 'BUY',
+                optStrike: Number(tr.getAttribute('data-aid-strike')) || 0,
+                optType: tr.getAttribute('data-aid-opttype') || 'CE',
+                optDecimals: Number(tr.getAttribute('data-aid-optdec'))
+            };
+            const resolved = api.resolveLedgerItemLiveLtp(itemProxy, ocData, spotVal);
+            const valEl = tr.querySelector('.aid-ltp-val');
+            if (valEl && resolved.text) {
+                const ltpCell = tr.querySelector('.aid-ltp-cell');
+                if (ltpCell && resolved.fromOc && resolved.matchedStrike) {
+                    ltpCell.title = `${code} ${resolved.matchedStrike} ${resolved.optType} · Live Option Chain LTP`;
+                }
+                if (valEl.textContent !== resolved.text) {
+                    valEl.textContent = resolved.text;
+                    valEl.classList.remove('is-tick');
+                    void valEl.offsetWidth;
+                    valEl.classList.add('is-tick');
+                }
+            }
+        });
+    }
+
+    window.__rfPublishLiveOptionChain = function publishLiveOptionChain(rawSym, data) {
+        if (!data || !Array.isArray(data.rows) || data.rows.length === 0) return;
+        const code = getScriptCodeForChart(rawSym || data.symbol);
+        if (!code) return;
+        aidLiveOcCache.set(code, data);
+        aidLiveOcFetchedAt.set(code, Date.now());
+        if (Number.isFinite(Number(data.spotPrice)) && Number(data.spotPrice) > 0) {
+            aidLiveSpotCache.set(code, Number(data.spotPrice));
+        }
+        const listPane = document.getElementById('ai-digital-list-tab-content');
+        if (listPane && !listPane.classList.contains('hidden')) {
+            applyLiveOcPricesToAidListRows(code);
+        }
+    };
 
     const AID_SCAN_INDICES = ['NIFTY', 'SENSEX', 'BANKNIFTY', 'GOLDM', 'SILVERM'];
     const AID_SCAN_STOCKS = [
@@ -5155,7 +5216,8 @@
             return Number.isFinite(ts) && ts > 0 && (nowMs - ts) < 24 * 60 * 60 * 1000;
         };
 
-        const missingOcScripts = new Set();
+        const staleOcScripts = new Set();
+        const ocFreshLimitMs = 2500;
 
         tbody.innerHTML = filtered.map(item => {
             const displaySym = getStandardDisplaySymbol(item.symbol);
@@ -5168,7 +5230,10 @@
             const sigSecAttr = String(Math.floor(parseEntryTimestamp(item) / 1000));
 
             const ocData = getLiveOcForLedgerScript(scriptCode);
-            if (!ocData) missingOcScripts.add(scriptCode);
+            const fetchedAt = aidLiveOcFetchedAt.get(scriptCode) || 0;
+            if (!ocData || (nowMs - fetchedAt) > ocFreshLimitMs) {
+                staleOcScripts.add(scriptCode);
+            }
             const spotVal = aidLiveSpotCache.get(scriptCode) || null;
             const ltpRes = (api && typeof api.resolveLedgerItemLiveLtp === 'function')
                 ? api.resolveLedgerItemLiveLtp(item, ocData, spotVal)
@@ -5176,12 +5241,19 @@
             const parsedContract = (api && typeof api.parseContractStrikeAndType === 'function')
                 ? api.parseContractStrikeAndType(item.contractLabel, item.direction)
                 : { strike: item.optStrike || null, optType: item.optType || (item.direction === 'SELL' ? 'PE' : 'CE') };
+            const cpMeta = (api && typeof api.resolveLedgerCallPutMeta === 'function')
+                ? api.resolveLedgerCallPutMeta(item)
+                : ((parsedContract.optType === 'PE' || String(item.direction || '').toUpperCase() === 'SELL')
+                    ? { isPut: true, optType: 'PE', side: 'PUT', arrow: '▼', cls: 'is-put' }
+                    : { isPut: false, optType: 'CE', side: 'CALL', arrow: '▲', cls: 'is-call' });
             const rowStrike = Number(item.optStrike) || parsedContract.strike || 0;
-            const rowOptType = item.optType || parsedContract.optType || 'CE';
+            const rowOptType = item.optType || cpMeta.optType || 'CE';
             const rowOptDec = Number.isFinite(Number(item.optDecimals)) ? Number(item.optDecimals) : (String(item.entry || '').includes('.') ? 2 : 0);
-            const ltpTitle = item.contractLabel
-                ? `Live Last Traded Price for ${item.contractLabel}`
-                : `Live Last Traded Price for ${displaySym}`;
+            const ltpTitle = (ltpRes.fromOc && ltpRes.matchedStrike)
+                ? `${scriptCode} ${ltpRes.matchedStrike} ${ltpRes.optType || rowOptType} · Live Option Chain LTP`
+                : (item.contractLabel
+                    ? `Live Option Chain LTP for ${item.contractLabel}`
+                    : `Live Option Chain LTP for ${displaySym} (${rowOptType})`);
 
             const isNew = isFresh24h(item);
             const isMaster = Boolean(item.isMasterCall);
@@ -5193,6 +5265,7 @@
             const masterTag = isMaster
                 ? `<span class="aid-master-badge" title="Master Call — Highest profit point potential with strong AI CHARTS all-indicator confluence">★ MASTER CALL</span>`
                 : '';
+            const dirArrowHtml = `<span class="aid-dir-arrow ${cpMeta.cls}" data-opt-side="${cpMeta.optType}" title="${cpMeta.isPut ? 'PUT (PE) Signal' : 'CALL (CE) Signal'}" aria-label="${cpMeta.side} (${cpMeta.optType})">${cpMeta.arrow}</span>`;
 
             const resText = item.status === 'ACTIVE' ? 'OPEN' : String(item.resultText || 'OPEN');
             const resBadgeCls = item.status === 'ACTIVE' ? 'is-open' : String(item.badgeClass || 'is-open');
@@ -5211,7 +5284,7 @@
             <tr class="${rowClasses.join(' ')}" data-aid-sym="${escapeHtml(scriptCode)}" data-aid-source="${escapeHtml(itemSource)}" data-aid-interval="${escapeHtml(itemInterval)}" data-aid-sig-id="${escapeHtml(sigIdAttr)}" data-aid-sec="${escapeHtml(sigSecAttr)}" data-aid-ts="${escapeHtml(String(parseEntryTimestamp(item)))}" data-aid-master="${isMaster ? '1' : '0'}" data-aid-strike="${escapeHtml(String(rowStrike))}" data-aid-opttype="${escapeHtml(rowOptType)}" data-aid-optdec="${escapeHtml(String(rowOptDec))}" data-aid-contract="${escapeHtml(String(item.contractLabel || ''))}" data-aid-entry="${escapeHtml(String(item.entry || ''))}" data-aid-dir="${escapeHtml(String(item.direction || 'BUY'))}">
                 <td>${escapeHtml(item.dateStr)}${newTag}</td>
                 <td>${escapeHtml(item.timeStr)}</td>
-                <td><strong>${escapeHtml(displaySym)}</strong>${srcTag}${masterTag}</td>
+                <td class="aid-script-cell"><span class="aid-script-wrap"><strong>${escapeHtml(displaySym)}</strong>${dirArrowHtml}${srcTag}${masterTag}</span></td>
                 <td><span style="color: #fbbf24; font-weight: 650;">${escapeHtml(item.pointsTargeted)}</span></td>
                 <td>${escapeHtml(item.entry)}</td>
                 <td class="aid-ltp-cell" title="${escapeHtml(ltpTitle)}">
@@ -5247,8 +5320,8 @@
             });
         });
 
-        if (missingOcScripts.size > 0) {
-            refreshVisibleAidListLivePrices(Array.from(missingOcScripts));
+        if (staleOcScripts.size > 0) {
+            refreshVisibleAidListLivePrices(Array.from(staleOcScripts));
         }
     }
     window.renderAiDigitalListTable = renderAiDigitalListTable;
@@ -5267,63 +5340,42 @@
 
         aidLiveLtpRefreshInFlight = true;
         try {
-            const batchSize = 4;
+            const batchSize = 6;
+            const bust = Date.now();
             for (let i = 0; i < syms.length; i += batchSize) {
                 const batch = syms.slice(i, i + batchSize);
                 await Promise.allSettled(batch.map(async (code) => {
                     try {
-                        const res = await fetch(`/api/option-chain?symbol=${encodeURIComponent(code)}&full=1`, { cache: 'no-store' });
+                        const res = await fetch(`/api/option-chain?symbol=${encodeURIComponent(code)}&full=1&_t=${bust}`, { cache: 'no-store' });
                         if (!res.ok) return;
                         const data = await res.json();
                         if (data && Array.isArray(data.rows) && data.rows.length > 0) {
                             aidLiveOcCache.set(code, data);
+                            aidLiveOcFetchedAt.set(code, Date.now());
                             if (Number.isFinite(Number(data.spotPrice)) && Number(data.spotPrice) > 0) {
                                 aidLiveSpotCache.set(code, Number(data.spotPrice));
                             }
                             window.RfAiDigital?.primeOptionChainCache?.(code, data);
                             window.RfAiCharts?.primeOptionChainCache?.(code, data);
+                            // Stream-update matching rows immediately without waiting for other symbols
+                            applyLiveOcPricesToAidListRows(code);
                         }
                     } catch (_) {}
                 }));
             }
-
-            const api = aidLedgerApi();
-            if (!api || typeof api.resolveLedgerItemLiveLtp !== 'function') return;
-            tbody.querySelectorAll('tr[data-aid-sym]').forEach(tr => {
-                const code = tr.getAttribute('data-aid-sym');
-                const ocData = getLiveOcForLedgerScript(code);
-                const spotVal = aidLiveSpotCache.get(code) || null;
-                const itemProxy = {
-                    symbol: code,
-                    entry: tr.getAttribute('data-aid-entry') || '',
-                    contractLabel: tr.getAttribute('data-aid-contract') || '',
-                    direction: tr.getAttribute('data-aid-dir') || 'BUY',
-                    optStrike: Number(tr.getAttribute('data-aid-strike')) || 0,
-                    optType: tr.getAttribute('data-aid-opttype') || 'CE',
-                    optDecimals: Number(tr.getAttribute('data-aid-optdec'))
-                };
-                const resolved = api.resolveLedgerItemLiveLtp(itemProxy, ocData, spotVal);
-                const valEl = tr.querySelector('.aid-ltp-val');
-                if (valEl && resolved.text && valEl.textContent !== resolved.text) {
-                    valEl.textContent = resolved.text;
-                    valEl.classList.remove('is-tick');
-                    void valEl.offsetWidth;
-                    valEl.classList.add('is-tick');
-                }
-            });
         } finally {
             aidLiveLtpRefreshInFlight = false;
         }
     }
     window.refreshVisibleAidListLivePrices = refreshVisibleAidListLivePrices;
 
-    // Live LTP ticker for AI DIGITAL LIST while tab is open (refreshes every 10s without full re-render)
+    // Fast Live Option Chain LTP ticker for AI DIGITAL LIST while tab is open (refreshes every 2.5s in place)
     setInterval(() => {
         const listPane = document.getElementById('ai-digital-list-tab-content');
         if (!listPane || listPane.classList.contains('hidden')) return;
         if (sessionStorage.getItem('isLoggedIn') !== 'true') return;
         refreshVisibleAidListLivePrices();
-    }, 10000);
+    }, 2500);
 
     // Global ALT+SHIFT shortcut -> jump directly to AI DIGITAL LIST (keeping fullscreen chart tabs open)
     window.addEventListener('keydown', (e) => {

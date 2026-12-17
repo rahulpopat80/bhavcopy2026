@@ -183,6 +183,9 @@
                 throw new Error(data?.error || `HTTP ${res.status}`);
             }
             if (mySeq !== ocRequestSeq) return;
+            if (typeof window.__rfPublishLiveOptionChain === 'function') {
+                window.__rfPublishLiveOptionChain(data?.symbol || symbol, data);
+            }
             renderOptionChain(data);
         } catch (err) {
             if (mySeq !== ocRequestSeq) return;
