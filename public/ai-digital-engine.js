@@ -510,11 +510,11 @@
         const normSrc = normalizeLedgerSource(source);
         const tf = String(interval || '5m').toLowerCase();
         if (tf === '1d' || tf === '1y' || tf === '1wk' || tf === '1mo') return true;
-        if (normSrc === 'ai_charts') {
+        if (normSrc === 'ai_charts' || normSrc === 'candle_basic' || normSrc === 'all_in_one') {
             const m = getIstMinutesOfDay(unixSec);
             if (!Number.isFinite(m) || m < 0) return false;
             const isStock = isStockSymbol(symbol);
-            // AI CHARTS captures real market candles from 09:00 AM IST (NSE 09:15–15:35, MCX 09:00–23:55)
+            // AI CHARTS / Candle Chart Basic / All-in-One Terminal capture full market hours (NSE 09:00–15:35, MCX 09:00–23:55)
             const startMin = 9 * 60; // 09:00 AM = 540
             const endMin = isStock ? (15 * 60 + 35) : (23 * 60 + 55);
             return m >= startMin && m <= endMin;
@@ -1499,7 +1499,21 @@
         if (s === 'ai_charts' || s === 'aicharts' || s === 'ai charts' || s === 'standard' || s === 'aic') {
             return 'ai_charts';
         }
+        if (s === 'candle_basic' || s === 'candle basic' || s === 'candle_chart_basic' || s === 'strict5m' || s === 'basic' || s === 'ccb') {
+            return 'candle_basic';
+        }
+        if (s === 'all_in_one' || s === 'all-in-one' || s === 'all in one' || s === 'all-in-one terminal' || s === 'allsupertrend' || s === 'candle_chart' || s === 'tv_terminal' || s === 'aio') {
+            return 'all_in_one';
+        }
         return 'ai_digital';
+    }
+
+    function getLedgerSourceLabel(src) {
+        const norm = normalizeLedgerSource(src);
+        if (norm === 'ai_charts') return 'AI CHARTS';
+        if (norm === 'candle_basic') return 'CANDLE CHART BASIC';
+        if (norm === 'all_in_one') return 'ALL-IN-ONE TERMINAL';
+        return 'AI DIGITAL';
     }
 
     function getLedgerNaturalKey(item) {
@@ -1990,13 +2004,12 @@
             ? Math.round(clampNum(Number(sig.masterCallScore), 0, 100))
             : computeRawMasterSignalScore(sig, possibilityPct, aiChartsScore);
 
-        const sourceLabel = source === 'ai_charts' ? 'AI CHARTS' : 'AI DIGITAL';
+        const sourceLabel = getLedgerSourceLabel(source);
+        const sourcePrefix = source === 'ai_charts' ? 'AIC' : (source === 'candle_basic' ? 'CCB' : (source === 'all_in_one' ? 'AIO' : 'AID'));
         const rawSigId = String(sig.sigId || sig.id || '');
         const recordId = rawSigId
-            ? (source === 'ai_charts'
-                ? (rawSigId.startsWith('AIC_') ? rawSigId : `AIC_${rawSigId}`)
-                : rawSigId)
-            : `${source === 'ai_charts' ? 'AIC' : 'AID'}_${scriptCode}_${sec}_${sig.direction || 'BUY'}`;
+            ? (rawSigId.startsWith(`${sourcePrefix}_`) ? rawSigId : (source === 'ai_digital' ? rawSigId : `${sourcePrefix}_${rawSigId}`))
+            : `${sourcePrefix}_${scriptCode}_${sec}_${sig.direction || 'BUY'}`;
 
         const outcomeTimeSec = (Number.isFinite(Number(sig.outcomeTime)) && Number(sig.outcomeTime) > 1e8)
             ? Math.round(Number(sig.outcomeTime))
@@ -2101,7 +2114,7 @@
                 mutated = true;
                 continue;
             }
-            const normSourceLabel = normSource === 'ai_charts' ? 'AI CHARTS' : 'AI DIGITAL';
+            const normSourceLabel = getLedgerSourceLabel(normSource);
             const normStatus = String(raw.status || 'ACTIVE');
             const normResultText = normStatus === 'ACTIVE' ? 'OPEN' : String(raw.resultText || 'OPEN');
             const normBadgeClass = normStatus === 'ACTIVE' ? 'is-open' : String(raw.badgeClass || 'is-open');
@@ -2172,7 +2185,7 @@
                     id: rec.id,
                     sigId: rec.sigId || existing.sigId || rec.id,
                     source: normalizeLedgerSource(rec.source || existing.source),
-                    sourceLabel: normalizeLedgerSource(rec.source || existing.source) === 'ai_charts' ? 'AI CHARTS' : 'AI DIGITAL',
+                    sourceLabel: getLedgerSourceLabel(rec.source || existing.source),
                     interval: rec.interval || existing.interval || '5m',
                     signalTimeSec: rec.signalTimeSec || existing.signalTimeSec,
                     outcomeTimeSec: rec.outcomeTimeSec || existing.outcomeTimeSec || 0,
@@ -2262,6 +2275,7 @@
         parseLedgerEntryTimestamp,
         isLedgerEntryFresh24h,
         normalizeLedgerSource,
+        getLedgerSourceLabel,
         computeAiChartsIndicatorArrays,
         evaluateAiChartsConfluenceForSignal,
         computeSignalTargetPossibility,

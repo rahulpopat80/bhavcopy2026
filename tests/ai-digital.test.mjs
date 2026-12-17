@@ -972,4 +972,62 @@ test('resolveLedgerCallPutMeta returns green up arrow for CALL (CE/BUY) and red 
     assert.equal(callByDir.arrow, '▲');
 });
 
+test('AI DIGITAL LIST stores all 4 segments (AI DIGITAL, AI CHARTS, CANDLE CHART BASIC, ALL-IN-ONE TERMINAL) with OPEN status and emits live notifications', () => {
+    const { digital } = loadDigitalEngines();
+    const sigSec = Math.floor(Date.UTC(2026, 11, 17, 6, 0, 0) / 1000); // 11:30 AM IST
+    const baseSig = {
+        id: `SIG_${sigSec}`,
+        direction: 'BUY',
+        signalTime: sigSec,
+        entry: 25000,
+        tgt1: 25080,
+        tgt2: 25140,
+        sl1: 24950,
+        sl2: 24920,
+        profitPts: 80,
+        profitPts2: 140,
+        status: 'ACTIVE'
+    };
+    const plan = {
+        optEntry: 150,
+        optTgt1: 195,
+        optTgt2: 230,
+        optSl1: 120,
+        optSl2: 95,
+        optPts1: 45,
+        optPts2: 80,
+        optDecimals: 2,
+        isLiveOc: true,
+        contractLabel: 'NIFTY 25,000 CE'
+    };
+
+    const recDigital = digital.buildAiDigitalLedgerRecord('NIFTY', baseSig, plan, { source: 'ai_digital' });
+    const recCharts = digital.buildAiDigitalLedgerRecord('NIFTY', baseSig, plan, { source: 'ai_charts' });
+    const recBasic = digital.buildAiDigitalLedgerRecord('NIFTY', baseSig, plan, { source: 'candle_basic' });
+    const recTerminal = digital.buildAiDigitalLedgerRecord('NIFTY', baseSig, plan, { source: 'all_in_one' });
+
+    assert.equal(recDigital.source, 'ai_digital');
+    assert.equal(recCharts.source, 'ai_charts');
+    assert.equal(recBasic.source, 'candle_basic');
+    assert.equal(recTerminal.source, 'all_in_one');
+    assert.equal(recBasic.sourceLabel, 'CANDLE CHART BASIC');
+    assert.equal(recTerminal.sourceLabel, 'ALL-IN-ONE TERMINAL');
+
+    const merged = digital.mergeAiDigitalLedgerRecords([], [recDigital, recCharts, recBasic, recTerminal], { nowMs: (sigSec + 360) * 1000 });
+    assert.equal(merged.ledger.length, 4, 'All 4 chart segments must coexist without overwriting each other');
+    assert.equal(merged.ledger.filter(r => r.status === 'ACTIVE').length, 4, 'All 4 segments must show OPEN (ACTIVE)');
+    assert.equal(merged.notifications.length, 4, 'All 4 segments must emit NEW notifications');
+
+    for (const notif of merged.notifications) {
+        const allow = digital.shouldEmitLiveLedgerNotification(notif, {
+            appOpenedAtSec: sigSec,
+            nowSec: sigSec + 310,
+            interval: '5m',
+            source: notif.record.source
+        });
+        assert.equal(allow, true, `Live notification must fire for ${notif.record.source}`);
+    }
+});
+
+
 

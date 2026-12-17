@@ -2275,6 +2275,18 @@
                     <button type="button" class="aid-src-filter-btn active" data-aid-src="all">All Signals <span id="aid-src-cnt-all" class="aid-src-cnt">0</span></button>
                     <button type="button" class="aid-src-filter-btn is-digital" data-aid-src="ai_digital">AI DIGITAL <span id="aid-src-cnt-digital" class="aid-src-cnt">0</span></button>
                     <button type="button" class="aid-src-filter-btn is-charts" data-aid-src="ai_charts">AI CHARTS <span id="aid-src-cnt-charts" class="aid-src-cnt">0</span></button>
+                    <button type="button" class="aid-src-filter-btn is-basic" data-aid-src="candle_basic">CANDLE CHART BASIC <span id="aid-src-cnt-basic" class="aid-src-cnt">0</span></button>
+                    <button type="button" class="aid-src-filter-btn is-terminal" data-aid-src="all_in_one">ALL-IN-ONE TERMINAL <span id="aid-src-cnt-terminal" class="aid-src-cnt">0</span></button>
+                    <button type="button" id="aid-notif-log-toggle" class="aid-src-filter-btn is-notif-log" title="Toggle NOTIFICATION MSG (System Signals Log)"><i class="fa-solid fa-bell"></i> NOTIFICATION MSG <span id="aid-notif-log-cnt" class="aid-src-cnt">0</span></button>
+                </div>
+                <div id="aid-notif-log-panel" class="aid-notif-log-panel hidden">
+                    <div class="aid-notif-log-head">
+                        <span><i class="fa-solid fa-bell"></i> NOTIFICATION MSG (System Signals Log)</span>
+                        <button type="button" id="aid-notif-log-clear" class="aid-list-btn is-danger">Clear Log</button>
+                    </div>
+                    <div id="aid-notif-log-list" class="aid-notif-log-list">
+                        <div class="aid-notif-log-empty">No live signal notifications recorded yet in this session.</div>
+                    </div>
                 </div>
                 <div id="aid-stats-banner" class="aid-stats-banner">
                     <!-- Win/Loss Success Ratio Summary -->

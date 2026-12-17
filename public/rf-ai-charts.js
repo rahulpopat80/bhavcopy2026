@@ -4422,9 +4422,24 @@
 
     function normalizeChartTabSource(src) {
         const s = String(src || '').trim().toLowerCase();
-        return (s === 'ai_charts' || s === 'aicharts' || s === 'ai charts' || s === 'standard' || s === 'aic')
-            ? 'ai_charts'
-            : 'ai_digital';
+        if (s === 'ai_charts' || s === 'aicharts' || s === 'ai charts' || s === 'standard' || s === 'aic') {
+            return 'ai_charts';
+        }
+        if (s === 'candle_basic' || s === 'candle basic' || s === 'candle_chart_basic' || s === 'strict5m' || s === 'basic' || s === 'ccb') {
+            return 'candle_basic';
+        }
+        if (s === 'all_in_one' || s === 'all-in-one' || s === 'all in one' || s === 'all-in-one terminal' || s === 'allsupertrend' || s === 'candle_chart' || s === 'tv_terminal' || s === 'aio') {
+            return 'all_in_one';
+        }
+        return 'ai_digital';
+    }
+
+    function getChartSourceBadgeMeta(src) {
+        const norm = normalizeChartTabSource(src);
+        if (norm === 'ai_charts') return { label: 'AI CHARTS', cls: 'is-charts' };
+        if (norm === 'candle_basic') return { label: 'CANDLE CHART BASIC', cls: 'is-basic' };
+        if (norm === 'all_in_one') return { label: 'ALL-IN-ONE TERMINAL', cls: 'is-terminal' };
+        return { label: 'AI DIGITAL', cls: 'is-digital' };
     }
 
     function makeChartTabKey(code, source) {
@@ -4678,9 +4693,69 @@
         } catch (_) {}
     }
 
+    const SYS_SIGNAL_LOG_KEY = 'rf_system_signals_log_v1';
+
+    function getSystemSignalsLog() {
+        try {
+            const raw = localStorage.getItem(SYS_SIGNAL_LOG_KEY);
+            const parsed = raw ? JSON.parse(raw) : [];
+            return Array.isArray(parsed) ? parsed : [];
+        } catch (_) {
+            return [];
+        }
+    }
+
+    function renderSystemSignalNotificationLog() {
+        const listEl = document.getElementById('aid-notif-log-list');
+        const cntEl = document.getElementById('aid-notif-log-cnt');
+        const logs = getSystemSignalsLog();
+        if (cntEl) cntEl.textContent = String(logs.length);
+        if (!listEl) return;
+        if (logs.length === 0) {
+            listEl.innerHTML = '<div class="aid-notif-log-empty">No live signal notifications recorded yet in this session.</div>';
+            return;
+        }
+        listEl.innerHTML = logs.map((entry) => {
+            const meta = getChartSourceBadgeMeta(entry.source);
+            const timeStr = entry.timeStr || new Date(entry.ts || Date.now()).toLocaleTimeString('en-IN', { hour12: true, timeZone: 'Asia/Kolkata' });
+            return `<div class="aid-notif-log-item" data-log-sym="${escapeHtml(entry.symbol || '')}" data-log-src="${escapeHtml(entry.source || '')}" data-log-sig="${escapeHtml(entry.sigId || '')}" data-log-sec="${escapeHtml(String(entry.signalTimeSec || 0))}">` +
+                `<div><strong>${escapeHtml(entry.title || '')}</strong> · <span class="aid-src-badge ${meta.cls}">${meta.label}</span> — <span>${escapeHtml(entry.symbol || '')}</span><div class="aid-notif-log-time">${escapeHtml(entry.message || '')}</div></div>` +
+                `<span class="aid-notif-log-time">${escapeHtml(timeStr)}</span>` +
+                `</div>`;
+        }).join('');
+        listEl.querySelectorAll('.aid-notif-log-item').forEach((row) => {
+            row.addEventListener('click', () => {
+                const sym = row.getAttribute('data-log-sym');
+                const src = row.getAttribute('data-log-src') || 'ai_digital';
+                const sigId = row.getAttribute('data-log-sig') || '';
+                const sec = Number(row.getAttribute('data-log-sec')) || 0;
+                if (sym) openAidChartFullscreenForScript(sym, { source: src, sigId, signalTimeSec: sec });
+            });
+        });
+    }
+
+    function appendSystemSignalNotificationLog(entry) {
+        try {
+            const logs = getSystemSignalsLog();
+            const nowMs = Date.now();
+            const timeStr = new Date(nowMs).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: true, timeZone: 'Asia/Kolkata' });
+            logs.unshift({ ...entry, ts: nowMs, timeStr });
+            localStorage.setItem(SYS_SIGNAL_LOG_KEY, JSON.stringify(logs.slice(0, 150)));
+        } catch (_) {}
+        renderSystemSignalNotificationLog();
+    }
+
     function showAidNotificationToast(title, message, symbol, opts = {}) {
         const source = normalizeChartTabSource(opts.source);
-        const srcBadge = source === 'ai_charts' ? 'AI CHARTS' : 'AI DIGITAL';
+        const srcBadge = getChartSourceBadgeMeta(source).label;
+        appendSystemSignalNotificationLog({
+            title,
+            message,
+            symbol,
+            source,
+            sigId: opts.sigId || '',
+            signalTimeSec: opts.signalTimeSec || 0
+        });
         playAidBeep();
         // Fire OS desktop notification even when browser/window is minimized
         try {
@@ -4797,7 +4872,7 @@
                 if (!opts.forceNotify && notifiedAidEventKeys.has(evKey)) continue;
                 notifiedAidEventKeys.add(evKey);
 
-                const srcLabel = recSrc === 'ai_charts' ? 'AI CHARTS' : 'AI DIGITAL';
+                const srcLabel = getChartSourceBadgeMeta(recSrc).label;
                 if (notif.type === 'NEW') {
                     showAidNotificationToast(
                         `New ${srcLabel} Signal (${rec.direction})`,
@@ -5078,6 +5153,34 @@
                 console.warn('[AID Ledger] AI CHARTS scan skipped for', cleanOc, err);
             }
         }
+
+        // 3) Scan & Record CANDLE CHART BASIC (strict5m) & ALL-IN-ONE TERMINAL (allSupertrend)
+        if (window.RfTvCharts && typeof window.RfTvCharts.computeSignalsForLedger === 'function') {
+            const tvModes = [
+                { source: 'candle_basic', signalMode: 'strict5m' },
+                { source: 'all_in_one', signalMode: 'allSupertrend' }
+            ];
+            for (const m of tvModes) {
+                try {
+                    const tvSignals = window.RfTvCharts.computeSignalsForLedger(sanitized, {
+                        symbol: chartSym,
+                        interval: '5m',
+                        signalMode: m.signalMode
+                    });
+                    const slicedTv = tvSignals.length > 40 ? tvSignals.slice(-40) : tvSignals;
+                    if (slicedTv.length > 0) {
+                        const tvPlanMap = buildPlansMapForSignals(slicedTv, planCtx);
+                        recordAiDigitalSignalsForLedger(cleanOc, slicedTv, tvPlanMap, {
+                            source: m.source,
+                            decimals,
+                            silent
+                        });
+                    }
+                } catch (err) {
+                    console.warn(`[AID Ledger] ${m.source} scan skipped for`, cleanOc, err);
+                }
+            }
+        }
     }
 
     async function scanAiDigitalScriptsForLedger(category = 'indices', force = false, scanOpts = {}) {
@@ -5140,16 +5243,22 @@
             return true;
         }).sort((a, b) => parseEntryTimestamp(b) - parseEntryTimestamp(a));
 
-        // Update source filter counts (All / AI DIGITAL / AI CHARTS)
+        // Update source filter counts (All / AI DIGITAL / AI CHARTS / CANDLE CHART BASIC / ALL-IN-ONE TERMINAL)
         const countAll = catItems.length;
         const countDigital = catItems.filter(i => normalizeChartTabSource(i.source) === 'ai_digital').length;
         const countCharts = catItems.filter(i => normalizeChartTabSource(i.source) === 'ai_charts').length;
+        const countBasic = catItems.filter(i => normalizeChartTabSource(i.source) === 'candle_basic').length;
+        const countTerminal = catItems.filter(i => normalizeChartTabSource(i.source) === 'all_in_one').length;
         const cntAllEl = document.getElementById('aid-src-cnt-all');
         const cntDigEl = document.getElementById('aid-src-cnt-digital');
         const cntChtEl = document.getElementById('aid-src-cnt-charts');
+        const cntBasEl = document.getElementById('aid-src-cnt-basic');
+        const cntTrmEl = document.getElementById('aid-src-cnt-terminal');
         if (cntAllEl) cntAllEl.textContent = String(countAll);
         if (cntDigEl) cntDigEl.textContent = String(countDigital);
         if (cntChtEl) cntChtEl.textContent = String(countCharts);
+        if (cntBasEl) cntBasEl.textContent = String(countBasic);
+        if (cntTrmEl) cntTrmEl.textContent = String(countTerminal);
 
         const filteredRaw = activeAidSourceFilter === 'all'
             ? catItems
@@ -5193,9 +5302,9 @@
         }
 
         const catState = aidScanState[activeAidCategory];
-        const hasChartsInCat = countCharts > 0;
-        if (!opts.skipAutoScan && catState && !catState.inFlight && (countAll === 0 || !hasChartsInCat || (Date.now() - catState.lastCompletedAt) >= 60000)) {
-            scanAiDigitalScriptsForLedger(activeAidCategory, !hasChartsInCat);
+        const hasAll4InCat = countCharts > 0 && countBasic > 0 && countTerminal > 0;
+        if (!opts.skipAutoScan && catState && !catState.inFlight && (countAll === 0 || !hasAll4InCat || (Date.now() - catState.lastCompletedAt) >= 60000)) {
+            scanAiDigitalScriptsForLedger(activeAidCategory, !hasAll4InCat);
         }
 
         if (filtered.length === 0) {
@@ -5224,8 +5333,9 @@
             const scriptCode = getScriptCodeForChart(item.symbol);
             const itemSource = normalizeChartTabSource(item.source);
             const itemInterval = String(item.interval || '5m').toLowerCase();
-            const srcBadgeCls = itemSource === 'ai_charts' ? 'is-charts' : 'is-digital';
-            const srcBadgeText = itemSource === 'ai_charts' ? 'AI CHARTS' : 'AI DIGITAL';
+            const badgeMeta = getChartSourceBadgeMeta(itemSource);
+            const srcBadgeCls = badgeMeta.cls;
+            const srcBadgeText = badgeMeta.label;
             const sigIdAttr = String(item.sigId || item.id || '');
             const sigSecAttr = String(Math.floor(parseEntryTimestamp(item) / 1000));
 
@@ -5400,14 +5510,19 @@
         });
     }, 60000);
 
-    // Background live watcher: polls both AI DIGITAL & AI CHARTS every 75s so genuinely NEW post-open suggestions pop up
+    // Background live watcher: polls all 4 chart engines every 75s so genuinely NEW post-open suggestions pop up
     setInterval(() => {
         try {
-            if (sessionStorage.getItem('isLoggedIn') !== 'true') return;
+            const hasSession = sessionStorage.getItem('isLoggedIn') === 'true'
+                || Boolean(window.RfAuthAdmin?.getSession?.()?.loggedIn)
+                || Boolean(localStorage.getItem('rf_google_session_v2'));
+            if (!hasSession) return;
             const api = aidLedgerApi();
             const nowSec = Math.floor(Date.now() / 1000);
             if (api && typeof api.isWithinLedgerSessionWindow === 'function') {
-                if (api.isWithinLedgerSessionWindow(nowSec, 'NIFTY', 'ai_charts', '5m')) {
+                const indicesOpen = api.isWithinLedgerSessionWindow(nowSec, 'NIFTY', 'ai_charts', '5m')
+                    || api.isWithinLedgerSessionWindow(nowSec, 'GOLDM_INR', 'ai_charts', '5m');
+                if (indicesOpen) {
                     scanAiDigitalScriptsForLedger('indices', true, { silent: !aidScanState.indices.baselineDone });
                 }
                 if (api.isWithinLedgerSessionWindow(nowSec, 'RELIANCE', 'ai_charts', '5m')) {
@@ -5419,7 +5534,8 @@
 
     document.addEventListener('DOMContentLoaded', () => {
         renderAiDigitalListTable();
-        ['tab-ai-charts', 'tab-ai-digital', 'tab-ai-digital-list'].forEach(id => {
+        renderSystemSignalNotificationLog();
+        ['tab-ai-charts', 'tab-ai-digital', 'tab-ai-digital-list', 'tab-candle-chart'].forEach(id => {
             document.getElementById(id)?.addEventListener('click', () => {
                 requestAidNotificationPermissionOnce();
             });
@@ -5433,14 +5549,27 @@
                 renderAiDigitalListTable();
             });
         });
-        document.querySelectorAll('.aid-src-filter-btn').forEach(btn => {
+        document.querySelectorAll('.aid-src-filter-btn[data-aid-src]').forEach(btn => {
             btn.addEventListener('click', () => {
-                document.querySelectorAll('.aid-src-filter-btn').forEach(b => b.classList.remove('active'));
+                document.querySelectorAll('.aid-src-filter-btn[data-aid-src]').forEach(b => b.classList.remove('active'));
                 btn.classList.add('active');
                 const val = String(btn.dataset.aidSrc || 'all');
-                activeAidSourceFilter = (val === 'ai_digital' || val === 'ai_charts') ? val : 'all';
+                activeAidSourceFilter = (val === 'ai_digital' || val === 'ai_charts' || val === 'candle_basic' || val === 'all_in_one') ? val : 'all';
                 renderAiDigitalListTable({ skipAutoScan: true, skipPaneSync: true });
             });
+        });
+        document.getElementById('aid-notif-log-toggle')?.addEventListener('click', () => {
+            const panel = document.getElementById('aid-notif-log-panel');
+            const btn = document.getElementById('aid-notif-log-toggle');
+            if (panel) {
+                const isNowOpen = panel.classList.toggle('hidden') === false;
+                btn?.classList.toggle('active', isNowOpen);
+                if (isNowOpen) renderSystemSignalNotificationLog();
+            }
+        });
+        document.getElementById('aid-notif-log-clear')?.addEventListener('click', () => {
+            try { localStorage.removeItem(SYS_SIGNAL_LOG_KEY); } catch (_) {}
+            renderSystemSignalNotificationLog();
         });
         document.getElementById('aid-list-refresh-btn')?.addEventListener('click', () => {
             requestAidNotificationPermissionOnce();
