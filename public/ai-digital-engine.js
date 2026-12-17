@@ -2112,8 +2112,8 @@
             const safeTs = (Number.isFinite(ts) && ts > 0) ? ts : nowMs;
             const normSource = normalizeLedgerSource(raw.source);
             const normInterval = String(raw.interval || '5m').toLowerCase();
-            // Purge only CLOSED historical entries outside the source's valid IST session window; NEVER delete OPEN (ACTIVE) entries!
-            if (!isOpenEntry && !isWithinLedgerSessionWindow(Math.floor(safeTs / 1000), cleanSym, normSource, normInterval)) {
+            // Purge historical entries outside the source's valid IST session window
+            if (!isWithinLedgerSessionWindow(Math.floor(safeTs / 1000), cleanSym, normSource, normInterval)) {
                 mutated = true;
                 continue;
             }
@@ -2223,10 +2223,12 @@
 
         const allValid = Array.from(byId.values())
             .filter(item => {
-                if (String(item.status || 'ACTIVE') === 'ACTIVE') return true;
                 const ts = parseLedgerEntryTimestamp(item);
-                return Number.isFinite(ts) && ts > 0 && (nowMs - ts) <= maxAgeMs &&
+                const validWindow = Number.isFinite(ts) && ts > 0 &&
                     isWithinLedgerSessionWindow(Math.floor(ts / 1000), item.symbol, item.source, item.interval || '5m');
+                if (!validWindow) return false;
+                if (String(item.status || 'ACTIVE') === 'ACTIVE') return true;
+                return (nowMs - ts) <= maxAgeMs;
             })
             .sort((a, b) => parseLedgerEntryTimestamp(b) - parseLedgerEntryTimestamp(a));
 
