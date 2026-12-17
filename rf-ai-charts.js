@@ -4392,9 +4392,13 @@
             const now = Date.now();
             const maxAgeMs = 100 * 24 * 60 * 60 * 1000;
             const valid = (Array.isArray(items) ? items : [])
-                .filter(item => item && !String(item.id || '').startsWith('seed_aid_') && (now - parseEntryTimestamp(item) <= maxAgeMs));
-            valid.sort((a, b) => parseEntryTimestamp(b) - parseEntryTimestamp(a));
-            localStorage.setItem(AID_LIST_STORAGE_KEY, JSON.stringify(valid.slice(0, 3000)));
+                .filter(item => item && !String(item.id || '').startsWith('seed_aid_') && (String(item.status || 'ACTIVE') === 'ACTIVE' || (now - parseEntryTimestamp(item) <= maxAgeMs)));
+            const openItems = valid.filter(item => String(item.status || 'ACTIVE') === 'ACTIVE');
+            const closedItems = valid.filter(item => String(item.status || 'ACTIVE') !== 'ACTIVE')
+                .sort((a, b) => parseEntryTimestamp(b) - parseEntryTimestamp(a))
+                .slice(0, Math.max(0, 3000 - openItems.length));
+            const combined = [...openItems, ...closedItems].sort((a, b) => parseEntryTimestamp(b) - parseEntryTimestamp(a));
+            localStorage.setItem(AID_LIST_STORAGE_KEY, JSON.stringify(combined));
         } catch (_) {}
     }
 

@@ -2102,20 +2102,22 @@
                 mutated = true;
                 continue;
             }
+            const normStatus = String(raw.status || 'ACTIVE');
+            const isOpenEntry = normStatus === 'ACTIVE';
             const ts = parseLedgerEntryTimestamp(raw);
-            if (!Number.isFinite(ts) || ts <= 0 || (nowMs - ts) > maxAgeMs) {
+            if (!isOpenEntry && (!Number.isFinite(ts) || ts <= 0 || (nowMs - ts) > maxAgeMs)) {
                 mutated = true;
                 continue;
             }
+            const safeTs = (Number.isFinite(ts) && ts > 0) ? ts : nowMs;
             const normSource = normalizeLedgerSource(raw.source);
             const normInterval = String(raw.interval || '5m').toLowerCase();
-            // Purge any historical entries outside the source's valid IST session window
-            if (!isWithinLedgerSessionWindow(Math.floor(ts / 1000), cleanSym, normSource, normInterval)) {
+            // Purge only CLOSED historical entries outside the source's valid IST session window; NEVER delete OPEN (ACTIVE) entries!
+            if (!isOpenEntry && !isWithinLedgerSessionWindow(Math.floor(safeTs / 1000), cleanSym, normSource, normInterval)) {
                 mutated = true;
                 continue;
             }
             const normSourceLabel = getLedgerSourceLabel(normSource);
-            const normStatus = String(raw.status || 'ACTIVE');
             const normResultText = normStatus === 'ACTIVE' ? 'OPEN' : String(raw.resultText || 'OPEN');
             const normBadgeClass = normStatus === 'ACTIVE' ? 'is-open' : String(raw.badgeClass || 'is-open');
             const normPoss = Number.isFinite(Number(raw.possibilityPct))
@@ -2133,8 +2135,8 @@
                 symbol: cleanSym,
                 scriptCode: getScriptCodeForChart(cleanSym),
                 category: isStockSymbol(cleanSym) ? 'stock' : 'index',
-                timestamp: ts,
-                createdAt: ts,
+                timestamp: safeTs,
+                createdAt: safeTs,
                 status: normStatus,
                 resultText: normResultText,
                 badgeClass: normBadgeClass,
@@ -2219,14 +2221,21 @@
             }
         }
 
-        const ledger = Array.from(byId.values())
+        const allValid = Array.from(byId.values())
             .filter(item => {
+                if (String(item.status || 'ACTIVE') === 'ACTIVE') return true;
                 const ts = parseLedgerEntryTimestamp(item);
                 return Number.isFinite(ts) && ts > 0 && (nowMs - ts) <= maxAgeMs &&
                     isWithinLedgerSessionWindow(Math.floor(ts / 1000), item.symbol, item.source, item.interval || '5m');
             })
-            .sort((a, b) => parseLedgerEntryTimestamp(b) - parseLedgerEntryTimestamp(a))
-            .slice(0, maxItems);
+            .sort((a, b) => parseLedgerEntryTimestamp(b) - parseLedgerEntryTimestamp(a));
+
+        // Always preserve ALL OPEN (ACTIVE) entries; only trim oldest closed entries if exceeding maxItems
+        const openEntries = allValid.filter(item => String(item.status || 'ACTIVE') === 'ACTIVE');
+        const closedEntries = allValid.filter(item => String(item.status || 'ACTIVE') !== 'ACTIVE');
+        const remainingSlots = Math.max(0, maxItems - openEntries.length);
+        const ledger = [...openEntries, ...closedEntries.slice(0, remainingSlots)]
+            .sort((a, b) => parseLedgerEntryTimestamp(b) - parseLedgerEntryTimestamp(a));
 
         return { ledger, mutated, notifications };
     }

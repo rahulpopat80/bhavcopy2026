@@ -1029,5 +1029,66 @@ test('AI DIGITAL LIST stores all 4 segments (AI DIGITAL, AI CHARTS, CANDLE CHART
     }
 });
 
+test('OPEN entries never falsely trigger SL_HIT from option-vs-spot mismatch and are never deleted by mergeAiDigitalLedgerRecords', () => {
+    const { shared, digital } = loadDigitalEngines();
+    const sigSec = Math.floor(Date.UTC(2026, 11, 17, 6, 0, 0) / 1000);
+
+    // SELL signal with option prices attached (optSl2=120 << spot=25000): must stay ACTIVE when spot stays between tgt1 and sl2
+    const sellSig = {
+        id: 'SELL_NO_FALSE_SL',
+        direction: 'SELL',
+        symbol: '^NSEI',
+        signalTime: sigSec,
+        entry: 25000,
+        tgt1: 24920,
+        tgt2: 24860,
+        sl1: 25050,
+        sl2: 25090,
+        optEntry: 160,
+        optTgt1: 210,
+        optTgt2: 250,
+        optSl1: 135,
+        optSl2: 120,
+        status: 'ACTIVE',
+        targetHitLevel: 0,
+        outcomeTime: null,
+        outcomePrice: null,
+        tgt2Hit: false
+    };
+    const candles = [
+        { time: sigSec, open: 25010, high: 25020, low: 24990, close: 25000 },
+        { time: sigSec + 300, open: 25000, high: 25030, low: 24950, close: 24970 }
+    ];
+    const evaluated = shared.evaluateSignalOutcome(sellSig, candles, 0, 24970);
+    assert.equal(evaluated.status, 'ACTIVE', 'Signal must stay ACTIVE (OPEN) when spot has not hit tgt1 or sl2');
+
+    // OPEN entry must survive mergeAiDigitalLedgerRecords even if aged past maxAgeMs or exceeding maxItems
+    const oldOpen = {
+        id: 'AID_OLD_OPEN_1',
+        sigId: 'AID_OLD_OPEN_1',
+        source: 'ai_digital',
+        symbol: 'NIFTY 50',
+        status: 'ACTIVE',
+        resultText: 'OPEN',
+        badgeClass: 'is-open',
+        signalTimeSec: sigSec - 200 * 24 * 60 * 60,
+        timestamp: (sigSec - 200 * 24 * 60 * 60) * 1000
+    };
+    const closedItems = Array.from({ length: 5 }, (_, idx) => ({
+        id: `AID_CLOSED_${idx}`,
+        sigId: `AID_CLOSED_${idx}`,
+        source: 'ai_digital',
+        symbol: 'NIFTY 50',
+        status: 'TARGET_HIT',
+        resultText: 'Target 1 Achieved',
+        badgeClass: 'is-target',
+        signalTimeSec: sigSec + idx * 60,
+        timestamp: (sigSec + idx * 60) * 1000
+    }));
+    const merged = digital.mergeAiDigitalLedgerRecords([oldOpen, ...closedItems], [], { nowMs: (sigSec + 600) * 1000, maxItems: 3 });
+    assert.ok(merged.ledger.some(r => r.id === 'AID_OLD_OPEN_1' && r.status === 'ACTIVE' && r.resultText === 'OPEN'), 'OPEN entry must NEVER be deleted');
+});
+
+
 
 

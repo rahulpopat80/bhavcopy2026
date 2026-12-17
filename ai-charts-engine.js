@@ -767,11 +767,10 @@
             return signal;
         }
 
-        const hasOptPrices = Number.isFinite(Number(signal.optTgt1)) && Number.isFinite(Number(signal.optSl2));
         const isBuy = signal.direction === 'BUY';
-        const tgt1 = hasOptPrices ? Number(signal.optTgt1) : (Number.isFinite(Number(signal.tgt1)) ? Number(signal.tgt1) : Number(signal.target));
-        const tgt2 = hasOptPrices ? Number(signal.optTgt2) : (Number.isFinite(Number(signal.tgt2)) ? Number(signal.tgt2) : tgt1);
-        const hardSl = hasOptPrices ? Number(signal.optSl2) : (Number.isFinite(Number(signal.sl2)) ? Number(signal.sl2) : Number(signal.sl));
+        const tgt1 = Number.isFinite(Number(signal.tgt1)) ? Number(signal.tgt1) : Number(signal.target);
+        const tgt2 = Number.isFinite(Number(signal.tgt2)) ? Number(signal.tgt2) : tgt1;
+        const hardSl = Number.isFinite(Number(signal.sl2)) ? Number(signal.sl2) : Number(signal.sl);
 
         let status = signal.status || 'ACTIVE';
         let targetHitLevel = initTargetLevel;
@@ -789,38 +788,14 @@
                 const c = candles[i];
                 if (!c || c.time <= signal.signalTime) continue;
 
-                let hitTarget1 = false;
-                let hitTarget2 = false;
-                let hitSl = false;
-
-                if (hasOptPrices) {
-                    const optOhlc = computeCandleAtmOptionOhlc(c, null, signal.symbol || '^NSEI', c.close, '');
-                    if (optOhlc) {
-                        const leg = isBuy ? optOhlc.ce : optOhlc.pe;
-                        const legHigh = leg.high;
-                        const legLow = leg.low;
-                        hitTarget1 = legHigh >= tgt1;
-                        hitTarget2 = legHigh >= tgt2;
-                        hitSl = legLow <= hardSl;
-                    } else {
-                        hitTarget1 = isBuy ? (c.close >= tgt1) : (c.close <= tgt1);
-                        hitTarget2 = isBuy ? (c.close >= tgt2) : (c.close <= tgt2);
-                        hitSl = isBuy ? (c.close <= hardSl) : (c.close >= hardSl);
-                    }
-                } else {
-                    hitTarget1 = isBuy ? (c.high >= tgt1) : (c.low <= tgt1);
-                    hitTarget2 = isBuy ? (c.high >= tgt2) : (c.low <= tgt2);
-                    hitSl = isBuy ? (c.low <= hardSl) : (c.high >= hardSl);
-                }
+                const hitTarget1 = isBuy ? (c.high >= tgt1) : (c.low <= tgt1);
+                const hitTarget2 = isBuy ? (c.high >= tgt2) : (c.low <= tgt2);
+                const hitSl = isBuy ? (c.low <= hardSl) : (c.high >= hardSl);
 
                 if (status === 'ACTIVE') {
                     if (hitTarget1 && hitSl) {
-                        const openOptPrice = hasOptPrices ? (() => {
-                            const ohlcO = computeCandleAtmOptionOhlc(c, null, signal.symbol || '^NSEI', c.open, '');
-                            return ohlcO ? (isBuy ? ohlcO.ce.open : ohlcO.pe.open) : c.open;
-                        })() : c.open;
-                        const distTarget = Math.abs(openOptPrice - tgt1);
-                        const distSl = Math.abs(openOptPrice - hardSl);
+                        const distTarget = Math.abs(c.open - tgt1);
+                        const distSl = Math.abs(c.open - hardSl);
                         if (distTarget <= distSl) {
                             status = 'TARGET_HIT';
                             targetHitLevel = hitTarget2 ? 2 : 1;
@@ -856,12 +831,8 @@
                 } else if (status === 'TARGET_HIT' && targetHitLevel === 1) {
                     if (outcomeTime !== null && c.time <= outcomeTime) continue;
                     if (hitTarget2 && hitSl) {
-                        const openOptPrice = hasOptPrices ? (() => {
-                            const ohlcO = computeCandleAtmOptionOhlc(c, null, signal.symbol || '^NSEI', c.open, '');
-                            return ohlcO ? (isBuy ? ohlcO.ce.open : ohlcO.pe.open) : c.open;
-                        })() : c.open;
-                        const distT2 = Math.abs(openOptPrice - tgt2);
-                        const distSl = Math.abs(openOptPrice - hardSl);
+                        const distT2 = Math.abs(c.open - tgt2);
+                        const distSl = Math.abs(c.open - hardSl);
                         if (distT2 <= distSl) {
                             targetHitLevel = 2;
                             tgt2Hit = true;
@@ -885,12 +856,8 @@
         }
 
         if (!stoppedAfterT1 && Number.isFinite(Number(livePrice)) && Number(livePrice) > 0) {
-            const lp = Number(livePrice);
+            const evalPrice = Number(livePrice);
             const lastBarTime = candles.length ? candles[candles.length - 1].time : signal.signalTime;
-            const evalPrice = hasOptPrices ? (() => {
-                const ohlcLive = computeCandleAtmOptionOhlc({ open: lp, high: lp, low: lp, close: lp }, null, signal.symbol || '^NSEI', lp, '');
-                return ohlcLive ? (isBuy ? ohlcLive.ce.close : ohlcLive.pe.close) : lp;
-            })() : lp;
 
             if (status === 'ACTIVE') {
                 if ((isBuy && evalPrice >= tgt1) || (!isBuy && evalPrice <= tgt1)) {
