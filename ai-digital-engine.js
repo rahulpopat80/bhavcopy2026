@@ -510,11 +510,11 @@
         const normSrc = normalizeLedgerSource(source);
         const tf = String(interval || '5m').toLowerCase();
         if (tf === '1d' || tf === '1y' || tf === '1wk' || tf === '1mo') return true;
-        if (normSrc === 'ai_charts' || normSrc === 'candle_basic' || normSrc === 'all_in_one') {
+        if (normSrc === 'ai_charts' || normSrc === 'candle_chart_basic') {
             const m = getIstMinutesOfDay(unixSec);
             if (!Number.isFinite(m) || m < 0) return false;
             const isStock = isStockSymbol(symbol);
-            // AI CHARTS / Candle Chart Basic / All-in-One Terminal capture full market hours (NSE 09:00–15:35, MCX 09:00–23:55)
+            // AI CHARTS & Candle Chart Basic capture real market candles from 09:00 AM IST (NSE 09:15–15:35, MCX 09:00–23:55)
             const startMin = 9 * 60; // 09:00 AM = 540
             const endMin = isStock ? (15 * 60 + 35) : (23 * 60 + 55);
             return m >= startMin && m <= endMin;
@@ -906,7 +906,13 @@
                     const parsed = JSON.parse(raw);
                     if (Array.isArray(parsed)) {
                         for (const item of parsed) {
-                            if (item && item.id) map.set(item.id, Object.freeze({ ...item }));
+                            if (item && item.id) {
+                                const badSameCandle = Number(item.outcomeTime) > 0 && Number(item.signalTime) > 0 && Number(item.outcomeTime) <= Number(item.signalTime);
+                                const cleanItem = badSameCandle
+                                    ? { ...item, status: 'ACTIVE', targetHitLevel: 0, outcomeTime: null, outcomePrice: null, outcomeSpotPrice: null, tgt2Hit: false }
+                                    : item;
+                                map.set(item.id, Object.freeze({ ...cleanItem }));
+                            }
                         }
                     }
                 }
@@ -1441,28 +1447,58 @@
         });
     }
 
+    function extractCleanBaseSymbolToken(rawSym) {
+        let s = String(rawSym || '').toUpperCase().trim();
+        if (!s) return '';
+        // Strip notification title prefixes like "BUY CALL (CE): " or "Target Hit (TGT 1 HIT): "
+        if (s.includes(':')) {
+            s = s.slice(s.lastIndexOf(':') + 1).trim();
+        }
+        // Strip parenthesized expiry/tags like "(29DEC2026)" or "(CE)"
+        s = s.replace(/\([^)]*\)/g, ' ').trim();
+        // Strip ISO dates or option expiry tokens like 29DEC2026 / 15DEC26
+        s = s.replace(/\b\d{4}-\d{2}-\d{2}\b/g, ' ');
+        s = s.replace(/\b\d{1,2}[A-Z]{3}\d{2,4}\b/g, ' ');
+        // Strip strike + option side like "64000 PE" or "24500 CE"
+        s = s.replace(/\b\d+(?:\.\d+)?\s*(?:CE|PE|CALL|PUT)\b/g, ' ');
+        s = s.replace(/\b(?:CE|PE|CALL|PUT|FUT|OPT)\b/g, ' ');
+        s = s.replace(/\s+/g, ' ').trim();
+        // Match multi-word indices/bullions first
+        if (/^(\^?NSEI|NIFTY\s*50|NIFTY50|NIFTY)\b/.test(s)) return 'NIFTY 50';
+        if (/^(\^?BSESN|SENSEX)\b/.test(s)) return 'SENSEX';
+        if (/^(\^?NSEBANK|BANK\s*NIFTY|BANKNIFTY)\b/.test(s)) return 'BANK NIFTY';
+        if (/^(GOLDM_INR|GOLDM|GOLD\s*MINI)\b/.test(s)) return 'GOLD MINI';
+        if (/^(GOLD_INR|GOLD)\b/.test(s)) return 'GOLD';
+        if (/^(SILVERM_INR|SILVERM|SILVER\s*MINI)\b/.test(s)) return 'SILVER MINI';
+        if (/^(SILVER_INR|SILVER)\b/.test(s)) return 'SILVER';
+        if (/^(FIN\s*NIFTY|FINNIFTY)\b/.test(s)) return 'FINNIFTY';
+        if (/^(MIDCP\s*NIFTY|MIDCPNIFTY)\b/.test(s)) return 'MIDCPNIFTY';
+        const firstToken = s.split(/\s+/)[0] || s;
+        return firstToken.replace(/\.NS$|\.BO$/i, '').replace(/^\^/, '').trim();
+    }
+
     function getStandardDisplaySymbol(rawSym) {
-        const s = String(rawSym || '').toUpperCase().trim();
-        if (s === '^NSEI' || s === 'NSEI' || s === 'NIFTY' || s === 'NIFTY50' || s === 'NIFTY 50') return 'NIFTY 50';
-        if (s === '^BSESN' || s === 'BSESN' || s === 'SENSEX') return 'SENSEX';
-        if (s === '^NSEBANK' || s === 'NSEBANK' || s === 'BANKNIFTY' || s === 'BANK NIFTY') return 'BANK NIFTY';
-        if (s === 'GOLD_INR' || s === 'GOLD') return 'GOLD';
-        if (s === 'GOLDM_INR' || s === 'GOLDM' || s === 'GOLD MINI') return 'GOLD MINI';
-        if (s === 'SILVER_INR' || s === 'SILVER') return 'SILVER';
-        if (s === 'SILVERM_INR' || s === 'SILVERM' || s === 'SILVER MINI') return 'SILVER MINI';
-        return s.replace(/\.NS$|\.BO$/i, '').replace(/^\^/, '').trim();
+        const s = extractCleanBaseSymbolToken(rawSym);
+        if (s === 'NIFTY 50' || s === 'NIFTY') return 'NIFTY 50';
+        if (s === 'SENSEX') return 'SENSEX';
+        if (s === 'BANK NIFTY' || s === 'BANKNIFTY') return 'BANK NIFTY';
+        if (s === 'GOLD') return 'GOLD';
+        if (s === 'GOLD MINI' || s === 'GOLDM') return 'GOLD MINI';
+        if (s === 'SILVER') return 'SILVER';
+        if (s === 'SILVER MINI' || s === 'SILVERM') return 'SILVER MINI';
+        return s;
     }
 
     function getScriptCodeForChart(rawSym) {
-        const s = String(rawSym || '').toUpperCase().trim();
-        if (s === '^NSEI' || s === 'NSEI' || s === 'NIFTY' || s === 'NIFTY50' || s === 'NIFTY 50') return 'NIFTY';
-        if (s === '^BSESN' || s === 'BSESN' || s === 'SENSEX') return 'SENSEX';
-        if (s === '^NSEBANK' || s === 'NSEBANK' || s === 'BANKNIFTY' || s === 'BANK NIFTY') return 'BANKNIFTY';
-        if (s === 'GOLD_INR' || s === 'GOLD') return 'GOLD';
-        if (s === 'GOLDM_INR' || s === 'GOLDM' || s === 'GOLD MINI') return 'GOLDM';
-        if (s === 'SILVER_INR' || s === 'SILVER') return 'SILVER';
-        if (s === 'SILVERM_INR' || s === 'SILVERM' || s === 'SILVER MINI') return 'SILVERM';
-        return s.replace(/\.NS$|\.BO$/i, '').replace(/^\^/, '').trim();
+        const s = extractCleanBaseSymbolToken(rawSym);
+        if (s === 'NIFTY 50' || s === 'NIFTY') return 'NIFTY';
+        if (s === 'SENSEX') return 'SENSEX';
+        if (s === 'BANK NIFTY' || s === 'BANKNIFTY') return 'BANKNIFTY';
+        if (s === 'GOLD') return 'GOLD';
+        if (s === 'GOLD MINI' || s === 'GOLDM') return 'GOLDM';
+        if (s === 'SILVER') return 'SILVER';
+        if (s === 'SILVER MINI' || s === 'SILVERM') return 'SILVERM';
+        return s;
     }
 
     function isStockSymbol(rawSym) {
@@ -1496,23 +1532,19 @@
 
     function normalizeLedgerSource(src) {
         const s = String(src || '').trim().toLowerCase();
+        if (s === 'candle_chart_basic' || s === 'candle chart basic' || s === 'candle_basic' || s === 'candlebasic' || s === 'ccb') {
+            return 'candle_chart_basic';
+        }
         if (s === 'ai_charts' || s === 'aicharts' || s === 'ai charts' || s === 'standard' || s === 'aic') {
             return 'ai_charts';
-        }
-        if (s === 'candle_basic' || s === 'candle basic' || s === 'candle_chart_basic' || s === 'strict5m' || s === 'basic' || s === 'ccb') {
-            return 'candle_basic';
-        }
-        if (s === 'all_in_one' || s === 'all-in-one' || s === 'all in one' || s === 'all-in-one terminal' || s === 'allsupertrend' || s === 'candle_chart' || s === 'tv_terminal' || s === 'aio') {
-            return 'all_in_one';
         }
         return 'ai_digital';
     }
 
     function getLedgerSourceLabel(src) {
         const norm = normalizeLedgerSource(src);
+        if (norm === 'candle_chart_basic') return 'Candle Chart Basic';
         if (norm === 'ai_charts') return 'AI CHARTS';
-        if (norm === 'candle_basic') return 'CANDLE CHART BASIC';
-        if (norm === 'all_in_one') return 'ALL-IN-ONE TERMINAL';
         return 'AI DIGITAL';
     }
 
@@ -1831,6 +1863,50 @@
             : { isPut: false, optType: 'CE', side: 'CALL', arrow: '▲', cls: 'is-call' };
     }
 
+    function parseLedgerMoneyNum(val) {
+        if (typeof val === 'number') return Number.isFinite(val) ? val : NaN;
+        const cleaned = String(val ?? '').replace(/[₹,\s]/g, '');
+        const n = Number(cleaned);
+        return Number.isFinite(n) ? n : NaN;
+    }
+
+    function extractExpiryIsoFromRecord(rec) {
+        if (!rec) return '';
+        const direct = parseLedgerExpiryToIso(rec.expiry || rec.expiryTag || '');
+        if (direct) return direct;
+        const text = `${rec.contractLabel || ''} ${rec.scriptName || ''} ${rec.title || ''}`.toUpperCase();
+        const m = text.match(/\b(\d{2}[A-Z]{3}\d{4})\b/);
+        return m ? parseLedgerExpiryToIso(m[1]) : '';
+    }
+
+    function isCorruptedCrossExpiryOptionRecord(rec) {
+        if (!rec) return false;
+        const parsed = parseContractStrikeAndType(rec.contractLabel || rec.scriptName || '', rec.direction);
+        const strike = Number(rec.optStrike) > 0 ? Number(rec.optStrike) : (Number(parsed.strike) || 0);
+        if (!(strike > 0)) return false;
+
+        const entryN = parseLedgerMoneyNum(rec.entry);
+        const tgt1N = parseLedgerMoneyNum(rec.tgt1);
+        const ltpN = parseLedgerMoneyNum(rec.liveLtp);
+        if (!Number.isFinite(entryN) || entryN <= 0) return false;
+
+        const sigSecRaw = Number(rec.signalTimeSec || rec.candleTime || 0);
+        const sigSec = sigSecRaw > 1e8 ? sigSecRaw : Math.floor((Number(rec.timestamp || rec.createdAt || 0)) / 1000);
+        const expIso = extractExpiryIsoFromRecord(rec);
+        if (!sigSec || !expIso) return false;
+
+        const sigIstDay = new Date(sigSec * 1000 + 5.5 * 3600 * 1000).toISOString().slice(0, 10);
+        const dteDays = Math.round((Date.parse(expIso) - Date.parse(sigIstDay)) / 86400000);
+        if (!(dteDays >= 3)) return false;
+
+        const minPlausibleAtm = Math.max(12, strike * 0.0012);
+        if (entryN >= minPlausibleAtm) return false;
+
+        const extremeTarget = Number.isFinite(tgt1N) && tgt1N >= entryN * 2.5;
+        const extremeLtp = Number.isFinite(ltpN) && ltpN >= entryN * 3.0;
+        return extremeTarget || extremeLtp;
+    }
+
     function resolveLedgerItemLiveLtp(item, ocData = null, liveSpotPrice = null) {
         if (!item) return { ltp: null, text: '--', isLive: false };
         const dec = Number.isFinite(Number(item.optDecimals))
@@ -1839,8 +1915,18 @@
         const hasRupee = String(item.entry || '').includes('₹') || Boolean(item.contractLabel);
         const pfx = hasRupee ? '₹' : '';
 
-        // 1) Exact Option Chain contract LTP lookup (matches entry's exact Strike + CE/PE from /api/option-chain)
-        if (ocData && Array.isArray(ocData.rows) && ocData.rows.length > 0) {
+        const itemExpIso = extractExpiryIsoFromRecord(item);
+        const ocExpIso = parseLedgerExpiryToIso(ocData?.expiry || ocData?.activeExpiry || '');
+        const isUsdChain = Boolean(ocData && String(ocData.currency || '').toUpperCase() === 'USD');
+        const hasExpiryMismatch = Boolean(
+            !isUsdChain &&
+            itemExpIso &&
+            ocExpIso &&
+            Math.abs(Date.parse(itemExpIso) - Date.parse(ocExpIso)) > 3 * 86400000
+        );
+
+        // 1) Exact Option Chain contract LTP lookup (ONLY when Option Chain expiry matches the contract's expiry)
+        if (!hasExpiryMismatch && ocData && Array.isArray(ocData.rows) && ocData.rows.length > 0) {
             const parsed = parseContractStrikeAndType(item.contractLabel, item.direction);
             const targetStrike = Number.isFinite(Number(item.optStrike)) && Number(item.optStrike) > 0
                 ? Number(item.optStrike)
@@ -1890,19 +1976,28 @@
                         isLive: true,
                         fromOc: true,
                         matchedStrike: Number(row.strike) || targetStrike || null,
-                        optType: targetType
+                        optType: targetType,
+                        ocExpiry: ocExpIso || itemExpIso || ''
                     };
                 }
             }
         }
 
-        // 2) Stored liveLtp captured on the ledger record
-        const storedLtp = Number(item.liveLtp);
-        if (Number.isFinite(storedLtp) && storedLtp > 0) {
+        // 2) Stored liveLtp captured on the ledger record (skip if clearly polluted by cross-expiry anomaly)
+        const storedLtp = parseLedgerMoneyNum(item.liveLtp);
+        const entryNum = parseLedgerMoneyNum(item.entry);
+        const corruptedStoredLtp = Boolean(
+            isCorruptedCrossExpiryOptionRecord(item) &&
+            Number.isFinite(storedLtp) &&
+            Number.isFinite(entryNum) &&
+            storedLtp >= entryNum * 3
+        );
+        if (Number.isFinite(storedLtp) && storedLtp > 0 && !corruptedStoredLtp) {
             return {
                 ltp: storedLtp,
                 text: `${pfx}${formatLedgerNumber(storedLtp, dec)}`,
-                isLive: true
+                isLive: !hasExpiryMismatch,
+                expiryMismatch: hasExpiryMismatch
             };
         }
 
@@ -1916,13 +2011,175 @@
             };
         }
 
-        // 4) Entry price fallback until OC tick arrives
+        // 4) Entry price fallback until matching-expiry OC tick arrives
         const entryFallback = String(item.entry || '').trim();
         return {
             ltp: null,
             text: entryFallback || '--',
-            isLive: false
+            isLive: false,
+            expiryMismatch: hasExpiryMismatch
         };
+    }
+
+    function parseLedgerExpiryToIso(val) {
+        if (Shared && typeof Shared.parseExpiryToIso === 'function') {
+            const sharedIso = Shared.parseExpiryToIso(val);
+            if (sharedIso) return sharedIso;
+        }
+        const s = String(val || '').trim();
+        if (!s || s === '-') return '';
+        if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
+        const compactMatch = s.toUpperCase().match(/^(\d{2})([A-Z]{3})(\d{4})$/);
+        if (compactMatch) {
+            const MONTHS = ['JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN', 'JUL', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC'];
+            const mIdx = MONTHS.indexOf(compactMatch[2]);
+            if (mIdx >= 0) {
+                return `${compactMatch[3]}-${String(mIdx + 1).padStart(2, '0')}-${compactMatch[1]}`;
+            }
+        }
+        const parsed = Date.parse(s);
+        return Number.isFinite(parsed) ? new Date(parsed).toISOString().slice(0, 10) : '';
+    }
+
+    function formatLedgerExpiryTag(expiryIso) {
+        if (Shared && typeof Shared.formatOptionExpiryTag === 'function') {
+            const sharedTag = Shared.formatOptionExpiryTag(expiryIso);
+            if (sharedTag) return sharedTag;
+        }
+        const s = String(expiryIso || '').trim();
+        const isoMatch = s.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+        if (!isoMatch) return s.toUpperCase();
+        const MONTHS = ['JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN', 'JUL', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC'];
+        const mo = MONTHS[Math.max(0, Math.min(11, Number(isoMatch[2]) - 1))] || '';
+        return `${isoMatch[3]}${mo}${isoMatch[1]}`;
+    }
+
+    function computeFallbackNearestExpiryIso(symbol, ocData, nowMs = Date.now()) {
+        if (Shared && typeof Shared.resolveCurrentMonthOptionExpiry === 'function') {
+            const code = getScriptCodeForChart(symbol);
+            return Shared.resolveCurrentMonthOptionExpiry(ocData, symbol, code, nowMs);
+        }
+        const istOffsetMs = 5.5 * 3600 * 1000;
+        const ist = new Date(Number(nowMs) + istOffsetMs);
+        const todayIso = ist.toISOString().slice(0, 10);
+        const istMinutes = ist.getUTCHours() * 60 + ist.getUTCMinutes();
+        const curYear = ist.getUTCFullYear();
+        const curMonth = ist.getUTCMonth() + 1;
+        const compact = String(symbol || '').toUpperCase().replace(/\.NS$|\.BO$/i, '').replace(/[\s_-]+/g, '').replace(/INR$/i, '');
+        const isMcx = compact.includes('GOLD') || compact.includes('SILVER');
+        const closeMin = isMcx ? 1410 : 930;
+        const isActive = (iso) => iso > todayIso || (iso === todayIso && istMinutes <= closeMin);
+        const lastDow = (yr, mo1, dow) => {
+            const d = new Date(Date.UTC(yr, mo1, 0));
+            while (d.getUTCDay() !== dow) d.setUTCDate(d.getUTCDate() - 1);
+            return d.toISOString().slice(0, 10);
+        };
+        if (isMcx) {
+            const dow = compact.includes('SILVER') ? 1 : 2;
+            const curMoIso = lastDow(curYear, curMonth, dow);
+            if (isActive(curMoIso)) return curMoIso;
+            const nm = curMonth === 12 ? 1 : curMonth + 1;
+            const ny = curMonth === 12 ? curYear + 1 : curYear;
+            return lastDow(ny, nm, dow);
+        }
+        if (compact === '^BSESN' || compact === 'BSESN' || compact === 'SENSEX') {
+            // SENSEX: Current month's last Thursday monthly expiry
+            const curMoIso = lastDow(curYear, curMonth, 4);
+            if (isActive(curMoIso)) return curMoIso;
+            const nm = curMonth === 12 ? 1 : curMonth + 1;
+            const ny = curMonth === 12 ? curYear + 1 : curYear;
+            return lastDow(ny, nm, 4);
+        }
+        // NIFTY50, BANKNIFTY, and all NSE F&O equities: Current month's last Tuesday monthly expiry
+        const curMoIso = lastDow(curYear, curMonth, 2);
+        if (isActive(curMoIso)) return curMoIso;
+        const nm = curMonth === 12 ? 1 : curMonth + 1;
+        const ny = curMonth === 12 ? curYear + 1 : curYear;
+        return lastDow(ny, nm, 2);
+    }
+
+    function resolveCanonicalScriptTicker(rawSym) {
+        const clean = extractCleanBaseSymbolToken(rawSym || '');
+        const compact = clean.replace(/[\s_-]+/g, '');
+        if (compact === 'NIFTY' || compact === 'NIFTY50' || compact === 'NSEI') return 'NIFTY50';
+        if (compact === 'BANKNIFTY' || compact === 'NSEBANK') return 'BANKNIFTY';
+        if (compact === 'SENSEX' || compact === 'BSESN') return 'SENSEX';
+        if (compact === 'GOLDM' || compact === 'GOLDMINI' || compact === 'GOLDMINR') return 'GOLDM';
+        if (compact === 'GOLD' || compact === 'GOLDINR') return 'GOLD';
+        if (compact === 'SILVERM' || compact === 'SILVERMINI' || compact === 'SILVERMINR') return 'SILVERM';
+        if (compact === 'SILVER' || compact === 'SILVERINR') return 'SILVER';
+        return compact || 'NIFTY50';
+    }
+
+    const LEDGER_LOT_SIZE_FALLBACK = Object.freeze({
+        NIFTY50: 75, NIFTY: 75, BANKNIFTY: 30, SENSEX: 20, FINNIFTY: 65, MIDCPNIFTY: 120, BANKEX: 30,
+        GOLD: 100, GOLDM: 10, SILVER: 30, SILVERM: 5,
+        RELIANCE: 500, HDFCBANK: 550, ICICIBANK: 700, SBIN: 750, TCS: 225, INFY: 400,
+        AXISBANK: 625, KOTAKBANK: 400, BAJFINANCE: 125, BHARTIARTL: 475, LT: 150, ITC: 1600,
+        MARUTI: 50, SUNPHARMA: 350, HCLTECH: 350, 'M&M': 200, TATAMOTORS: 550, TATASTEEL: 5500,
+        ADANIENT: 300, ADANIPORTS: 400, HINDALCO: 1400, JSWSTEEL: 675, TITAN: 175, WIPRO: 3000,
+        TECHM: 600, ULTRACEMCO: 50, ASIANPAINT: 250, BAJAJFINSV: 500, 'BAJAJ-AUTO': 75,
+        INDUSINDBK: 500, POWERGRID: 1800, NTPC: 1500, ONGC: 1925, COALINDIA: 1350, BPCL: 1800,
+        CIPLA: 325, DRREDDY: 625, DIVISLAB: 100, EICHERMOT: 175, GRASIM: 250, HEROMOTOCO: 150,
+        HINDUNILVR: 300, JIOFIN: 2350, NESTLEIND: 200, SBILIFE: 375, HDFCLIFE: 1100,
+        SHRIRAMFIN: 825, TRENT: 100, BEL: 2850, HAL: 150, BHEL: 2625, DLF: 825, VEDL: 1150,
+        ZOMATO: 2000, IRCTC: 875, PNB: 8000, BANKBARODA: 2925, CANBK: 6750, FEDERALBNK: 5000,
+        IDFCFIRSTB: 7500, GAIL: 4575, IOC: 4875, SAIL: 4700, NMDC: 13500, PFC: 1300, RECLTD: 1000,
+        TATAPOWER: 1350, TATACONSUM: 456, MRF: 5, BOSCHLTD: 25, PAGEIND: 15, SHREECEM: 25,
+        DIXON: 50, PERSISTENT: 100, COFORGE: 75, POLYCAB: 125, SIEMENS: 125, ABB: 125
+    });
+
+    function resolveOptionLotSize(symbol, ocData = null) {
+        if (root && root.RfOptionLotSize && typeof root.RfOptionLotSize.resolve === 'function') {
+            return root.RfOptionLotSize.resolve(symbol, ocData);
+        }
+        const ticker = resolveCanonicalScriptTicker(symbol || '');
+        const apiLot = Number(ocData?.lotSize);
+        if (Number.isFinite(apiLot) && apiLot > 1 && !['NIFTY50', 'NIFTY', 'BANKNIFTY', 'SENSEX', 'FINNIFTY', 'MIDCPNIFTY', 'BANKEX', 'GOLD', 'GOLDM', 'SILVER', 'SILVERM'].includes(ticker)) {
+            return Math.round(apiLot);
+        }
+        if (Object.prototype.hasOwnProperty.call(LEDGER_LOT_SIZE_FALLBACK, ticker)) {
+            return LEDGER_LOT_SIZE_FALLBACK[ticker];
+        }
+        if (Number.isFinite(apiLot) && apiLot > 1) return Math.round(apiLot);
+        return 100;
+    }
+
+    function formatStandardLedgerScriptName(item, fallbackExpiryTag = '') {
+        if (!item) return '';
+        const ticker = resolveCanonicalScriptTicker(item.scriptCode || item.symbol || item.contractLabel || '');
+        const expRaw = String(item.expiryTag || fallbackExpiryTag || '').trim() || formatLedgerExpiryTag(item.expiry);
+        const expClean = expRaw.toUpperCase().replace(/[^0-9A-Z]/g, '');
+        const parsed = parseContractStrikeAndType(item.contractLabel || item.scriptName || '', item.direction);
+        const strikeNum = Number(item.optStrike) > 0 ? Number(item.optStrike) : (Number(parsed.strike) || 0);
+        const strikeStr = Number.isFinite(strikeNum) && strikeNum > 0 ? String(Math.round(strikeNum)) : '';
+        const rawSide = String(item.optType || parsed.optType || '').toUpperCase().trim();
+        const side = (rawSide === 'PE' || rawSide === 'PUT')
+            ? 'PE'
+            : ((rawSide === 'CE' || rawSide === 'CALL')
+                ? 'CE'
+                : (String(item.direction || '').toUpperCase() === 'SELL' ? 'PE' : 'CE'));
+        const core = [ticker, expClean, strikeStr, side].filter(Boolean).join(' ');
+        const lotHintOc = item.ocData || (Number(item.lotSize) > 1 ? { lotSize: Number(item.lotSize) } : null);
+        const lot = resolveOptionLotSize(ticker, lotHintOc);
+        return `${core} (Lot = ${lot})`;
+    }
+
+    function resolveLedgerNearestExpiryMeta(symbol, ocData = null, candidateObj = null, nowMs = Date.now(), opts = {}) {
+        const nearestIso = computeFallbackNearestExpiryIso(symbol, ocData, nowMs);
+        const nearestTag = formatLedgerExpiryTag(nearestIso);
+
+        // Always enforce current active month's monthly expiry
+        if (opts && opts.strictNearest) {
+            return { expiry: nearestIso, expiryTag: nearestTag };
+        }
+
+        const candRaw = candidateObj && (candidateObj.expiry || candidateObj.expiryTag);
+        const candIso = parseLedgerExpiryToIso(candRaw);
+        if (candIso && nearestIso && candIso === nearestIso) {
+            return { expiry: nearestIso, expiryTag: nearestTag };
+        }
+        return { expiry: nearestIso, expiryTag: nearestTag };
     }
 
     function buildAiDigitalLedgerRecord(symbol, sig, plan, opts = {}) {
@@ -2005,16 +2262,35 @@
             : computeRawMasterSignalScore(sig, possibilityPct, aiChartsScore);
 
         const sourceLabel = getLedgerSourceLabel(source);
-        const sourcePrefix = source === 'ai_charts' ? 'AIC' : (source === 'candle_basic' ? 'CCB' : (source === 'all_in_one' ? 'AIO' : 'AID'));
+        const srcPrefix = source === 'candle_chart_basic' ? 'CCB' : (source === 'ai_charts' ? 'AIC' : 'AID');
         const rawSigId = String(sig.sigId || sig.id || '');
         const recordId = rawSigId
-            ? (rawSigId.startsWith(`${sourcePrefix}_`) ? rawSigId : (source === 'ai_digital' ? rawSigId : `${sourcePrefix}_${rawSigId}`))
-            : `${sourcePrefix}_${scriptCode}_${sec}_${sig.direction || 'BUY'}`;
+            ? (source === 'ai_digital'
+                ? rawSigId
+                : (rawSigId.startsWith(`${srcPrefix}_`) ? rawSigId : `${srcPrefix}_${rawSigId}`))
+            : `${srcPrefix}_${scriptCode}_${sec}_${sig.direction || 'BUY'}`;
 
         const outcomeTimeSec = (Number.isFinite(Number(sig.outcomeTime)) && Number(sig.outcomeTime) > 1e8)
             ? Math.round(Number(sig.outcomeTime))
             : 0;
         const exactMs = sec * 1000;
+        const expMeta = resolveLedgerNearestExpiryMeta(displaySym, opts.ocData || null, plan, nowMs, { strictNearest: true });
+        const resolvedStrike = Number.isFinite(Number(plan?.atmStrike)) && Number(plan.atmStrike) > 0
+            ? Number(plan.atmStrike)
+            : (parseContractStrikeAndType(plan?.contractLabel, sig.direction).strike || 0);
+        const resolvedOptType = (plan?.optType === 'CE' || plan?.optType === 'PE')
+            ? plan.optType
+            : (String(sig.direction || '').toUpperCase() === 'SELL' ? 'PE' : 'CE');
+        const standardContractLabel = formatStandardLedgerScriptName({
+            symbol: displaySym,
+            scriptCode,
+            expiry: expMeta.expiry,
+            expiryTag: expMeta.expiryTag,
+            optStrike: resolvedStrike,
+            optType: resolvedOptType,
+            direction: sig.direction,
+            contractLabel: plan?.contractLabel || ''
+        }, expMeta.expiryTag);
         return {
             id: recordId,
             sigId: rawSigId || recordId,
@@ -2022,7 +2298,7 @@
             sourceLabel,
             interval,
             strengthTier: String(sig.strengthTier || ''),
-            ledgerV: 4,
+            ledgerV: 5,
             signalTimeSec: sec,
             outcomeTimeSec,
             timestamp: exactMs,
@@ -2033,9 +2309,11 @@
             scriptCode,
             category: isStock ? 'stock' : 'index',
             direction: String(sig.direction || 'BUY'),
-            contractLabel: String(plan?.contractLabel || ''),
-            optStrike: Number.isFinite(Number(plan?.atmStrike)) ? Number(plan.atmStrike) : (parseContractStrikeAndType(plan?.contractLabel, sig.direction).strike || 0),
-            optType: (plan?.optType === 'CE' || plan?.optType === 'PE') ? plan.optType : (String(sig.direction || '').toUpperCase() === 'SELL' ? 'PE' : 'CE'),
+            expiry: expMeta.expiry,
+            expiryTag: expMeta.expiryTag,
+            contractLabel: standardContractLabel,
+            optStrike: resolvedStrike,
+            optType: resolvedOptType,
             optDecimals: pDec,
             liveLtp: (plan && Number.isFinite(Number(plan.liveAtmPrice)) && Number(plan.liveAtmPrice) > 0)
                 ? Number(plan.liveAtmPrice)
@@ -2102,28 +2380,34 @@
                 mutated = true;
                 continue;
             }
-            const normStatus = String(raw.status || 'ACTIVE');
-            const isOpenEntry = normStatus === 'ACTIVE';
             const ts = parseLedgerEntryTimestamp(raw);
-            if (!isOpenEntry && (!Number.isFinite(ts) || ts <= 0 || (nowMs - ts) > maxAgeMs)) {
+            if (!Number.isFinite(ts) || ts <= 0 || (nowMs - ts) > maxAgeMs) {
                 mutated = true;
                 continue;
             }
-            const safeTs = (Number.isFinite(ts) && ts > 0) ? ts : nowMs;
             const normSource = normalizeLedgerSource(raw.source);
             const normInterval = String(raw.interval || '5m').toLowerCase();
-            // Purge historical entries outside the source's valid IST session window
-            if (!isWithinLedgerSessionWindow(Math.floor(safeTs / 1000), cleanSym, normSource, normInterval)) {
+            // Purge any historical entries outside the source's valid IST session window
+            if (!isWithinLedgerSessionWindow(Math.floor(ts / 1000), cleanSym, normSource, normInterval)) {
                 mutated = true;
                 continue;
             }
             const normSourceLabel = getLedgerSourceLabel(normSource);
+            const normStatus = String(raw.status || 'ACTIVE');
             const normResultText = normStatus === 'ACTIVE' ? 'OPEN' : String(raw.resultText || 'OPEN');
             const normBadgeClass = normStatus === 'ACTIVE' ? 'is-open' : String(raw.badgeClass || 'is-open');
             const normPoss = Number.isFinite(Number(raw.possibilityPct))
                 ? Math.round(clampNum(Number(raw.possibilityPct), 0, 100))
                 : (normStatus === 'TARGET_HIT' ? 100 : (normStatus === 'SL_HIT' ? 0 : 72));
-            if (normResultText !== raw.resultText || normBadgeClass !== raw.badgeClass || raw.possibilityPct === undefined || !raw.source) {
+            const expMeta = resolveLedgerNearestExpiryMeta(cleanSym, opts.ocData || null, raw, nowMs);
+            const stdContract = formatStandardLedgerScriptName({
+                ...raw,
+                symbol: cleanSym,
+                scriptCode: getScriptCodeForChart(cleanSym),
+                expiry: expMeta.expiry,
+                expiryTag: expMeta.expiryTag
+            }, expMeta.expiryTag);
+            if (normResultText !== raw.resultText || normBadgeClass !== raw.badgeClass || raw.possibilityPct === undefined || !raw.source || raw.expiry !== expMeta.expiry || raw.expiryTag !== expMeta.expiryTag || raw.contractLabel !== stdContract) {
                 mutated = true;
             }
             const norm = {
@@ -2135,8 +2419,11 @@
                 symbol: cleanSym,
                 scriptCode: getScriptCodeForChart(cleanSym),
                 category: isStockSymbol(cleanSym) ? 'stock' : 'index',
-                timestamp: safeTs,
-                createdAt: safeTs,
+                expiry: expMeta.expiry,
+                expiryTag: expMeta.expiryTag,
+                contractLabel: stdContract,
+                timestamp: ts,
+                createdAt: ts,
                 status: normStatus,
                 resultText: normResultText,
                 badgeClass: normBadgeClass,
@@ -2148,10 +2435,8 @@
         }
 
         const trackedFields = [
-            'entry', 'tgt1', 'tgt2', 'sl1', 'sl2', 'pointsTargeted', 'maxProfitPts',
-            'contractLabel', 'optStrike', 'optType', 'optDecimals', 'liveLtp',
-            'dateStr', 'timeStr', 'status', 'resultText', 'badgeClass',
-            'isLiveOc', 'possibilityPct', 'aiChartsScore', 'masterCallScore', 'source', 'sigId', 'interval', 'outcomeTimeSec'
+            'liveLtp', 'status', 'resultText', 'badgeClass', 'outcomeTimeSec', 'contractLabel', 'expiry', 'expiryTag',
+            'entry', 'tgt1', 'tgt2', 'sl1', 'sl2', 'pointsTargeted', 'maxProfitPts', 'optStrike', 'isLiveOc'
         ];
 
         for (const rec of (Array.isArray(incomingRecords) ? incomingRecords : [])) {
@@ -2162,53 +2447,91 @@
             const recInterval = String(rec.interval || '5m').toLowerCase();
             if (!isWithinLedgerSessionWindow(Math.floor(ts / 1000), rec.symbol, recSource, recInterval)) continue;
 
-            const nk = getLedgerNaturalKey(rec);
-            const dtk = makeDtKey(rec);
-            const matchedId = byId.has(rec.id)
-                ? rec.id
+            const recExpMeta = resolveLedgerNearestExpiryMeta(rec.symbol, opts.ocData || null, rec, nowMs, { strictNearest: true });
+            const recStdContract = formatStandardLedgerScriptName({
+                ...rec,
+                expiry: recExpMeta.expiry,
+                expiryTag: recExpMeta.expiryTag
+            }, recExpMeta.expiryTag);
+            const normalizedRec = (rec.expiry === recExpMeta.expiry && rec.expiryTag === recExpMeta.expiryTag && rec.contractLabel === recStdContract)
+                ? rec
+                : { ...rec, expiry: recExpMeta.expiry, expiryTag: recExpMeta.expiryTag, contractLabel: recStdContract };
+
+            const nk = getLedgerNaturalKey(normalizedRec);
+            const dtk = makeDtKey(normalizedRec);
+            const matchedId = byId.has(normalizedRec.id)
+                ? normalizedRec.id
                 : (byNatural.get(nk) || byDateTime.get(dtk) || null);
             const existing = matchedId ? byId.get(matchedId) : null;
 
             if (!existing) {
                 mutated = true;
-                indexItem(rec);
-                notifications.push({ type: 'NEW', record: rec });
+                indexItem(normalizedRec);
+                notifications.push({ type: 'NEW', record: normalizedRec });
                 continue;
             }
 
-            const statusChanged = existing.status !== rec.status;
-            const preventDowngrade = Boolean(existing.isLiveOc && !rec.isLiveOc);
+            // Self-heal poisoned cross-expiry entries (e.g., 0-DTE weekly ₹8.38 accidentally stamped onto 29DEC2026)
+            // when a valid calibrated monthly record arrives
+            const healCorruptedPricing = Boolean(
+                isCorruptedCrossExpiryOptionRecord(existing) &&
+                !isCorruptedCrossExpiryOptionRecord(normalizedRec) &&
+                parseLedgerMoneyNum(normalizedRec.entry) >= Math.max(12, (Number(normalizedRec.optStrike || existing.optStrike) || 0) * 0.0012)
+            );
 
-            let nextRecord;
-            if (preventDowngrade) {
-                // Keep live-OC prices intact; update live status, possibility %, and AI CHARTS score
-                nextRecord = {
-                    ...existing,
-                    id: rec.id,
-                    sigId: rec.sigId || existing.sigId || rec.id,
-                    source: normalizeLedgerSource(rec.source || existing.source),
-                    sourceLabel: getLedgerSourceLabel(rec.source || existing.source),
-                    interval: rec.interval || existing.interval || '5m',
-                    signalTimeSec: rec.signalTimeSec || existing.signalTimeSec,
-                    outcomeTimeSec: rec.outcomeTimeSec || existing.outcomeTimeSec || 0,
-                    timestamp: ts,
-                    createdAt: ts,
-                    status: rec.status,
-                    resultText: rec.resultText,
-                    badgeClass: rec.badgeClass,
-                    possibilityPct: rec.possibilityPct,
-                    aiChartsScore: rec.aiChartsScore,
-                    aiChartsAligned: rec.aiChartsAligned,
-                    aiChartsTotal: rec.aiChartsTotal,
-                    masterCallScore: rec.masterCallScore,
-                    liveLtp: (Number.isFinite(Number(rec.liveLtp)) && Number(rec.liveLtp) > 0) ? Number(rec.liveLtp) : (existing.liveLtp || 0)
-                };
-            } else {
-                nextRecord = { ...rec };
-            }
+            // STRICT ENTRY IMMUTABILITY for valid records:
+            // Once a valid entry exists in AI DIGITAL LIST, NEVER modify Entry, Target 1/2, Stop Loss 1/2,
+            // Points Targeted, Possibility %, Date, Time, Timestamp, or Position!
+            // ONLY Live LTP (લાઇવ ભાવ) and Result (રીઝલ્ટ — once resolved, never reverts to OPEN) update!
+            const existingLockedTerminal = existing.status === 'SL_HIT' ||
+                (existing.status === 'TARGET_HIT' && String(existing.resultText || '').includes('2'));
+            const impossibleSameCandleOutcome = Boolean(
+                existing.status !== 'ACTIVE' &&
+                Number(existing.outcomeTimeSec) > 0 &&
+                Number(existing.signalTimeSec) > 0 &&
+                Number(existing.outcomeTimeSec) <= Number(existing.signalTimeSec)
+            );
+            const canUpdateResult = healCorruptedPricing || impossibleSameCandleOutcome || (!existingLockedTerminal && (
+                (existing.status === 'ACTIVE' && normalizedRec.status !== 'ACTIVE') ||
+                (existing.status === 'TARGET_HIT' && normalizedRec.status === 'TARGET_HIT' && String(normalizedRec.resultText || '').includes('2'))
+            ));
 
-            const changed = existing.id !== nextRecord.id ||
-                trackedFields.some(f => existing[f] !== nextRecord[f]);
+            const nextStatus = canUpdateResult ? normalizedRec.status : existing.status;
+            const nextResultText = canUpdateResult ? normalizedRec.resultText : existing.resultText;
+            const nextBadgeClass = canUpdateResult ? normalizedRec.badgeClass : existing.badgeClass;
+            const nextOutcomeSec = impossibleSameCandleOutcome
+                ? (normalizedRec.outcomeTimeSec || 0)
+                : (canUpdateResult
+                    ? (normalizedRec.outcomeTimeSec || existing.outcomeTimeSec || 0)
+                    : (existing.outcomeTimeSec || normalizedRec.outcomeTimeSec || 0));
+            const nextLiveLtp = (Number.isFinite(Number(normalizedRec.liveLtp)) && Number(normalizedRec.liveLtp) > 0)
+                ? Number(normalizedRec.liveLtp)
+                : (existing.liveLtp || 0);
+
+            const statusChanged = existing.status !== nextStatus || existing.resultText !== nextResultText;
+
+            const nextRecord = {
+                ...existing,
+                ...(healCorruptedPricing ? {
+                    entry: normalizedRec.entry,
+                    tgt1: normalizedRec.tgt1,
+                    tgt2: normalizedRec.tgt2,
+                    sl1: normalizedRec.sl1,
+                    sl2: normalizedRec.sl2,
+                    pointsTargeted: normalizedRec.pointsTargeted,
+                    maxProfitPts: normalizedRec.maxProfitPts,
+                    optStrike: normalizedRec.optStrike || existing.optStrike,
+                    contractLabel: normalizedRec.contractLabel || existing.contractLabel,
+                    isLiveOc: Boolean(normalizedRec.isLiveOc)
+                } : {}),
+                liveLtp: nextLiveLtp,
+                status: nextStatus,
+                resultText: nextResultText,
+                badgeClass: nextBadgeClass,
+                outcomeTimeSec: nextOutcomeSec
+            };
+
+            const changed = trackedFields.some(f => existing[f] !== nextRecord[f]);
 
             if (changed) {
                 mutated = true;
@@ -2216,28 +2539,23 @@
                 indexItem(nextRecord);
             }
 
-            if (statusChanged) {
+            if (statusChanged && !healCorruptedPricing && !impossibleSameCandleOutcome) {
                 notifications.push({ type: 'STATUS', record: nextRecord, prevStatus: existing.status });
             }
         }
 
-        const allValid = Array.from(byId.values())
+        const ledger = Array.from(byId.values())
             .filter(item => {
                 const ts = parseLedgerEntryTimestamp(item);
-                const validWindow = Number.isFinite(ts) && ts > 0 &&
+                return Number.isFinite(ts) && ts > 0 && (nowMs - ts) <= maxAgeMs &&
                     isWithinLedgerSessionWindow(Math.floor(ts / 1000), item.symbol, item.source, item.interval || '5m');
-                if (!validWindow) return false;
-                if (String(item.status || 'ACTIVE') === 'ACTIVE') return true;
-                return (nowMs - ts) <= maxAgeMs;
             })
-            .sort((a, b) => parseLedgerEntryTimestamp(b) - parseLedgerEntryTimestamp(a));
-
-        // Always preserve ALL OPEN (ACTIVE) entries; only trim oldest closed entries if exceeding maxItems
-        const openEntries = allValid.filter(item => String(item.status || 'ACTIVE') === 'ACTIVE');
-        const closedEntries = allValid.filter(item => String(item.status || 'ACTIVE') !== 'ACTIVE');
-        const remainingSlots = Math.max(0, maxItems - openEntries.length);
-        const ledger = [...openEntries, ...closedEntries.slice(0, remainingSlots)]
-            .sort((a, b) => parseLedgerEntryTimestamp(b) - parseLedgerEntryTimestamp(a));
+            .sort((a, b) => {
+                const diff = parseLedgerEntryTimestamp(b) - parseLedgerEntryTimestamp(a);
+                if (diff !== 0) return diff;
+                return String(b.id || '').localeCompare(String(a.id || ''));
+            })
+            .slice(0, maxItems);
 
         return { ledger, mutated, notifications };
     }
@@ -2249,6 +2567,144 @@
         if (!Number.isFinite(ts) || ts <= 0) return false;
         const ageMs = nowMs - ts;
         return ageMs >= -6 * 60 * 60 * 1000 && ageMs < AID_NEW_ENTRY_WINDOW_MS;
+    }
+
+    function normalizeSignalKeyId(rawId) {
+        return String(rawId || '')
+            .trim()
+            .replace(/^aid_(?:ai_charts|ai_digital|candle_chart_basic)_/i, '')
+            .replace(/^(?:AIC_|AID_|CCB_)/i, '')
+            .trim();
+    }
+
+    function matchSignalWithLedgerRecord(sig, record, expectedSource = '') {
+        if (!sig || !record || typeof record !== 'object') return false;
+        const recSrc = normalizeLedgerSource(record.source || record.moduleName || record.module || '');
+        const expSrc = expectedSource ? normalizeLedgerSource(expectedSource) : '';
+        if (expSrc && (record.source || record.moduleName || record.module) && recSrc !== expSrc) {
+            return false;
+        }
+        const sigDir = String(sig.direction || '').toUpperCase();
+        const recOptType = String(record.optType || '').toUpperCase();
+        const recDir = recOptType === 'PE' ? 'SELL' : (recOptType === 'CE' ? 'BUY' : String(record.direction || '').toUpperCase());
+        if (sigDir && recDir && sigDir !== recDir) return false;
+
+        const sigIdNorm = normalizeSignalKeyId(sig.id || sig.sigId);
+        const recIdNorm = normalizeSignalKeyId(record.rawSigId || record.sigId || record.signalId || record.id);
+        if (sigIdNorm && recIdNorm && sigIdNorm === recIdNorm) return true;
+
+        const sigSec = Number(sig.signalTime || sig.time || 0);
+        const recSec = Number(record.signalTimeSec || record.candleTime || (Number(record.timestampMs || record.timestamp || 0) / 1000) || 0);
+        if (sigSec > 1e8 && recSec > 1e8 && Math.abs(sigSec - recSec) <= 90) {
+            return true;
+        }
+        return false;
+    }
+
+    function buildLockedOptionPlanFromRecord(record, basePlan = null, chartSymbol = '') {
+        if (!record || typeof record !== 'object') return basePlan;
+        if (isCorruptedCrossExpiryOptionRecord(record)) return basePlan;
+
+        const optEntry = parseLedgerMoneyNum(record.optEntry ?? record.entry);
+        if (!Number.isFinite(optEntry) || optEntry <= 0) return basePlan;
+
+        const optType = (String(record.optType || '').toUpperCase() === 'PE' || String(record.direction || '').toUpperCase() === 'SELL')
+            ? 'PE'
+            : (String(record.optType || '').toUpperCase() === 'CE' ? 'CE' : (basePlan?.optType || 'CE'));
+        const direction = optType === 'PE' ? 'SELL' : 'BUY';
+
+        const symRaw = record.scriptCode || record.symbolCode || record.symbol || basePlan?.optBaseName || chartSymbol || 'NIFTY';
+        const scriptCode = getScriptCodeForChart(symRaw) || basePlan?.optBaseName || 'NIFTY';
+        const hasDecimalEntry = /\.\d{1,2}$/.test(String(record.optEntry ?? record.entry ?? '').replace(/[₹,\s]/g, ''));
+        const optDecimals = Number.isFinite(Number(record.optDecimals))
+            ? Number(record.optDecimals)
+            : (hasDecimalEntry ? 2 : (Number.isFinite(Number(basePlan?.optDecimals)) ? Number(basePlan.optDecimals) : getPrecisionForSymbol(chartSymbol || scriptCode)));
+
+        const parsedContract = parseContractStrikeAndType(record.contractLabel || record.scriptName || '', direction);
+        const atmStrike = Number(record.optStrike) > 0
+            ? Number(record.optStrike)
+            : (parsedContract.strike > 0 ? parsedContract.strike : (Number(basePlan?.atmStrike) || 0));
+
+        const expiryIso = String(record.expiry || basePlan?.expiry || '').trim();
+        const expMeta = resolveLedgerNearestExpiryMeta(scriptCode, null, record, Date.now(), { strictNearest: true });
+        const expiryTag = String(record.expiryTag || basePlan?.expiryTag || expMeta.expiryTag || '').trim().toUpperCase();
+        const effLotHint = Number(basePlan?.lotSize) > 1
+            ? { lotSize: Number(basePlan.lotSize) }
+            : (Number(record.lotSize) > 1 ? { lotSize: Number(record.lotSize) } : null);
+        const lotSize = resolveOptionLotSize(scriptCode, effLotHint);
+        const stdContract = formatStandardLedgerScriptName({
+            ...record,
+            symbol: record.symbol || scriptCode,
+            scriptCode,
+            optStrike: atmStrike,
+            optType,
+            direction,
+            expiry: expiryIso || expMeta.expiry,
+            expiryTag,
+            lotSize
+        }, expiryTag);
+
+        const roundP = (val) => {
+            const p = optDecimals === 0 ? 1 : Math.pow(10, optDecimals);
+            return Math.round(val * p) / p;
+        };
+
+        const rawT1 = parseLedgerMoneyNum(record.optTgt1 ?? record.tgt1 ?? record.target1);
+        const rawT2 = parseLedgerMoneyNum(record.optTgt2 ?? record.tgt2 ?? record.target2);
+        const rawS1 = parseLedgerMoneyNum(record.optSl1 ?? record.sl1);
+        const rawS2 = parseLedgerMoneyNum(record.optSl2 ?? record.sl2);
+
+        const rEntry = roundP(optEntry);
+        const stepMin = optDecimals === 0 ? 1 : 0.5;
+        const rT1 = Number.isFinite(rawT1) && rawT1 > rEntry ? roundP(rawT1) : (Number.isFinite(Number(basePlan?.optTgt1)) && Number(basePlan.optTgt1) > rEntry ? roundP(Number(basePlan.optTgt1)) : roundP(rEntry + Math.max(2, rEntry * 0.08)));
+        const rT2 = Number.isFinite(rawT2) && rawT2 >= rT1 ? roundP(rawT2) : (Number.isFinite(Number(basePlan?.optTgt2)) && Number(basePlan.optTgt2) >= rT1 ? roundP(Number(basePlan.optTgt2)) : roundP(rT1 + Math.max(stepMin * 2, rT1 - rEntry)));
+        const rS1 = Number.isFinite(rawS1) && rawS1 > 0 && rawS1 < rEntry ? roundP(rawS1) : (Number.isFinite(Number(basePlan?.optSl1)) && Number(basePlan.optSl1) > 0 && Number(basePlan.optSl1) < rEntry ? roundP(Number(basePlan.optSl1)) : roundP(Math.max(stepMin, rEntry - Math.max(2, rEntry * 0.08))));
+        const rS2 = Number.isFinite(rawS2) && rawS2 > 0 && rawS2 <= rS1 ? roundP(rawS2) : (Number.isFinite(Number(basePlan?.optSl2)) && Number(basePlan.optSl2) > 0 && Number(basePlan.optSl2) <= rS1 ? roundP(Number(basePlan.optSl2)) : roundP(Math.max(stepMin, rS1 - Math.max(stepMin * 2, rEntry - rS1))));
+
+        const optPts1 = Math.max(1, Math.round(rT1 - rEntry));
+        const optPts2 = Math.max(optPts1, Math.round(rT2 - rEntry));
+
+        return {
+            ...(basePlan || {}),
+            optType,
+            atmStrike: atmStrike || (basePlan?.atmStrike || 0),
+            strikeStep: basePlan?.strikeStep || 50,
+            optBaseName: basePlan?.optBaseName || resolveCanonicalScriptTicker(scriptCode),
+            lotSize: lotSize || basePlan?.lotSize || 0,
+            contractLabel: stdContract || basePlan?.contractLabel || `${scriptCode} ${atmStrike || ''} ${optType}`.trim(),
+            expiry: expiryIso || expMeta.expiry || '',
+            expiryTag,
+            isLiveOc: true,
+            isLockedRecordPlan: true,
+            optDecimals,
+            optEntry: rEntry,
+            optTgt1: rT1,
+            optTgt2: rT2,
+            optSl1: rS1,
+            optSl2: rS2,
+            optPts1,
+            optPts2,
+            liveAtmPrice: basePlan?.liveAtmPrice || rEntry
+        };
+    }
+
+    function resolveRecordSignalStatusOverride(record) {
+        if (!record || typeof record !== 'object') return null;
+        const txt = String(record.resultText || record.status || '').toUpperCase().trim();
+        if (!txt) return null;
+        if (txt.includes('TGT 2') || txt.includes('TARGET 2') || record.tgt2Hit || Number(record.targetHitLevel) >= 2) {
+            return { status: 'TARGET_HIT', targetHitLevel: 2, tgt2Hit: true };
+        }
+        if (txt.includes('TGT') || txt.includes('TARGET')) {
+            return { status: 'TARGET_HIT', targetHitLevel: 1, tgt2Hit: false };
+        }
+        if (txt.includes('SL 2') || txt.includes('STOP LOSS 2') || record.sl2Hit || Number(record.slHitLevel) >= 2) {
+            return { status: 'SL_HIT', slHitLevel: 2, sl2Hit: true };
+        }
+        if (txt.includes('SL') || txt.includes('STOP')) {
+            return { status: 'SL_HIT', slHitLevel: 1, sl2Hit: false };
+        }
+        return null;
     }
 
     const api = {
@@ -2294,6 +2750,14 @@
         parseContractStrikeAndType,
         resolveLedgerCallPutMeta,
         resolveLedgerItemLiveLtp,
+        isCorruptedCrossExpiryOptionRecord,
+        resolveLedgerNearestExpiryMeta,
+        resolveCanonicalScriptTicker,
+        resolveOptionLotSize,
+        formatStandardLedgerScriptName,
+        matchSignalWithLedgerRecord,
+        buildLockedOptionPlanFromRecord,
+        resolveRecordSignalStatusOverride,
         buildAiDigitalLedgerRecord,
         mergeAiDigitalLedgerRecords
     };

@@ -106,6 +106,78 @@
         return er;
     }
 
+    /**
+     * Wilder's Average Directional Index ADX(14) + +DI(14) + -DI(14).
+     */
+    function computeADX(candles, period = 14) {
+        const n = Array.isArray(candles) ? candles.length : 0;
+        const adx = new Array(n).fill(null);
+        const plusDi = new Array(n).fill(null);
+        const minusDi = new Array(n).fill(null);
+        const p = Math.max(2, Math.floor(Number(period) || 14));
+        if (n < p * 2) return { adx, plusDi, minusDi };
+
+        const tr = new Array(n).fill(0);
+        const pdm = new Array(n).fill(0);
+        const mdm = new Array(n).fill(0);
+
+        for (let i = 1; i < n; i++) {
+            const c = candles[i];
+            const prev = candles[i - 1];
+            const upMove = c.high - prev.high;
+            const downMove = prev.low - c.low;
+            pdm[i] = (upMove > downMove && upMove > 0) ? upMove : 0;
+            mdm[i] = (downMove > upMove && downMove > 0) ? downMove : 0;
+            tr[i] = Math.max(
+                c.high - c.low,
+                Math.abs(c.high - prev.close),
+                Math.abs(c.low - prev.close)
+            );
+        }
+
+        let trSum = 0;
+        let pdmSum = 0;
+        let mdmSum = 0;
+        for (let i = 1; i <= p; i++) {
+            trSum += tr[i];
+            pdmSum += pdm[i];
+            mdmSum += mdm[i];
+        }
+
+        const dx = new Array(n).fill(null);
+        for (let i = p; i < n; i++) {
+            if (i > p) {
+                trSum = trSum - (trSum / p) + tr[i];
+                pdmSum = pdmSum - (pdmSum / p) + pdm[i];
+                mdmSum = mdmSum - (mdmSum / p) + mdm[i];
+            }
+            if (trSum > 0) {
+                const pdi = 100 * (pdmSum / trSum);
+                const mdi = 100 * (mdmSum / trSum);
+                plusDi[i] = pdi;
+                minusDi[i] = mdi;
+                const diSum = pdi + mdi;
+                dx[i] = diSum > 0 ? (100 * Math.abs(pdi - mdi) / diSum) : 0;
+            } else {
+                plusDi[i] = 0;
+                minusDi[i] = 0;
+                dx[i] = 0;
+            }
+        }
+
+        const firstAdxIdx = p * 2 - 1;
+        if (firstAdxIdx < n) {
+            let dxAcc = 0;
+            for (let i = p; i <= firstAdxIdx; i++) dxAcc += Number(dx[i]) || 0;
+            adx[firstAdxIdx] = dxAcc / p;
+            for (let i = firstAdxIdx + 1; i < n; i++) {
+                adx[i] = ((adx[i - 1] * (p - 1)) + (Number(dx[i]) || 0)) / p;
+            }
+        }
+
+        return { adx, plusDi, minusDi };
+    }
+
     function computeSupertrend(candles, length = 7, factor = 2) {
         const n = candles.length;
         const line = new Array(n).fill(null);
@@ -318,7 +390,22 @@
                     if (Array.isArray(parsed)) {
                         for (const item of parsed) {
                             if (item && item.id) {
-                                map.set(item.id, Object.freeze({ ...item }));
+                                const badSameCandle = Number(item.outcomeTime) > 0 && Number(item.signalTime) > 0 && Number(item.outcomeTime) <= Number(item.signalTime);
+                                const needsOutcomeReval = badSameCandle || (!item.outcomeFixV7 && item.status && item.status !== 'ACTIVE');
+                                const cleanItem = needsOutcomeReval
+                                    ? {
+                                        ...item,
+                                        status: 'ACTIVE',
+                                        targetHitLevel: 0,
+                                        outcomeTime: null,
+                                        outcomePrice: null,
+                                        outcomeSpotPrice: null,
+                                        tgt2Hit: false,
+                                        isSyntheticPreOcOpt: true,
+                                        outcomeFixV7: true
+                                    }
+                                    : item;
+                                map.set(item.id, Object.freeze({ ...cleanItem }));
                             }
                         }
                     }
@@ -755,11 +842,19 @@
      */
     function evaluateSignalOutcome(signal, candles, signalIdx, livePrice = null) {
         if (!signal) return signal;
-        const initTargetLevel = Number.isFinite(Number(signal.targetHitLevel))
-            ? Number(signal.targetHitLevel)
-            : (signal.tgt2Hit ? 2 : (signal.status === 'TARGET_HIT' ? 1 : 0));
+        const hadImpossibleSameCandle = (
+            (signal.status === 'SL_HIT' || signal.status === 'TARGET_HIT') &&
+            Number(signal.outcomeTime) > 0 &&
+            Number(signal.signalTime) > 0 &&
+            Number(signal.outcomeTime) <= Number(signal.signalTime)
+        );
+        const initTargetLevel = hadImpossibleSameCandle
+            ? 0
+            : (Number.isFinite(Number(signal.targetHitLevel))
+                ? Number(signal.targetHitLevel)
+                : (signal.tgt2Hit ? 2 : (signal.status === 'TARGET_HIT' ? 1 : 0)));
 
-        const hasOutcomeCoords = Number.isFinite(Number(signal.outcomeTime)) && Number.isFinite(Number(signal.outcomePrice));
+        const hasOutcomeCoords = !hadImpossibleSameCandle && Number.isFinite(Number(signal.outcomeTime)) && Number.isFinite(Number(signal.outcomePrice));
         // Once SL_HIT or Target 2 is achieved (and outcome coordinates are recorded), outcome is permanently final.
         // If Target 1 was achieved earlier, still allow chronological scan to upgrade to Target 2 Achieved
         // (and NEVER downgrade a locked Target 1 back to SL_HIT).
@@ -767,16 +862,18 @@
             return signal;
         }
 
+        const hasOptPrices = Number.isFinite(Number(signal.optTgt1)) && Number.isFinite(Number(signal.optSl2)) && !signal.isSyntheticPreOcOpt;
         const isBuy = signal.direction === 'BUY';
-        const tgt1 = Number.isFinite(Number(signal.tgt1)) ? Number(signal.tgt1) : Number(signal.target);
-        const tgt2 = Number.isFinite(Number(signal.tgt2)) ? Number(signal.tgt2) : tgt1;
-        const hardSl = Number.isFinite(Number(signal.sl2)) ? Number(signal.sl2) : Number(signal.sl);
+        const tgt1 = hasOptPrices ? Number(signal.optTgt1) : (Number.isFinite(Number(signal.tgt1)) ? Number(signal.tgt1) : Number(signal.target));
+        const tgt2 = hasOptPrices ? Number(signal.optTgt2) : (Number.isFinite(Number(signal.tgt2)) ? Number(signal.tgt2) : tgt1);
+        const hardSl = hasOptPrices ? Number(signal.optSl2) : (Number.isFinite(Number(signal.sl2)) ? Number(signal.sl2) : Number(signal.sl));
 
-        let status = signal.status || 'ACTIVE';
+        let status = hadImpossibleSameCandle ? 'ACTIVE' : (signal.status || 'ACTIVE');
         let targetHitLevel = initTargetLevel;
-        let outcomeTime = signal.outcomeTime ?? null;
-        let outcomePrice = signal.outcomePrice ?? null;
-        let tgt2Hit = Boolean(signal.tgt2Hit || targetHitLevel >= 2);
+        let outcomeTime = hadImpossibleSameCandle ? null : (signal.outcomeTime ?? null);
+        let outcomePrice = hadImpossibleSameCandle ? null : (signal.outcomePrice ?? null);
+        let outcomeSpotPrice = hadImpossibleSameCandle ? null : (signal.outcomeSpotPrice ?? null);
+        let tgt2Hit = Boolean(!hadImpossibleSameCandle && (signal.tgt2Hit || targetHitLevel >= 2));
 
         const startIdx = Number.isFinite(signalIdx) && signalIdx >= 0
             ? signalIdx + 1
@@ -788,20 +885,45 @@
                 const c = candles[i];
                 if (!c || c.time <= signal.signalTime) continue;
 
-                const hitTarget1 = isBuy ? (c.high >= tgt1) : (c.low <= tgt1);
-                const hitTarget2 = isBuy ? (c.high >= tgt2) : (c.low <= tgt2);
-                const hitSl = isBuy ? (c.low <= hardSl) : (c.high >= hardSl);
+                let hitTarget1 = false;
+                let hitTarget2 = false;
+                let hitSl = false;
+
+                if (hasOptPrices) {
+                    const optOhlc = computeCandleAtmOptionOhlc(c, null, signal.symbol || '^NSEI', c.close, '');
+                    if (optOhlc) {
+                        const leg = isBuy ? optOhlc.ce : optOhlc.pe;
+                        const legHigh = leg.high;
+                        const legLow = leg.low;
+                        hitTarget1 = legHigh >= tgt1;
+                        hitTarget2 = legHigh >= tgt2;
+                        hitSl = legLow <= hardSl;
+                    } else {
+                        hitTarget1 = isBuy ? (c.close >= tgt1) : (c.close <= tgt1);
+                        hitTarget2 = isBuy ? (c.close >= tgt2) : (c.close <= tgt2);
+                        hitSl = isBuy ? (c.close <= hardSl) : (c.close >= hardSl);
+                    }
+                } else {
+                    hitTarget1 = isBuy ? (c.high >= tgt1) : (c.low <= tgt1);
+                    hitTarget2 = isBuy ? (c.high >= tgt2) : (c.low <= tgt2);
+                    hitSl = isBuy ? (c.low <= hardSl) : (c.high >= hardSl);
+                }
 
                 if (status === 'ACTIVE') {
                     if (hitTarget1 && hitSl) {
-                        const distTarget = Math.abs(c.open - tgt1);
-                        const distSl = Math.abs(c.open - hardSl);
+                        const openOptPrice = hasOptPrices ? (() => {
+                            const ohlcO = computeCandleAtmOptionOhlc(c, null, signal.symbol || '^NSEI', c.open, '');
+                            return ohlcO ? (isBuy ? ohlcO.ce.open : ohlcO.pe.open) : c.open;
+                        })() : c.open;
+                        const distTarget = Math.abs(openOptPrice - tgt1);
+                        const distSl = Math.abs(openOptPrice - hardSl);
                         if (distTarget <= distSl) {
                             status = 'TARGET_HIT';
                             targetHitLevel = hitTarget2 ? 2 : 1;
                             tgt2Hit = targetHitLevel === 2;
                             outcomeTime = c.time;
                             outcomePrice = tgt2Hit ? tgt2 : tgt1;
+                            outcomeSpotPrice = hasOptPrices ? (isBuy ? c.high : c.low) : outcomePrice;
                             if (tgt2Hit) break;
                             stoppedAfterT1 = true;
                             break;
@@ -811,6 +933,7 @@
                             tgt2Hit = false;
                             outcomeTime = c.time;
                             outcomePrice = hardSl;
+                            outcomeSpotPrice = hasOptPrices ? (isBuy ? c.low : c.high) : outcomePrice;
                             break;
                         }
                     } else if (hitTarget1) {
@@ -819,6 +942,7 @@
                         tgt2Hit = targetHitLevel === 2;
                         outcomeTime = c.time;
                         outcomePrice = tgt2Hit ? tgt2 : tgt1;
+                        outcomeSpotPrice = hasOptPrices ? (isBuy ? c.high : c.low) : outcomePrice;
                         if (tgt2Hit) break;
                     } else if (hitSl) {
                         status = 'SL_HIT';
@@ -826,18 +950,24 @@
                         tgt2Hit = false;
                         outcomeTime = c.time;
                         outcomePrice = hardSl;
+                        outcomeSpotPrice = hasOptPrices ? (isBuy ? c.low : c.high) : outcomePrice;
                         break;
                     }
                 } else if (status === 'TARGET_HIT' && targetHitLevel === 1) {
                     if (outcomeTime !== null && c.time <= outcomeTime) continue;
                     if (hitTarget2 && hitSl) {
-                        const distT2 = Math.abs(c.open - tgt2);
-                        const distSl = Math.abs(c.open - hardSl);
+                        const openOptPrice = hasOptPrices ? (() => {
+                            const ohlcO = computeCandleAtmOptionOhlc(c, null, signal.symbol || '^NSEI', c.open, '');
+                            return ohlcO ? (isBuy ? ohlcO.ce.open : ohlcO.pe.open) : c.open;
+                        })() : c.open;
+                        const distT2 = Math.abs(openOptPrice - tgt2);
+                        const distSl = Math.abs(openOptPrice - hardSl);
                         if (distT2 <= distSl) {
                             targetHitLevel = 2;
                             tgt2Hit = true;
                             outcomeTime = c.time;
                             outcomePrice = tgt2;
+                            outcomeSpotPrice = hasOptPrices ? (isBuy ? c.high : c.low) : outcomePrice;
                         }
                         stoppedAfterT1 = true;
                         break;
@@ -846,6 +976,7 @@
                         tgt2Hit = true;
                         outcomeTime = c.time;
                         outcomePrice = tgt2;
+                        outcomeSpotPrice = hasOptPrices ? (isBuy ? c.high : c.low) : outcomePrice;
                         break;
                     } else if (hitSl) {
                         stoppedAfterT1 = true;
@@ -855,9 +986,13 @@
             }
         }
 
-        if (!stoppedAfterT1 && Number.isFinite(Number(livePrice)) && Number(livePrice) > 0) {
-            const evalPrice = Number(livePrice);
-            const lastBarTime = candles.length ? candles[candles.length - 1].time : signal.signalTime;
+        const lastBarTime = candles.length ? candles[candles.length - 1].time : 0;
+        if (!stoppedAfterT1 && lastBarTime > signal.signalTime && Number.isFinite(Number(livePrice)) && Number(livePrice) > 0) {
+            const lp = Number(livePrice);
+            const evalPrice = hasOptPrices ? (() => {
+                const ohlcLive = computeCandleAtmOptionOhlc({ open: lp, high: lp, low: lp, close: lp }, null, signal.symbol || '^NSEI', lp, '');
+                return ohlcLive ? (isBuy ? ohlcLive.ce.close : ohlcLive.pe.close) : lp;
+            })() : lp;
 
             if (status === 'ACTIVE') {
                 if ((isBuy && evalPrice >= tgt1) || (!isBuy && evalPrice <= tgt1)) {
@@ -867,12 +1002,14 @@
                     tgt2Hit = hitT2;
                     outcomeTime = lastBarTime;
                     outcomePrice = hitT2 ? tgt2 : tgt1;
+                    outcomeSpotPrice = lp;
                 } else if ((isBuy && evalPrice <= hardSl) || (!isBuy && evalPrice >= hardSl)) {
                     status = 'SL_HIT';
                     targetHitLevel = 0;
                     tgt2Hit = false;
                     outcomeTime = lastBarTime;
                     outcomePrice = hardSl;
+                    outcomeSpotPrice = lp;
                 }
             } else if (status === 'TARGET_HIT' && targetHitLevel === 1) {
                 if ((isBuy && evalPrice >= tgt2) || (!isBuy && evalPrice <= tgt2)) {
@@ -880,11 +1017,12 @@
                     tgt2Hit = true;
                     outcomeTime = lastBarTime;
                     outcomePrice = tgt2;
+                    outcomeSpotPrice = lp;
                 }
             }
         }
 
-        if (status === signal.status && targetHitLevel === initTargetLevel && tgt2Hit === Boolean(signal.tgt2Hit)) {
+        if (status === signal.status && targetHitLevel === initTargetLevel && tgt2Hit === Boolean(signal.tgt2Hit) && outcomeSpotPrice === (signal.outcomeSpotPrice ?? null)) {
             return signal;
         }
         return Object.freeze({
@@ -893,6 +1031,7 @@
             targetHitLevel,
             outcomeTime,
             outcomePrice,
+            outcomeSpotPrice,
             tgt2Hit
         });
     }
@@ -1206,6 +1345,8 @@
                 movePotential: targetPlan.movePotential,
                 confidence: bestScore,
                 reasons: Object.freeze(reasons.slice(0, 4)),
+                isSyntheticPreOcOpt: true,
+                outcomeFixV7: true,
                 status: 'ACTIVE',
                 targetHitLevel: 0,
                 outcomeTime: null,
@@ -1283,6 +1424,502 @@
         return {
             signals: evaluatedSignals,
             markers: [], // Keep candlestick chart completely clean of arrow clutter
+            compositeBias,
+            indicators: ind,
+            effectiveBand,
+            stats: {
+                total: evaluatedSignals.length,
+                targetHit,
+                slHit,
+                active,
+                winRate,
+                netPts: roundPrice(netPts, decimals)
+            }
+        };
+    }
+
+    /**
+     * Candle Chart Basic Strategy Engine (Rahul's Indicator: Supertrend + EMA Cross +
+    /**
+     * Segment-specific SuperTrend parameters for Candle Chart:
+     *   - Bank Nifty & Sensex        -> ATR Length 10, Multiplier 2
+     *   - Nifty 50                   -> ATR Length 7,  Multiplier 2
+     *   - MCX Silver Mini & Gold Mini-> ATR Length 7,  Multiplier 2
+     *   - NSE High-Beta Stocks       -> ATR Length 10, Multiplier 2
+     */
+    function getSegmentSupertrendConfig(symbol) {
+        const s = String(symbol || '^NSEI').trim().toUpperCase();
+        const isNifty50 = s === '^NSEI' || s === 'NSEI' || s === 'NIFTY' || s === 'NIFTY 50' || s === 'NIFTY50';
+        if (isNifty50) {
+            return { length: 7, factor: 2, segment: 'NIFTY50', label: 'ST(7,2)' };
+        }
+        if (isGoldOrSilverInrSymbol(s)) {
+            return { length: 7, factor: 2, segment: 'MCX_BULLION', label: 'ST(7,2)' };
+        }
+        const isBankNiftyOrSensex = s === '^NSEBANK' || s === 'NSEBANK' || s === 'BANKNIFTY' || s === 'BANK NIFTY' ||
+            s === '^BSESN' || s === 'BSESN' || s === 'SENSEX' || s === 'BSE SENSEX';
+        if (isBankNiftyOrSensex) {
+            return { length: 10, factor: 2, segment: 'BANKNIFTY_SENSEX', label: 'ST(10,2)' };
+        }
+        return { length: 10, factor: 2, segment: 'NSE_STOCK', label: 'ST(10,2)' };
+    }
+
+    function getSegmentOptionTargetBand(symbol) {
+        const s = String(symbol || '').trim().toUpperCase();
+        if (s === '^NSEI' || s === 'NSEI' || s === 'NIFTY' || s === 'NIFTY 50' || s === 'NIFTY50') {
+            return { minOptPts: 40, maxOptPts: 60 };
+        }
+        if (s === '^NSEBANK' || s === 'NSEBANK' || s === 'BANKNIFTY' || s === 'BANK NIFTY' ||
+            s === '^BSESN' || s === 'BSESN' || s === 'SENSEX' || s === 'BSE SENSEX') {
+            return { minOptPts: 60, maxOptPts: 100 };
+        }
+        return null;
+    }
+
+    /**
+     * Candle Chart Basic Strategy Engine (5-Minute Timeframe):
+     *   1. Segment-specific SuperTrend: (10,2) for Bank Nifty, Sensex & NSE Stocks; (7,2) for Nifty 50 & MCX Gold/Silver Mini.
+     *   2. Primary VWAP Filter: CALL only when 5m_Close > VWAP & SuperTrend Green; PUT only when 5m_Close < VWAP & SuperTrend Red.
+     *   3. ADX(14) > 22 Momentum Gate: strictly blocks sideways chop (ADX < 20 / <= 22).
+     *   4. Immediate Trigger on First Qualifying Closed Green (CE) / Red (PE) Candle + larger chart arrows.
+     *   5. Stop Loss anchored to SuperTrend line / Entry Candle Low(Call) or High(Put) with 1:2 & 1:3 R:R targets
+     *      (Bank Nifty/Sensex ATM: 60–100 pts, Nifty 50 ATM: 40–60 pts).
+     */
+    function generateCandleChartBasicSignals(candles, options = {}) {
+        const symbol = String(options.symbol || '^NSEI').toUpperCase();
+        const segSt = getSegmentSupertrendConfig(symbol);
+        const segOptBand = getSegmentOptionTargetBand(symbol);
+
+        const emptyResult = {
+            signals: [],
+            markers: [],
+            segmentSupertrend: segSt,
+            compositeBias: {
+                direction: 'NEUTRAL',
+                strengthTier: 'Neutral',
+                strengthCode: 'NEUTRAL',
+                tierLevel: 'neutral',
+                score: 0
+            },
+            indicators: {
+                ema20: [],
+                ema60: [],
+                supertrend: { line: [], dir: [] },
+                vwap: [],
+                bb: { upper: [], middle: [], lower: [] },
+                volAvg: [],
+                pivots: null,
+                atr: [],
+                rsi: [],
+                er: [],
+                adx: { adx: [], plusDi: [], minusDi: [] }
+            },
+            stats: { total: 0, targetHit: 0, slHit: 0, active: 0, winRate: 0, netPts: 0 }
+        };
+
+        if (!Array.isArray(candles) || candles.length < 15) {
+            return emptyResult;
+        }
+
+        const interval = String(options.interval || '5m');
+        const effectiveBand = getEffectiveProfitBand(symbol, options.minProfitPts, options.maxProfitPts);
+        const minProfitPts = effectiveBand.minProfitPts;
+        const maxProfitPts = effectiveBand.maxProfitPts;
+        const isCommodityBand = effectiveBand.isCommodityBand;
+        const decimals = Number.isFinite(Number(options.decimals))
+            ? Number(options.decimals)
+            : getPrecisionForSymbol(symbol);
+        const livePrice = Number.isFinite(Number(options.livePrice)) ? Number(options.livePrice) : null;
+        const excludeLastBar = options.excludeLastBar !== false;
+        const useLocalStorage = options.useLocalStorage !== false;
+
+        const indCfg = options.indicatorConfig || {};
+        const emaShortLen = Math.max(2, Math.min(200, Number(indCfg.emaCross?.shortLength) || 20));
+        const emaLongLen = Math.max(3, Math.min(400, Number(indCfg.emaCross?.longLength) || 60));
+        const useManualSt = Boolean(indCfg.supertrend?.manualOverride === true);
+        const stLen = useManualSt
+            ? Math.max(2, Math.min(100, Number(indCfg.supertrend?.length) || segSt.length))
+            : segSt.length;
+        const stMult = useManualSt
+            ? Math.max(0.5, Math.min(15, Number(indCfg.supertrend?.factor) || segSt.factor))
+            : segSt.factor;
+        const adxLen = Math.max(2, Math.min(50, Number(indCfg.adx?.length) || 14));
+        const adxThreshold = Number.isFinite(Number(indCfg.adx?.threshold))
+            ? Math.max(10, Math.min(60, Number(indCfg.adx.threshold)))
+            : 22;
+        const bbLen = Math.max(2, Math.min(200, Number(indCfg.bb?.length) || 20));
+        const bbMult = Math.max(0.5, Math.min(6, Number(indCfg.bb?.mult) || 2));
+        const rahulCfg = indCfg.rahulSetup || {};
+        const signalMode = rahulCfg.signalMode === 'strict5m' ? 'strict5m' : 'allSupertrend';
+        const maxCandlePts = Number.isFinite(Number(rahulCfg.maxCandlePts)) && Number(rahulCfg.maxCandlePts) > 0
+            ? Number(rahulCfg.maxCandlePts)
+            : 75;
+        const startTimeMin = Number.isFinite(Number(rahulCfg.startTimeMin)) ? Number(rahulCfg.startTimeMin) : 570;
+        const endTimeMin = Number.isFinite(Number(rahulCfg.endTimeMin)) ? Number(rahulCfg.endTimeMin) : 900;
+
+        const closes = candles.map(c => c.close);
+        const atrArr = computeATR(candles, 14);
+        const ind = {
+            ema20: computeEMA(closes, emaShortLen),
+            ema60: computeEMA(closes, emaLongLen),
+            supertrend: computeSupertrend(candles, stLen, stMult),
+            vwap: computeSessionVWAP(candles),
+            bb: computeBollingerBands(candles, bbLen, bbMult),
+            volAvg: computeVolumeSMA(candles, 20),
+            pivots: computeStandardPivots(candles),
+            atr: atrArr,
+            atrAvg20: computeATRBaseline(atrArr, 20),
+            rsi: computeRSI(closes, 14),
+            er: computeEfficiencyRatio(closes, 10),
+            adx: computeADX(candles, adxLen)
+        };
+
+        const cacheKey = `CCB_V2::${symbol}|${interval}|${signalMode}|${stLen}|${stMult}|${adxLen}|${adxThreshold}|${minProfitPts}|${maxProfitPts}`;
+        const lockMap = loadLockMap(cacheKey, useLocalStorage);
+        let lockMutated = false;
+
+        const idxByTime = new Map();
+        for (let i = 0; i < candles.length; i++) {
+            idxByTime.set(candles[i].time, i);
+        }
+
+        const maxSignalIdx = excludeLastBar ? candles.length - 2 : candles.length - 1;
+        const rawSignals = [];
+        const seenBarIndices = new Set();
+        let activeOpenSig = null;
+        let triggeredDirInLeg = 0;
+
+        const passesCcbTrigger = (barIdx, isCallDir) => {
+            const c = candles[barIdx];
+            const stVal = ind.supertrend.line[barIdx];
+            const stDir = ind.supertrend.dir[barIdx];
+            const vw = ind.vwap[barIdx];
+            const adxVal = ind.adx.adx[barIdx];
+            if (!c || !Number.isFinite(stVal) || !Number.isFinite(vw) || !Number.isFinite(adxVal)) return false;
+
+            // ADX(14) > 22 momentum filter (blocks sideways < 20 / <= 22 chop)
+            if (adxVal <= adxThreshold) return false;
+
+            if (isCallDir) {
+                // CALL (CE): 5m_Close > SuperTrend AND 5m_Close > VWAP AND first closed green candle
+                if (stDir !== 1 || c.close <= stVal || c.close <= vw || c.close <= c.open) return false;
+            } else {
+                // PUT (PE): 5m_Close < SuperTrend AND 5m_Close < VWAP AND first closed red candle
+                if (stDir !== -1 || c.close >= stVal || c.close >= vw || c.close >= c.open) return false;
+            }
+
+            if (signalMode === 'strict5m') {
+                const tMin = getIstMinutesOfDay(c.time);
+                const cSize = c.high - c.low;
+                const e20 = ind.ema20[barIdx];
+                const e60 = ind.ema60[barIdx];
+                const hasEma = Number.isFinite(e20) && Number.isFinite(e60);
+                const emaOk = hasEma && (isCallDir ? e20 > e60 : e20 < e60);
+                if (!emaOk || tMin < startTimeMin || tMin > endTimeMin || cSize <= 0 || cSize > maxCandlePts) {
+                    return false;
+                }
+            }
+
+            return true;
+        };
+
+        for (let idx = 1; idx <= maxSignalIdx; idx++) {
+            const sigCandle = candles[idx];
+            const prevDir = ind.supertrend.dir[idx - 1];
+            const curDir = ind.supertrend.dir[idx];
+            const curSt = ind.supertrend.line[idx];
+            if (!sigCandle || !Number.isFinite(curSt)) continue;
+
+            // Reset per-regime trigger latch whenever SuperTrend flips direction
+            if (curDir !== prevDir) {
+                triggeredDirInLeg = 0;
+            }
+
+            if (activeOpenSig) {
+                const isB = activeOpenSig.direction === 'BUY';
+                const t1 = activeOpenSig.tgt1 ?? activeOpenSig.target;
+                const s2 = activeOpenSig.sl2 ?? activeOpenSig.sl;
+                if ((isB && (sigCandle.high >= t1 || sigCandle.low <= s2)) || (!isB && (sigCandle.low <= t1 || sigCandle.high >= s2))) {
+                    activeOpenSig = null;
+                }
+            }
+
+            const existingBuyId = `CCB_BUY_${sigCandle.time}`;
+            const existingSellId = `CCB_SELL_${sigCandle.time}`;
+            if (lockMap.has(existingBuyId)) {
+                const locked = lockMap.get(existingBuyId);
+                if (isLockedSignalConsistentWithCandle(locked, sigCandle)) {
+                    rawSignals.push(locked);
+                    seenBarIndices.add(idx);
+                    activeOpenSig = locked;
+                    triggeredDirInLeg = 1;
+                    continue;
+                }
+                lockMap.delete(existingBuyId);
+                lockMutated = true;
+            }
+            if (lockMap.has(existingSellId)) {
+                const locked = lockMap.get(existingSellId);
+                if (isLockedSignalConsistentWithCandle(locked, sigCandle)) {
+                    rawSignals.push(locked);
+                    seenBarIndices.add(idx);
+                    activeOpenSig = locked;
+                    triggeredDirInLeg = -1;
+                    continue;
+                }
+                lockMap.delete(existingSellId);
+                lockMutated = true;
+            }
+
+            // Trigger immediately on the first closed Green (CE) / Red (PE) candle in this SuperTrend leg
+            if (triggeredDirInLeg === curDir || seenBarIndices.has(idx)) continue;
+            const isCallDir = curDir === 1;
+            if (!passesCcbTrigger(idx, isCallDir)) continue;
+
+            const direction = isCallDir ? 'BUY' : 'SELL';
+            if (activeOpenSig && activeOpenSig.direction === direction) continue;
+
+            const confCandle = sigCandle;
+            const confSt = curSt;
+            const confTargetId = isCallDir ? existingBuyId : existingSellId;
+            const entry = roundPrice(confCandle.close, decimals);
+            const barRange = Math.max(1e-6, confCandle.high - confCandle.low);
+            const effAtr = (Number.isFinite(ind.atr[idx]) && ind.atr[idx] > 0) ? ind.atr[idx] : barRange;
+            const minTick = decimals === 0 ? 1 : (decimals === 3 ? 0.005 : 0.05);
+
+            // Stop Loss: SuperTrend line OR Entry Candle Low (Call) / High (Put)
+            const slFromCandle = roundPrice(isCallDir ? confCandle.low : confCandle.high, decimals);
+            const slFromSt = roundPrice(confSt, decimals);
+            let sl1 = isCallDir ? Math.max(slFromCandle, slFromSt) : Math.min(slFromCandle, slFromSt);
+            let sl2 = isCallDir ? Math.min(slFromCandle, slFromSt) : Math.max(slFromCandle, slFromSt);
+
+            if (isCallDir) {
+                if (sl1 >= entry) sl1 = roundPrice(entry - Math.max(effAtr * 0.35, minTick), decimals);
+                if (sl2 >= sl1) sl2 = roundPrice(sl1 - Math.max(effAtr * 0.35, minTick * 2), decimals);
+            } else {
+                if (sl1 <= entry) sl1 = roundPrice(entry + Math.max(effAtr * 0.35, minTick), decimals);
+                if (sl2 <= sl1) sl2 = roundPrice(sl1 + Math.max(effAtr * 0.35, minTick * 2), decimals);
+            }
+            if (sl1 <= 0 || sl2 <= 0) continue;
+
+            const sl1Pts = roundPrice(Math.abs(entry - sl1), decimals);
+            const sl2Pts = roundPrice(Math.abs(entry - sl2), decimals);
+            if (sl1Pts <= 0 || sl2Pts <= sl1Pts) continue;
+
+            // Risk:Reward 1:2 (Tgt 1) and 1:3 (Tgt 2) calibrated to segment target ranges
+            const scored = scoreBarComposite(candles, idx, ind);
+            const bestScore = Math.max(70, Math.min(96, Math.round(isCallDir ? scored.bullScore : scored.bearScore)));
+            const baseRisk = Math.max(sl1Pts, effAtr * 0.65);
+
+            let tgt1Pts = roundPrice(baseRisk * 2, decimals);
+            let tgt2Pts = roundPrice(baseRisk * 3, decimals);
+            if (isCommodityBand) {
+                tgt1Pts = roundPrice(clampNum(tgt1Pts, 500, 780), decimals);
+                tgt2Pts = roundPrice(clampNum(Math.max(tgt2Pts, tgt1Pts + 120), 650, 1000), decimals);
+            } else if (segSt.segment === 'BANKNIFTY_SENSEX') {
+                // Ensure underlying spot move drives 60–100 ATM option pts on 1:2 / 1:3 R:R
+                const minSpotT1 = symbol === '^BSESN' ? 120 : 110;
+                const maxSpotT2 = symbol === '^BSESN' ? 240 : 210;
+                tgt1Pts = roundPrice(clampNum(tgt1Pts, minSpotT1, Math.round(maxSpotT2 * 0.72)), decimals);
+                tgt2Pts = roundPrice(clampNum(Math.max(tgt2Pts, tgt1Pts * 1.35), tgt1Pts + 25, maxSpotT2), decimals);
+            } else if (segSt.segment === 'NIFTY50') {
+                // Ensure underlying spot move drives 40–60 ATM option pts on 1:2 / 1:3 R:R
+                tgt1Pts = roundPrice(clampNum(tgt1Pts, 76, 94), decimals);
+                tgt2Pts = roundPrice(clampNum(Math.max(tgt2Pts, tgt1Pts * 1.32), tgt1Pts + 16, 120), decimals);
+            }
+
+            const tgt1 = roundPrice(isCallDir ? (entry + tgt1Pts) : (entry - tgt1Pts), decimals);
+            const tgt2 = roundPrice(isCallDir ? (entry + tgt2Pts) : (entry - tgt2Pts), decimals);
+            if (tgt1 <= 0 || tgt2 <= 0) continue;
+
+            const actualProfitPts = roundPrice(Math.abs(tgt1 - entry), decimals);
+            const actualProfitPts2 = roundPrice(Math.abs(tgt2 - entry), decimals);
+            const tier = classifyStrengthTier(direction, bestScore);
+            const movePot = clampNum((ind.adx.adx[idx] - adxThreshold) / 22, 0.25, 0.95);
+
+            const stubSig = {
+                direction,
+                entry,
+                tgt1,
+                tgt2,
+                sl1,
+                sl2,
+                profitPts: actualProfitPts,
+                profitPts2: actualProfitPts2,
+                riskPts: sl2Pts,
+                riskPts1: sl1Pts,
+                movePotential: movePot,
+                strengthScore: bestScore,
+                optionTargetBand: segOptBand
+            };
+            const optPlan = buildOptionSuggestionPlan(stubSig, null, symbol, '', null, confCandle.close);
+            const adxDisplay = Math.round(ind.adx.adx[idx] * 10) / 10;
+
+            const frozenSig = Object.freeze({
+                id: confTargetId,
+                source: 'candle_chart_basic',
+                symbol,
+                interval,
+                time: confCandle.time,
+                signalTime: confCandle.time,
+                direction,
+                type: tier.strengthTier,
+                strengthTier: tier.strengthTier,
+                strengthCode: tier.strengthCode,
+                tierLevel: tier.tierLevel,
+                strengthScore: bestScore,
+                adxValue: adxDisplay,
+                supertrendSetting: `${stLen},${stMult}`,
+                optionTargetBand: segOptBand ? Object.freeze({ ...segOptBand }) : null,
+                entry,
+                tgt1,
+                tgt2,
+                sl1,
+                sl2,
+                optEntry: optPlan ? optPlan.optEntry : entry,
+                optTgt1: optPlan ? optPlan.optTgt1 : tgt1,
+                optTgt2: optPlan ? optPlan.optTgt2 : tgt2,
+                optSl1: optPlan ? optPlan.optSl1 : sl1,
+                optSl2: optPlan ? optPlan.optSl2 : sl2,
+                target: tgt1,
+                sl: sl2,
+                profitPts: actualProfitPts,
+                profitPts2: actualProfitPts2,
+                riskPts: sl2Pts,
+                riskPts1: sl1Pts,
+                movePotential: movePot,
+                confidence: bestScore,
+                reasons: Object.freeze([`ST(${stLen},${stMult})`, 'VWAP Filter', `ADX ${adxDisplay}>${adxThreshold}`, '1:2/1:3 RR']),
+                isSyntheticPreOcOpt: true,
+                outcomeFixV7: true,
+                status: 'ACTIVE',
+                targetHitLevel: 0,
+                outcomeTime: null,
+                outcomePrice: null,
+                tgt2Hit: false
+            });
+
+            lockMap.set(confTargetId, frozenSig);
+            lockMutated = true;
+            seenBarIndices.add(idx);
+            rawSignals.push(frozenSig);
+            activeOpenSig = frozenSig;
+            triggeredDirInLeg = curDir;
+        }
+
+        const evaluatedSignals = [];
+        let targetHit = 0;
+        let slHit = 0;
+        let active = 0;
+        let netPts = 0;
+
+        for (let i = 0; i < rawSignals.length; i++) {
+            const sig = rawSignals[i];
+            const sIdx = idxByTime.has(sig.signalTime) ? idxByTime.get(sig.signalTime) : -1;
+            const updated = evaluateSignalOutcome(sig, candles, sIdx, livePrice);
+            if (updated !== sig) {
+                lockMap.set(updated.id, updated);
+                lockMutated = true;
+            }
+            evaluatedSignals.push(updated);
+            if (updated.status === 'TARGET_HIT') {
+                targetHit++;
+                netPts += updated.tgt2Hit ? (updated.profitPts2 || updated.profitPts) : updated.profitPts;
+            } else if (updated.status === 'SL_HIT') {
+                slHit++;
+                netPts -= updated.riskPts;
+            } else {
+                active++;
+            }
+        }
+
+        if (lockMutated) {
+            persistLockMap(cacheKey, lockMap, useLocalStorage);
+        }
+
+        // Large green Call / red Put markers on exact first closed trigger candles
+        const markers = evaluatedSignals
+            .map(s => (
+                s.direction === 'BUY'
+                    ? { time: s.signalTime, position: 'belowBar', color: '#22c55e', shape: 'arrowUp', size: 2, text: 'CE' }
+                    : { time: s.signalTime, position: 'aboveBar', color: '#ef4444', shape: 'arrowDown', size: 2, text: 'PE' }
+            ))
+            .sort((a, b) => a.time - b.time);
+
+        // Large Green (BUY) & Red (SELL) arrows specifically from SuperTrend (7, 2)
+        // Positioned strictly ABOVE each trigger candle so the full candle remains 100% visible
+        const st72 = (stLen === 7 && stMult === 2) ? ind.supertrend : computeSupertrend(candles, 7, 2);
+        const st72Markers = [];
+        for (let k = 1; k < candles.length; k++) {
+            const pD = st72.dir[k - 1];
+            const cD = st72.dir[k];
+            const bar = candles[k];
+            if (!bar || !Number.isFinite(st72.line[k])) continue;
+            if (pD === -1 && cD === 1) {
+                st72Markers.push({
+                    time: bar.time,
+                    position: 'aboveBar',
+                    color: '#22c55e',
+                    shape: 'arrowUp',
+                    size: 3,
+                    text: 'BUY',
+                    candleHigh: bar.high,
+                    candleLow: bar.low
+                });
+            } else if (pD === 1 && cD === -1) {
+                st72Markers.push({
+                    time: bar.time,
+                    position: 'aboveBar',
+                    color: '#ef4444',
+                    shape: 'arrowDown',
+                    size: 3,
+                    text: 'SELL',
+                    candleHigh: bar.high,
+                    candleLow: bar.low
+                });
+            }
+        }
+
+        const latestClosedIdx = excludeLastBar ? Math.max(0, candles.length - 2) : (candles.length - 1);
+        const latestClosedBar = candles[latestClosedIdx];
+        const latestAdxVal = ind.adx.adx[latestClosedIdx];
+        const adxSideways = !Number.isFinite(latestAdxVal) || latestAdxVal <= adxThreshold;
+        const latestScored = scoreBarComposite(candles, latestClosedIdx, ind);
+        let compositeBias = {
+            direction: 'NEUTRAL',
+            strengthTier: (Number.isFinite(latestAdxVal) && latestAdxVal < 20)
+                ? `Sideways (ADX ${latestAdxVal.toFixed(1)} < 20)`
+                : (adxSideways ? `Wait ADX>${adxThreshold}` : 'Neutral'),
+            strengthCode: 'NEUTRAL',
+            tierLevel: 'neutral',
+            score: Math.max(latestScored.bullScore, latestScored.bearScore),
+            timeBlocked: false,
+            adxValue: Number.isFinite(latestAdxVal) ? Math.round(latestAdxVal * 10) / 10 : null,
+            confluenceBull: latestScored.confluenceBull,
+            confluenceBear: latestScored.confluenceBear
+        };
+        if (latestClosedBar && !adxSideways) {
+            const c = latestClosedBar;
+            const stV = ind.supertrend.line[latestClosedIdx];
+            const stD = ind.supertrend.dir[latestClosedIdx];
+            const vwV = ind.vwap[latestClosedIdx];
+            if (stD === 1 && Number.isFinite(stV) && c.close > stV && Number.isFinite(vwV) && c.close > vwV) {
+                const t = classifyStrengthTier('BUY', Math.max(72, latestScored.bullScore));
+                compositeBias = { direction: 'BUY', ...t, score: Math.max(72, latestScored.bullScore), adxValue: compositeBias.adxValue, confluenceBull: true, confluenceBear: false };
+            } else if (stD === -1 && Number.isFinite(stV) && c.close < stV && Number.isFinite(vwV) && c.close < vwV) {
+                const t = classifyStrengthTier('SELL', Math.max(72, latestScored.bearScore));
+                compositeBias = { direction: 'SELL', ...t, score: Math.max(72, latestScored.bearScore), adxValue: compositeBias.adxValue, confluenceBull: false, confluenceBear: true };
+            }
+        }
+
+        const resolvedCount = targetHit + slHit;
+        const winRate = resolvedCount > 0 ? Math.round((targetHit / resolvedCount) * 100) : 0;
+
+        return {
+            signals: evaluatedSignals,
+            markers,
+            st72Markers,
+            segmentSupertrend: segSt,
             compositeBias,
             indicators: ind,
             effectiveBand,
@@ -1943,6 +2580,8 @@
      */
     function buildOptionalIndicatorSeriesData(candles, indicators, activeFlags = {}) {
         const flags = normalizeOptionalIndicators(activeFlags);
+        const wantAdx = Boolean(activeFlags && activeFlags.adx);
+        const segSt = activeFlags && activeFlags.symbol ? getSegmentSupertrendConfig(activeFlags.symbol) : { length: 7, factor: 2 };
 
         if (!Array.isArray(candles) || candles.length === 0) {
             return {
@@ -1955,7 +2594,8 @@
                 bbMiddle: [],
                 bbLower: [],
                 pivots: [],
-                volume: []
+                volume: [],
+                adx: []
             };
         }
 
@@ -1980,7 +2620,7 @@
         if (flags.supertrend) {
             const stObj = (ind.supertrend && Array.isArray(ind.supertrend.line) && ind.supertrend.line.length === candles.length)
                 ? ind.supertrend
-                : computeSupertrend(candles, 7, 2);
+                : computeSupertrend(candles, segSt.length, segSt.factor);
             const split = toSupertrendSplitPoints(candles, stObj);
             stUp = split.upData;
             stDown = split.downData;
@@ -2023,6 +2663,14 @@
             }));
         }
 
+        let adx = [];
+        if (wantAdx) {
+            const adxObj = (ind.adx && Array.isArray(ind.adx.adx) && ind.adx.adx.length === candles.length)
+                ? ind.adx
+                : computeADX(candles, 14);
+            adx = toLinePoints(candles, adxObj.adx);
+        }
+
         return {
             ema20,
             ema60,
@@ -2033,8 +2681,110 @@
             bbMiddle,
             bbLower,
             pivots,
-            volume
+            volume,
+            adx
         };
+    }
+
+    function parseExpiryToIso(expiryStr) {
+        const s = String(expiryStr || '').trim();
+        if (!s || s === '-') return '';
+        if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
+        const compactMatch = s.toUpperCase().match(/^(\d{2})([A-Z]{3})(\d{4})$/);
+        if (compactMatch) {
+            const MONTHS = ['JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN', 'JUL', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC'];
+            const mIdx = MONTHS.indexOf(compactMatch[2]);
+            if (mIdx >= 0) {
+                return `${compactMatch[3]}-${String(mIdx + 1).padStart(2, '0')}-${compactMatch[1]}`;
+            }
+        }
+        const parsed = Date.parse(s);
+        return Number.isFinite(parsed) ? new Date(parsed).toISOString().slice(0, 10) : '';
+    }
+
+    function getLastWeekdayOfMonthIso(year, month1Based, targetDow) {
+        const lastDay = new Date(Date.UTC(year, month1Based, 0));
+        while (lastDay.getUTCDay() !== targetDow) {
+            lastDay.setUTCDate(lastDay.getUTCDate() - 1);
+        }
+        return lastDay.toISOString().slice(0, 10);
+    }
+
+    function resolveCurrentMonthOptionExpiry(ocData, chartSymbol, ocSymbol, nowMs = Date.now()) {
+        const istOffsetMs = 5.5 * 3600 * 1000;
+        const ist = new Date(Number(nowMs) + istOffsetMs);
+        const todayIso = ist.toISOString().slice(0, 10);
+        const istMinutes = ist.getUTCHours() * 60 + ist.getUTCMinutes();
+        const curYear = ist.getUTCFullYear();
+        const curMonth = ist.getUTCMonth() + 1;
+
+        const rawClean = String(ocSymbol || chartSymbol || '').toUpperCase().replace(/\.NS$|\.BO$/i, '').trim();
+        const compact = rawClean.replace(/[\s_-]+/g, '').replace(/INR$/i, '');
+        const isMcx = compact.includes('GOLD') || compact.includes('SILVER');
+        const closeMin = isMcx ? 1410 : 930;
+
+        const isActive = (iso) => {
+            if (!/^\d{4}-\d{2}-\d{2}$/.test(iso)) return false;
+            if (iso > todayIso) return true;
+            if (iso < todayIso) return false;
+            return istMinutes <= closeMin;
+        };
+
+        // Compute scheduled CURRENT-MONTH monthly expiry across all segments
+        // (rolls to next month ONLY after the current month's monthly expiry closes)
+        let scheduledIso = '';
+        if (isMcx) {
+            const dow = compact.includes('SILVER') ? 1 : 2;
+            const thisMo = getLastWeekdayOfMonthIso(curYear, curMonth, dow);
+            if (isActive(thisMo)) scheduledIso = thisMo;
+            else {
+                const nm = curMonth === 12 ? 1 : curMonth + 1;
+                const ny = curMonth === 12 ? curYear + 1 : curYear;
+                scheduledIso = getLastWeekdayOfMonthIso(ny, nm, dow);
+            }
+        } else if (compact === '^BSESN' || compact === 'BSESN' || compact === 'SENSEX') {
+            // SENSEX: Current month's last Thursday monthly expiry
+            const thisMo = getLastWeekdayOfMonthIso(curYear, curMonth, 4);
+            if (isActive(thisMo)) scheduledIso = thisMo;
+            else {
+                const nm = curMonth === 12 ? 1 : curMonth + 1;
+                const ny = curMonth === 12 ? curYear + 1 : curYear;
+                scheduledIso = getLastWeekdayOfMonthIso(ny, nm, 4);
+            }
+        } else if (compact) {
+            // NIFTY50, BANKNIFTY, and all NSE F&O equities: Current month's last Tuesday monthly expiry
+            const thisMo = getLastWeekdayOfMonthIso(curYear, curMonth, 2);
+            if (isActive(thisMo)) scheduledIso = thisMo;
+            else {
+                const nm = curMonth === 12 ? 1 : curMonth + 1;
+                const ny = curMonth === 12 ? curYear + 1 : curYear;
+                scheduledIso = getLastWeekdayOfMonthIso(ny, nm, 2);
+            }
+        }
+
+        const isUsdChain = Boolean(ocData && String(ocData.currency || '').toUpperCase() === 'USD');
+        if (ocData && !isUsdChain) {
+            const cands = [
+                ocData.expiry,
+                ocData.activeExpiry,
+                ...(Array.isArray(ocData.expiries) ? ocData.expiries : [])
+            ].map(parseExpiryToIso).filter(isActive).sort((a, b) => a.localeCompare(b));
+            if (cands.length > 0 && scheduledIso) {
+                // Prefer the current active month's monthly (latest in that month) expiry from live chain
+                const targetMonth = scheduledIso.slice(0, 7);
+                const sameMonth = cands.filter(iso => iso.slice(0, 7) === targetMonth);
+                if (sameMonth.length > 0) {
+                    const monthlyCand = sameMonth[sameMonth.length - 1];
+                    // If chain only has a weekly expiry earlier in the month, still prefer monthly scheduledIso
+                    if (monthlyCand >= scheduledIso || Math.abs(Date.parse(monthlyCand) - Date.parse(scheduledIso)) <= 3 * 86400000) {
+                        return monthlyCand;
+                    }
+                }
+            }
+        }
+
+        if (scheduledIso) return scheduledIso;
+        return parseExpiryToIso(ocData?.expiry || ocData?.activeExpiry || '') || String(ocData?.expiry || '').trim();
     }
 
     function formatOptionExpiryTag(expiryStr) {
@@ -2104,17 +2854,129 @@
     }
 
     function resolveOptionBaseTicker(chartSymbol, ocSymbol) {
-        const oc = String(ocSymbol || '').trim().toUpperCase();
-        if (oc) return oc;
-        const s = String(chartSymbol || '').trim().toUpperCase();
-        if (s === '^NSEI') return 'NIFTY';
-        if (s === '^NSEBANK') return 'BANKNIFTY';
-        if (s === '^BSESN') return 'SENSEX';
-        if (s === 'GOLD_INR') return 'GOLD';
-        if (s === 'GOLDM_INR') return 'GOLDM';
-        if (s === 'SILVER_INR') return 'SILVER';
-        if (s === 'SILVERM_INR') return 'SILVERM';
-        return s.replace(/\.NS$|\.BO$/i, '') || 'NIFTY';
+        const raw = String(ocSymbol || chartSymbol || '').trim().toUpperCase().replace(/\.NS$|\.BO$/i, '');
+        const compact = raw.replace(/[\s_-]+/g, '');
+        if (compact === '^NSEI' || compact === 'NSEI' || compact === 'NIFTY' || compact === 'NIFTY50') return 'NIFTY50';
+        if (compact === '^NSEBANK' || compact === 'NSEBANK' || compact === 'BANKNIFTY') return 'BANKNIFTY';
+        if (compact === '^BSESN' || compact === 'BSESN' || compact === 'SENSEX') return 'SENSEX';
+        if (compact === 'GOLDINR' || compact === 'GOLD') return 'GOLD';
+        if (compact === 'GOLDMINR' || compact === 'GOLDM' || compact === 'GOLDMINI') return 'GOLDM';
+        if (compact === 'SILVERINR' || compact === 'SILVER') return 'SILVER';
+        if (compact === 'SILVERMINR' || compact === 'SILVERM' || compact === 'SILVERMINI') return 'SILVERM';
+        return raw.replace(/\s+/g, '') || 'NIFTY50';
+    }
+
+    // Standard NSE / BSE / MCX Call-Put 1-Lot Sizes (Units per 1 Option Lot)
+    const OPTION_LOT_SIZE_MAP = Object.freeze({
+        NIFTY50: 75, NIFTY: 75, BANKNIFTY: 30, SENSEX: 20, FINNIFTY: 65, MIDCPNIFTY: 120, BANKEX: 30,
+        GOLD: 100, GOLDM: 10, SILVER: 30, SILVERM: 5,
+        RELIANCE: 500, HDFCBANK: 550, ICICIBANK: 700, SBIN: 750, TCS: 225, INFY: 400,
+        AXISBANK: 625, KOTAKBANK: 400, BAJFINANCE: 125, BHARTIARTL: 475, LT: 150, ITC: 1600,
+        MARUTI: 50, SUNPHARMA: 350, HCLTECH: 350, 'M&M': 200, TATAMOTORS: 550, TATASTEEL: 5500,
+        ADANIENT: 300, ADANIPORTS: 400, HINDALCO: 1400, JSWSTEEL: 675, TITAN: 175, WIPRO: 3000,
+        TECHM: 600, ULTRACEMCO: 50, ASIANPAINT: 250, BAJAJFINSV: 500, 'BAJAJ-AUTO': 75,
+        INDUSINDBK: 500, POWERGRID: 1800, NTPC: 1500, ONGC: 1925, COALINDIA: 1350, BPCL: 1800,
+        CIPLA: 325, DRREDDY: 625, DIVISLAB: 100, EICHERMOT: 175, GRASIM: 250, HEROMOTOCO: 150,
+        HINDUNILVR: 300, JIOFIN: 2350, NESTLEIND: 200, SBILIFE: 375, HDFCLIFE: 1100,
+        SHRIRAMFIN: 825, TRENT: 100, BEL: 2850, HAL: 150, BHEL: 2625, DLF: 825, VEDL: 1150,
+        ZOMATO: 2000, IRCTC: 875, PNB: 8000, BANKBARODA: 2925, CANBK: 6750, FEDERALBNK: 5000,
+        IDFCFIRSTB: 7500, GAIL: 4575, IOC: 4875, SAIL: 4700, NMDC: 13500, PFC: 1300, RECLTD: 1000,
+        TATAPOWER: 1350, TATACONSUM: 456, MRF: 5, BOSCHLTD: 25, PAGEIND: 15, SHREECEM: 25,
+        DIXON: 50, PERSISTENT: 100, COFORGE: 75, POLYCAB: 125, SIEMENS: 125, ABB: 125,
+        CUMMINSIND: 200, INDIGO: 150, NAUKRI: 75, APOLLOHOSP: 125, MAXHEALTH: 525, LUPIN: 425,
+        AUROPHARMA: 550, ALKEM: 100, BIOCON: 2500, TORNTPHARM: 250, ZYDUSLIFE: 900,
+        PIDILITIND: 250, HAVELLS: 500, VOLTAS: 375, BRITANNIA: 100, DABUR: 1250, GODREJCP: 500,
+        MARICO: 1200, COLPAL: 175, UBL: 400, UNITDSPR: 400, VBL: 1025, JUBLFOOD: 1250,
+        DMART: 150, MOTHERSON: 4100, ASHOKLEY: 2500, TVSMOTOR: 175, BHARATFORG: 500,
+        BALKRISIND: 300, APOLLOTYRE: 1700, EXIDEIND: 1800, 'M&MFIN': 2000, CHOLAFIN: 625,
+        MUTHOOTFIN: 275, MANAPPURAM: 3000, LICHSGFIN: 1000, LICI: 700, SBICARD: 800,
+        ICICIGI: 325, ICICIPRULI: 925, HDFCAMC: 150, CAMS: 125, CDSL: 350, BSE: 125,
+        ANGELONE: 200, MCX: 100, IEX: 3750, IRFC: 4250, IREDA: 3450, RVNL: 1375, HUDCO: 2775,
+        NBCC: 6500, NCC: 2700, NHPC: 6400, SJVN: 4725, IDEA: 40000, YESBANK: 26000,
+        RBLBANK: 2500, BANDHANBNK: 2800, AUBANK: 1000, CUB: 3400, UNIONBANK: 4425,
+        BANKINDIA: 5200, INDIANB: 1000, INDUSTOWER: 1700, TATACOMM: 250, TATAELXSI: 100,
+        TATATECH: 700, TATACHEM: 550, LTIM: 150, LTTS: 100, MPHASIS: 275, KPITTECH: 400,
+        CYIENT: 300, BSOFT: 1000, OFSS: 50, PETRONET: 1800, IGL: 2750, MGL: 400,
+        GUJGASLTD: 1250, HINDPETRO: 2025, CONCOR: 1000, GMRAIRPORT: 5625, DELHIVERY: 1675,
+        NYKAA: 3125, PAYTM: 725, KALYANKJIL: 1175, GODREJPROP: 225, OBEROIRLTY: 350,
+        LODHA: 450, PRESTIGE: 325, JINDALSTEL: 625, JSL: 875, JSWENERGY: 1000,
+        NATIONALUM: 3750, HINDCOPPER: 2650, SRF: 200, PIIND: 150, DEEPAKNTR: 300,
+        NAVINFLUOR: 150, AARTIIND: 1000, UPL: 1355, COROMANDEL: 350, CHAMBLFERT: 1900,
+        GNFC: 1300, ACC: 300, AMBUJACEM: 1050, DALBHARAT: 275, JKCEMENT: 125, RAMCOCEM: 850,
+        ASTRAL: 365, SUPREMEIND: 125, KEI: 150, CGPOWER: 850, APLAPOLLO: 350, TIINDIA: 150,
+        ESCORTS: 150, SONACOMS: 1050, CROMPTON: 1800, SUNTV: 1500, PVRINOX: 407, INDHOTEL: 1000,
+        ABBOTINDIA: 20, SYNGENE: 1000, LALPATHLAB: 200, METROPOLIS: 400, IPCALAB: 650,
+        GLENMARK: 375, GRANULES: 1000, LAURUSLABS: 850, PATANJALI: 300, ABFRL: 2600,
+        ABCAPITAL: 2700, LTF: 4462, MFSL: 800, POONAWALLA: 1450, IIFL: 1650, CESC: 3275,
+        TORNTPOWER: 375, ADANIGREEN: 375, ADANIENSOL: 625, ATGL: 800, SOLARINDS: 50,
+        TITAGARH: 575, IRB: 9500, HFCL: 6450, INDIAMART: 250, PEL: 750, CANFINHOME: 975,
+        BERGEPAINT: 1320
+    });
+
+    const LIVE_EXCHANGE_LOT_CACHE = new Map();
+    const FIXED_INDEX_MCX_LOT_TICKERS = new Set(['NIFTY50', 'NIFTY', 'BANKNIFTY', 'SENSEX', 'FINNIFTY', 'MIDCPNIFTY', 'BANKEX', 'GOLD', 'GOLDM', 'SILVER', 'SILVERM']);
+
+    function resolveOptionLotSize(symbol, ocData = null) {
+        const ticker = resolveOptionBaseTicker(symbol, symbol);
+        const apiLot = Number(ocData?.lotSize);
+        if (Number.isFinite(apiLot) && apiLot > 1 && !FIXED_INDEX_MCX_LOT_TICKERS.has(ticker)) {
+            const roundedLot = Math.round(apiLot);
+            LIVE_EXCHANGE_LOT_CACHE.set(ticker, roundedLot);
+            return roundedLot;
+        }
+        if (LIVE_EXCHANGE_LOT_CACHE.has(ticker)) {
+            return LIVE_EXCHANGE_LOT_CACHE.get(ticker);
+        }
+        if (Object.prototype.hasOwnProperty.call(OPTION_LOT_SIZE_MAP, ticker)) {
+            return OPTION_LOT_SIZE_MAP[ticker];
+        }
+        if (Number.isFinite(apiLot) && apiLot > 1) return Math.round(apiLot);
+        // Strip non-ticker prefix/suffix tokens and check again
+        const firstTok = String(symbol || '').toUpperCase().replace(/\([^)]*\)/g, ' ').trim().split(/\s+/)[0] || '';
+        const cleanTok = firstTok.replace(/\.NS$|\.BO$/i, '').replace(/^\^/, '');
+        if (LIVE_EXCHANGE_LOT_CACHE.has(cleanTok)) {
+            return LIVE_EXCHANGE_LOT_CACHE.get(cleanTok);
+        }
+        if (Object.prototype.hasOwnProperty.call(OPTION_LOT_SIZE_MAP, cleanTok)) {
+            return OPTION_LOT_SIZE_MAP[cleanTok];
+        }
+        return 100;
+    }
+
+    function appendLotSizeTag(label, symbol = '', ocData = null) {
+        const base = String(label || '').trim();
+        if (!base) return '';
+        if (/\bLot\s*=\s*\d+/i.test(base)) return base;
+        const lot = resolveOptionLotSize(symbol || base, ocData);
+        return `${base} (Lot = ${lot})`;
+    }
+
+    function formatStandardOptionScriptName({
+        symbol = '',
+        chartSymbol = '',
+        ocSymbol = '',
+        expiryTag = '',
+        expiry = '',
+        strike = null,
+        optType = '',
+        direction = 'BUY',
+        ocData = null,
+        includeLot = true
+    } = {}) {
+        const baseTicker = resolveOptionBaseTicker(chartSymbol || symbol, ocSymbol || symbol);
+        const rawExp = String(expiryTag || '').trim() || formatOptionExpiryTag(expiry);
+        const cleanExp = rawExp.toUpperCase().replace(/[^0-9A-Z]/g, '');
+        const strikeNum = Number(String(strike ?? '').replace(/,/g, ''));
+        const strikeStr = Number.isFinite(strikeNum) && strikeNum > 0 ? String(Math.round(strikeNum)) : '';
+        const side = (String(optType || '').toUpperCase() === 'PE' || String(optType || '').toUpperCase() === 'PUT')
+            ? 'PE'
+            : ((String(optType || '').toUpperCase() === 'CE' || String(optType || '').toUpperCase() === 'CALL')
+                ? 'CE'
+                : (String(direction || '').toUpperCase() === 'SELL' ? 'PE' : 'CE'));
+        const core = [baseTicker, cleanExp, strikeStr, side].filter(Boolean).join(' ');
+        if (!includeLot) return core;
+        const lot = resolveOptionLotSize(baseTicker, ocData);
+        return `${core} (Lot = ${lot})`;
     }
 
     /**
@@ -2180,10 +3042,16 @@
             }
         }
 
-        const strikeFormatted = Math.round(atmStrike).toLocaleString('en-IN');
-        const expiryIso = String(ocData?.expiry || '').trim();
+        const expiryIso = resolveCurrentMonthOptionExpiry(ocData, chartSymbol, optBaseName);
         const expiryTag = formatOptionExpiryTag(expiryIso);
-        const contractLabel = `${optBaseName} ${strikeFormatted} ${optType}`;
+        const lotSize = resolveOptionLotSize(optBaseName, ocData);
+        const contractLabel = formatStandardOptionScriptName({
+            symbol: optBaseName,
+            expiryTag,
+            strike: Math.round(atmStrike),
+            optType,
+            ocData
+        });
 
         let isLiveOc = false;
         let liveAtmLtp = null;
@@ -2224,40 +3092,72 @@
                     }
                 }
             } else {
+                const ocExpIso = parseExpiryToIso(ocData.expiry || ocData.activeExpiry || '');
+                const isWrongWeeklyOc = Boolean(
+                    ocExpIso &&
+                    expiryIso &&
+                    Math.abs(Date.parse(ocExpIso) - Date.parse(expiryIso)) > 3 * 86400000
+                );
                 const rawAtm = isCall ? Number(chainAtmRow?.ceLtp) : Number(chainAtmRow?.peLtp);
                 const oppAtm = isCall ? Number(chainAtmRow?.peLtp) : Number(chainAtmRow?.ceLtp);
                 const baseAtm = rawAtm >= 5 ? rawAtm : (oppAtm >= 5 ? oppAtm : (rawAtm > 0 ? rawAtm : oppAtm));
-                const exactLtp = exactRow ? (isCall ? Number(exactRow.ceLtp) : Number(exactRow.peLtp)) : 0;
+                const rawExactLtp = exactRow ? (isCall ? Number(exactRow.ceLtp) : Number(exactRow.peLtp)) : 0;
+                const oppExactLtp = exactRow ? (isCall ? Number(exactRow.peLtp) : Number(exactRow.ceLtp)) : 0;
+                const isIlliquidExact = Boolean(
+                    exactRow &&
+                    Math.abs(Number(exactRow.strike) - spotEntry) <= strikeStep * 1.1 &&
+                    oppExactLtp >= Math.max(20, spotEntry * 0.0012) &&
+                    rawExactLtp < Math.max(12, oppExactLtp * 0.18)
+                );
+                const exactLtp = isIlliquidExact ? 0 : rawExactLtp;
+                const decayedCrossExpiry = Boolean(
+                    isWrongWeeklyOc &&
+                    ((exactLtp > 0 && exactLtp < Math.max(15, spotEntry * 0.0012)) ||
+                     (baseAtm > 0 && baseAtm < Math.max(15, spotEntry * 0.0012)))
+                );
 
-                // When the signal candle is at current live spot (<= 0.6 strike step), use exact broker LTP directly;
-                // on expiry day when one side decayed < ₹5 near spot, preserve live ATM parity fallback;
-                // otherwise evaluate the exact Option Chain curve AT that signal candle's spotEntry & atmStrike
-                // so Entry Price ALWAYS matches that candle's Hover HUD OHLC (never pulling another spot's baseAtm).
-                if (exactLtp >= 5 && Math.abs(ocSpot - spotEntry) <= strikeStep * 0.6) {
-                    liveAtmLtp = exactLtp;
-                    isLiveOc = true;
-                } else if (Math.abs(ocSpot - spotEntry) <= strikeStep * 2.5 && exactLtp < 5 && baseAtm >= 5) {
-                    liveAtmLtp = baseAtm;
-                    isLiveOc = true;
-                } else {
-                    const curveAnchor = liveOcSpot > 0 ? liveOcSpot : spotEntry;
-                    const ctx = buildOptionCurveContext({ ocData, chartSymbol, liveSpot: curveAnchor, customStrike: atmStrike });
-                    const atEntry = ctx.evalAtSpot(spotEntry);
-                    const curveLtp = isCall ? atEntry.ce : atEntry.pe;
-                    if (Number.isFinite(curveLtp) && curveLtp > 0) {
-                        liveAtmLtp = curveLtp;
+                // When the signal candle is near current live spot (<= 35% of strike step), use exact broker LTP directly;
+                // on expiry day or illiquid print when one side collapsed near spot, preserve live ATM parity fallback;
+                // never price a monthly contract from a decayed 0-DTE weekly chain;
+                // otherwise evaluate the exact Option Chain curve AT that signal candle's spotEntry & atmStrike (matching Hover HUD Close!).
+                const exactSpotSnapTol = Math.max(2, strikeStep * 0.35);
+                if (!decayedCrossExpiry) {
+                    if (exactLtp >= 5 && Math.abs(ocSpot - spotEntry) <= exactSpotSnapTol) {
+                        liveAtmLtp = exactLtp;
                         isLiveOc = true;
-                    } else if (baseAtm > 0) {
+                    } else if (Math.abs(ocSpot - spotEntry) <= exactSpotSnapTol && exactLtp < 5 && baseAtm >= 5) {
                         liveAtmLtp = baseAtm;
                         isLiveOc = true;
+                    } else {
+                        const curveAnchor = liveOcSpot > 0 ? liveOcSpot : spotEntry;
+                        const ctx = buildOptionCurveContext({ ocData, chartSymbol, liveSpot: curveAnchor, customStrike: atmStrike });
+                        const atEntry = ctx.evalAtSpot(spotEntry);
+                        const curveLtp = isCall ? atEntry.ce : atEntry.pe;
+                        if (Number.isFinite(curveLtp) && curveLtp > 0 && !(isWrongWeeklyOc && curveLtp < Math.max(15, spotEntry * 0.0012))) {
+                            liveAtmLtp = curveLtp;
+                            isLiveOc = true;
+                        } else if (baseAtm > 0 && !(isWrongWeeklyOc && baseAtm < Math.max(15, spotEntry * 0.0012))) {
+                            liveAtmLtp = baseAtm;
+                            isLiveOc = true;
+                        }
                     }
                 }
             }
         }
 
         let optEntry;
-        if (Number.isFinite(Number(lockedOptEntry)) && Number(lockedOptEntry) > 0) {
-            optEntry = Number(lockedOptEntry);
+        const lockedNum = Number(lockedOptEntry);
+        const isCorruptLocked = Boolean(
+            Number.isFinite(lockedNum) &&
+            lockedNum > 0 &&
+            isLiveOc &&
+            Number.isFinite(liveAtmLtp) &&
+            liveAtmLtp > 0 &&
+            lockedNum < Math.max(12, spotEntry * 0.0012) &&
+            liveAtmLtp >= lockedNum * 3
+        );
+        if (Number.isFinite(lockedNum) && lockedNum > 0 && !isCorruptLocked) {
+            optEntry = lockedNum;
         } else if (Number.isFinite(liveAtmLtp) && liveAtmLtp > 0) {
             optEntry = liveAtmLtp;
         } else {
@@ -2316,14 +3216,29 @@
         const deltaSl1 = clampNum(baseDelta - 0.065, 0.36, 0.50);
         const deltaSl2 = clampNum(baseDelta - 0.105, 0.31, 0.46);
 
-        const optGain1 = Math.max(optDecimals === 0 ? 10 : 2, spotDistT1 * deltaT1);
-        const optGain2 = Math.max(optGain1 + (optDecimals === 0 ? 10 : 2), spotDistT2 * deltaT2);
+        let optGain1 = Math.max(optDecimals === 0 ? 10 : 2, spotDistT1 * deltaT1);
+        let optGain2 = Math.max(optGain1 + (optDecimals === 0 ? 10 : 2), spotDistT2 * deltaT2);
 
-        const rawLoss1 = Math.max(optDecimals === 0 ? 8 : 2, spotDistSl1 * deltaSl1);
-        const rawLoss2 = Math.max(rawLoss1 + (optDecimals === 0 ? 8 : 2), spotDistSl2 * deltaSl2);
+        let rawLoss1 = Math.max(optDecimals === 0 ? 8 : 2, spotDistSl1 * deltaSl1);
+        let rawLoss2 = Math.max(rawLoss1 + (optDecimals === 0 ? 8 : 2), spotDistSl2 * deltaSl2);
+
+        // Segment option target band override (Bank Nifty/Sensex ATM: 60–100 pts, Nifty 50 ATM: 40–60 pts, 1:2 / 1:3 R:R)
+        const optBand = (sig.optionTargetBand && Number.isFinite(Number(sig.optionTargetBand.minOptPts)) && Number.isFinite(Number(sig.optionTargetBand.maxOptPts)))
+            ? sig.optionTargetBand
+            : (sig.source === 'candle_chart_basic' ? getSegmentOptionTargetBand(chartSymbol) : null);
+        if (optBand) {
+            const bMin = Number(optBand.minOptPts);
+            const bMax = Number(optBand.maxOptPts);
+            const mid = Math.round((bMin + bMax) * 0.48);
+            const frac = clampNum((optGain1 - bMin * 0.6) / Math.max(10, bMax * 0.7), 0, 1);
+            optGain1 = Math.round(bMin + frac * Math.max(4, Math.min(bMax - bMin - 8, mid - bMin + 6)));
+            optGain2 = Math.round(clampNum(Math.max(optGain1 + 10, Math.round(optGain1 * 1.42)), optGain1 + 6, bMax));
+            rawLoss1 = Math.max(8, Math.round(optGain1 / 2));
+            rawLoss2 = Math.max(rawLoss1 + 4, Math.round(optGain2 / 2.2));
+        }
 
         // Floor SL 2 cleanly above zero and guarantee strict ordering: optSl2 < optSl1 < optEntry < optTgt1 < optTgt2
-        const minSl2 = Math.max(optDecimals === 0 ? 5 : 1, optEntry * 0.18);
+        const minSl2 = Math.max(optDecimals === 0 ? 5 : 1, optEntry * (optBand ? 0.12 : 0.18));
         const rawSl2 = Math.max(minSl2, optEntry - rawLoss2);
         const maxSl1 = optEntry - Math.max(optDecimals === 0 ? 2 : 0.5, (optEntry - rawSl2) * 0.45);
         const rawSl1 = Math.min(maxSl1, Math.max(rawSl2 + Math.max(optDecimals === 0 ? 2 : 0.5, (optEntry - rawSl2) * 0.35), optEntry - rawLoss1));
@@ -2342,6 +3257,7 @@
             atmStrike,
             strikeStep,
             optBaseName,
+            lotSize,
             contractLabel,
             expiry: expiryIso,
             expiryTag,
@@ -2598,7 +3514,8 @@
         outPriceY = null,
         entryX = null,
         paneW = 600,
-        paneH = 380
+        paneH = 380,
+        clampOffscreen = false
     } = {}) {
         const bL = Number(boxLeft);
         const bT = Number(boxTop);
@@ -2619,8 +3536,8 @@
             return null;
         }
 
-        // Skip outcome arrows when the outcome candle itself is scrolled off-screen
-        if (rawOutX < -10 || rawOutX > pW + 10) {
+        // Skip outcome arrows when the outcome candle itself is scrolled off-screen unless clampOffscreen is enabled
+        if (!clampOffscreen && (rawOutX < -10 || rawOutX > pW + 10)) {
             return null;
         }
 
@@ -2721,7 +3638,7 @@
                 : 0);
 
         const strikeStep = getOptionStrikeStep(chartSymbol, ocData, refChartSpot);
-        const expiryIso = String(ocData?.expiry || ocData?.activeExpiry || '').trim();
+        const expiryIso = resolveCurrentMonthOptionExpiry(ocData, chartSymbol, '');
         const expiryTag = formatOptionExpiryTag(expiryIso);
 
         const cePoints = [];
@@ -3067,14 +3984,16 @@
 
         const optBaseName = resolveOptionBaseTicker(chartSymbol, ocSymbol);
         const strikeFormatted = Math.round(candleAtmStrike).toLocaleString('en-IN');
+        const lotSize = resolveOptionLotSize(optBaseName, ocData);
 
         return {
             atmStrike: candleAtmStrike,
             strikeStep,
             strikeFormatted,
             optBaseName,
-            ceLabel: `${optBaseName} ${strikeFormatted} CE`,
-            peLabel: `${optBaseName} ${strikeFormatted} PE`,
+            lotSize,
+            ceLabel: formatStandardOptionScriptName({ symbol: optBaseName, expiryTag: ctx.expiryTag, strike: Math.round(candleAtmStrike), optType: 'CE', ocData }),
+            peLabel: formatStandardOptionScriptName({ symbol: optBaseName, expiryTag: ctx.expiryTag, strike: Math.round(candleAtmStrike), optType: 'PE', ocData }),
             expiry: ctx.expiry,
             expiryTag: ctx.expiryTag,
             isLiveOc: ctx.isLiveOc,
@@ -3281,14 +4200,31 @@
             const entries = Array.from(stampMap.values())
                 .filter(rec => rec && Number.isFinite(rec.barTimeSec) && rec.ce && rec.pe)
                 .sort((a, b) => a.barTimeSec - b.barTimeSec);
-            const trimmed = entries.length > 900 ? entries.slice(-900) : entries;
+            const trimmed = entries.length > 320 ? entries.slice(-320) : entries;
             if (trimmed.length < stampMap.size) {
                 const keepSet = new Set(trimmed.map(r => r.barTimeSec));
                 for (const k of stampMap.keys()) {
                     if (!keepSet.has(k)) stampMap.delete(k);
                 }
             }
-            localStorage.setItem(CANDLE_STAMP_STORAGE_PREFIX + cleanKey, JSON.stringify(trimmed));
+            const fullKey = CANDLE_STAMP_STORAGE_PREFIX + cleanKey;
+            const payload = JSON.stringify(trimmed);
+            try {
+                localStorage.setItem(fullKey, payload);
+            } catch (_quotaErr) {
+                // Prune older candle stamp caches first so high-priority master ledgers never hit quota
+                const oldStampKeys = [];
+                for (let i = 0; i < localStorage.length; i++) {
+                    const k = localStorage.key(i);
+                    if (k && k.startsWith(CANDLE_STAMP_STORAGE_PREFIX) && k !== fullKey) {
+                        oldStampKeys.push(k);
+                    }
+                }
+                oldStampKeys.slice(0, Math.max(4, Math.ceil(oldStampKeys.length / 2))).forEach(k => {
+                    try { localStorage.removeItem(k); } catch (_) {}
+                });
+                localStorage.setItem(fullKey, JSON.stringify(trimmed.slice(-160)));
+            }
         } catch (_) {}
     }
 
@@ -3367,8 +4303,21 @@
             (!existing.strikeStep || existing.strikeStep !== 500)
         );
 
+        const minAtmStampFloor = Math.max(12, c * 0.0012);
+        const existingNearAtm = Boolean(
+            existing &&
+            existing.ce &&
+            existing.pe &&
+            Math.abs((Number(existing.atmStrike) || c) - c) <= Math.max(1, Number(existing.strikeStep) || 50) * 2.5
+        );
+        const suspiciousExistingStamp = Boolean(
+            existingNearAtm &&
+            candidateIsLiveOc &&
+            (Number(existing.ce.close) < minAtmStampFloor || Number(existing.pe.close) < minAtmStampFloor)
+        );
+
         // 1. Closed candle already stamped cleanly: NEVER recompute from later live ticks or later OC snapshots
-        if (isClosedBar && existing && sameFullBar && !stepMismatch && (existing.locked || existing.wasTrackedLive || !candidateIsLiveOc || existing.isLiveOc)) {
+        if (isClosedBar && existing && sameFullBar && !stepMismatch && !suspiciousExistingStamp && (existing.locked || existing.wasTrackedLive || !candidateIsLiveOc || existing.isLiveOc)) {
             if (!existing.locked && (existing.wasTrackedLive || existing.isLiveOc)) {
                 existing.locked = true;
                 existing.isClosed = true;
@@ -3387,6 +4336,16 @@
         );
         if (!computed) {
             return { stampedOhlc: existing ? cloneStampedCandleOhlc(existing) : null, didStamp: false };
+        }
+
+        if (isClosedBar && suspiciousExistingStamp && existing && sameFullBar && !stepMismatch) {
+            const canHeal = computed.isLiveOc &&
+                computed.ce.close >= minAtmStampFloor &&
+                computed.pe.close >= minAtmStampFloor &&
+                (computed.ce.close >= existing.ce.close * 3 || computed.pe.close >= existing.pe.close * 3);
+            if (!canHeal) {
+                return { stampedOhlc: cloneStampedCandleOhlc(existing), didStamp: false };
+            }
         }
 
         const effH = Math.max(h, o, c);
@@ -3481,6 +4440,627 @@
         return { stampedOhlc: cloneStampedCandleOhlc(freshLive), didStamp: true };
     }
 
+    /**
+     * Computes per-module accuracy / success rates across the 4 primary strategy tabs
+     * (All-in-One Terminal, Candle Chart Basic, AI DIGITAL, AI CHARTS) for NOTIFICATION MSG.
+     */
+    function computeNotificationModuleAccuracy(entries = []) {
+        const MODULES = [
+            { key: 'All-in-One Terminal', label: 'ALL-IN-ONE TERMINAL' },
+            { key: 'Candle Chart Basic', label: 'CANDLE CHART BASIC' },
+            { key: 'AI DIGITAL', label: 'AI DIGITAL' },
+            { key: 'AI CHARTS', label: 'AI CHARTS' }
+        ];
+        const byKey = new Map();
+        for (const m of MODULES) {
+            byKey.set(m.key, {
+                key: m.key,
+                label: m.label,
+                total: 0,
+                tgtCount: 0,
+                slCount: 0,
+                openCount: 0,
+                resolvedCount: 0,
+                successPct: 0,
+                hasResolved: false,
+                isLeader: false
+            });
+        }
+
+        const resolveCanonicalModule = (row) => {
+            const raw = String(row?.moduleName || row?.source || row?.module || row?.tabId || '').toLowerCase();
+            if (raw.includes('candle') || raw.includes('ccb')) return 'Candle Chart Basic';
+            if (raw.includes('chart') || raw.includes('aic')) return 'AI CHARTS';
+            if (raw.includes('digital') || raw.includes('aid')) return 'AI DIGITAL';
+            return 'All-in-One Terminal';
+        };
+
+        let overallTotal = 0;
+        let overallTgt = 0;
+        let overallSl = 0;
+        let overallOpen = 0;
+
+        if (Array.isArray(entries)) {
+            for (const row of entries) {
+                if (!row || typeof row !== 'object') continue;
+                const modKey = resolveCanonicalModule(row);
+                const stat = byKey.get(modKey);
+                if (!stat) continue;
+                stat.total += 1;
+                overallTotal += 1;
+
+                const statusUp = String(row.resultText || row.status || row.title || '').toUpperCase();
+                if (statusUp.includes('TARGET') || statusUp.includes('TGT')) {
+                    stat.tgtCount += 1;
+                    stat.resolvedCount += 1;
+                    overallTgt += 1;
+                } else if (statusUp.includes('SL HIT') || statusUp.includes('SL 1') || statusUp.includes('SL 2') || statusUp.includes('SL_HIT') || statusUp.includes('STOP LOSS')) {
+                    stat.slCount += 1;
+                    stat.resolvedCount += 1;
+                    overallSl += 1;
+                } else {
+                    stat.openCount += 1;
+                    overallOpen += 1;
+                }
+            }
+        }
+
+        const modules = [];
+        let leader = null;
+        for (const m of MODULES) {
+            const stat = byKey.get(m.key);
+            stat.hasResolved = stat.resolvedCount > 0;
+            stat.successPct = stat.hasResolved ? Math.round((stat.tgtCount / stat.resolvedCount) * 100) : 0;
+            modules.push(stat);
+            if (stat.hasResolved) {
+                if (
+                    !leader ||
+                    stat.successPct > leader.successPct ||
+                    (stat.successPct === leader.successPct && stat.tgtCount > leader.tgtCount) ||
+                    (stat.successPct === leader.successPct && stat.tgtCount === leader.tgtCount && stat.total > leader.total)
+                ) {
+                    leader = stat;
+                }
+            }
+        }
+        if (leader) {
+            leader.isLeader = true;
+        }
+
+        const overallResolved = overallTgt + overallSl;
+        return {
+            modules,
+            leader,
+            overall: {
+                total: overallTotal,
+                tgtCount: overallTgt,
+                slCount: overallSl,
+                openCount: overallOpen,
+                resolvedCount: overallResolved,
+                successPct: overallResolved > 0 ? Math.round((overallTgt / overallResolved) * 100) : 0
+            }
+        };
+    }
+
+    const LIFETIME_NOTIF_MODULES = [
+        { key: 'All-in-One Terminal', label: 'ALL-IN-ONE TERMINAL' },
+        { key: 'Candle Chart Basic', label: 'CANDLE CHART BASIC' },
+        { key: 'AI DIGITAL', label: 'AI DIGITAL' },
+        { key: 'AI CHARTS', label: 'AI CHARTS' }
+    ];
+
+    function formatStandardNotifResultBadge(statusOrResult, extra = {}) {
+        const ex = extra && typeof extra === 'object' ? extra : {};
+        const probe = [
+            statusOrResult,
+            ex.resultText,
+            ex.status,
+            ex.title
+        ].map(v => String(v || '').trim()).filter(Boolean).join(' ').toUpperCase();
+
+        const isTarget = Boolean(
+            ex.tgt2Hit === true ||
+            ex.tgt1Hit === true ||
+            Number(ex.targetHitLevel) >= 1 ||
+            /\b(?:TGT|TARGET)\s*(?:1|2)?\s*(?:HIT|ACHIEVED)\b/.test(probe) ||
+            probe.includes('TARGET_HIT') ||
+            probe.includes('TARGET ACHIEVED') ||
+            probe.includes('TARGET HIT') ||
+            /\bTGT\s*[12]\b/.test(probe)
+        );
+        if (isTarget) {
+            const isTgt2 = Boolean(
+                ex.tgt2Hit === true ||
+                Number(ex.targetHitLevel) >= 2 ||
+                /\b(?:TGT|TARGET)\s*2\b/.test(probe) ||
+                /TARGET\s*2\s*(?:ACHIEVED|HIT)/.test(probe)
+            );
+            return isTgt2 ? 'Tgt 2 Hit' : 'Tgt 1 Hit';
+        }
+
+        const isSl = Boolean(
+            ex.sl2Hit === true ||
+            ex.sl1Hit === true ||
+            Number(ex.slHitLevel) >= 1 ||
+            /\b(?:SL|STOP\s*LOSS)\s*(?:1|2)?\s*(?:HIT|TRIGGERED)\b/.test(probe) ||
+            probe.includes('SL_HIT') ||
+            probe.includes('STOP LOSS') ||
+            /\bSL\s*[12]\b/.test(probe)
+        );
+        if (isSl) {
+            const isSl2 = Boolean(
+                ex.sl2Hit === true ||
+                Number(ex.slHitLevel) >= 2 ||
+                /\b(?:SL|STOP\s*LOSS)\s*2\b/.test(probe)
+            );
+            return isSl2 ? 'SL 2 Hit' : 'SL 1 Hit';
+        }
+
+        return 'OPEN';
+    }
+
+    function formatStandardHitNotificationTitle(statusOrResult, contractLabel, extra = {}) {
+        const badge = formatStandardNotifResultBadge(statusOrResult, extra);
+        const contract = String(contractLabel || '').trim();
+        if (badge === 'Tgt 2 Hit') return `TGT 2 HIT : ${contract}`;
+        if (badge === 'Tgt 1 Hit') return `TGT 1 HIT : ${contract}`;
+        if (badge === 'SL 2 Hit') return `SL 2 HIT : ${contract}`;
+        if (badge === 'SL 1 Hit') return `SL 1 HIT : ${contract}`;
+        return null;
+    }
+
+    function resolveCanonicalNotifModule(row) {
+        const raw = String(row?.moduleName || row?.source || row?.module || row?.tabId || '').toLowerCase();
+        if (raw.includes('candle') || raw.includes('ccb') || raw.includes('basic')) return 'Candle Chart Basic';
+        if (raw.includes('chart') || raw.includes('aic')) return 'AI CHARTS';
+        if (raw.includes('digital') || raw.includes('aid')) return 'AI DIGITAL';
+        return 'All-in-One Terminal';
+    }
+
+    function classifyLifetimeOutcome(row) {
+        const badge = formatStandardNotifResultBadge(row?.resultText || row?.status || row?.title || '', row || {});
+        if (badge === 'Tgt 1 Hit' || badge === 'Tgt 2 Hit') return 'TGT';
+        if (badge === 'SL 1 Hit' || badge === 'SL 2 Hit') return 'SL';
+        return 'OPEN';
+    }
+
+    function buildLifetimeSignalKey(row, modKey) {
+        const rawId = String(row?.rawSigId || row?.sigId || row?.signalId || row?.id || '').trim();
+        const normId = rawId
+            .replace(/^aid_(?:ai_charts|ai_digital|candle_chart_basic)_/i, '')
+            .replace(/^(?:AIC_|AID_|CCB_)/i, '')
+            .trim();
+        if (normId && !/^notif_/i.test(normId) && !/^toast_/i.test(normId)) {
+            return `${modKey}::${normId}`;
+        }
+        const sym = String(row?.symbolCode || row?.symbol || row?.scriptName || 'UNKNOWN')
+            .toUpperCase()
+            .replace(/[^A-Z0-9]/g, '')
+            .slice(0, 24);
+        const side = String(row?.optType || row?.direction || 'CE').toUpperCase();
+        const sec = Number(row?.signalTimeSec || row?.candleTime || 0);
+        const bucket = sec > 1e8 ? Math.floor(sec / 60) : String(row?.dateStr || '') + '_' + String(row?.timeStr || '').slice(0, 5);
+        return `${modKey}::${sym}_${side}_${bucket}`;
+    }
+
+    function createEmptyLifetimeAccuracyStore() {
+        const archived = {};
+        for (const m of LIFETIME_NOTIF_MODULES) {
+            archived[m.key] = { total: 0, tgtCount: 0, slCount: 0 };
+        }
+        return { version: 1, archived, signals: {} };
+    }
+
+    function normalizeLifetimeAccuracyStore(raw) {
+        const base = createEmptyLifetimeAccuracyStore();
+        if (!raw || typeof raw !== 'object') return base;
+        if (raw.archived && typeof raw.archived === 'object') {
+            for (const m of LIFETIME_NOTIF_MODULES) {
+                const a = raw.archived[m.key];
+                if (a && typeof a === 'object') {
+                    base.archived[m.key] = {
+                        total: Math.max(0, Math.floor(Number(a.total) || 0)),
+                        tgtCount: Math.max(0, Math.floor(Number(a.tgtCount) || 0)),
+                        slCount: Math.max(0, Math.floor(Number(a.slCount) || 0))
+                    };
+                }
+            }
+        }
+        if (raw.signals && typeof raw.signals === 'object') {
+            for (const [k, v] of Object.entries(raw.signals)) {
+                if (!v || typeof v !== 'object') continue;
+                const modKey = LIFETIME_NOTIF_MODULES.some(m => m.key === v.modKey)
+                    ? v.modKey
+                    : resolveCanonicalNotifModule({ moduleName: v.modKey });
+                const outcome = v.outcome === 'TGT' || v.outcome === 'SL' ? v.outcome : 'OPEN';
+                base.signals[k] = {
+                    modKey,
+                    outcome,
+                    ts: Number(v.ts) || 0
+                };
+            }
+        }
+        return base;
+    }
+
+    function recordSignalsInLifetimeAccuracyStore(store, entries, options = {}) {
+        const nextStore = normalizeLifetimeAccuracyStore(store);
+        const maxTrackedSignals = Math.max(200, Number(options.maxTrackedSignals) || 2500);
+        const pruneBatch = Math.max(50, Number(options.pruneBatch) || 500);
+        let mutated = false;
+
+        if (Array.isArray(entries)) {
+            for (const row of entries) {
+                if (!row || typeof row !== 'object') continue;
+                if (String(row.type || '').toUpperCase() === 'RF_TEST_PUSH') continue;
+                const modKey = resolveCanonicalNotifModule(row);
+                const sigKey = buildLifetimeSignalKey(row, modKey);
+                const outcome = classifyLifetimeOutcome(row);
+                const ts = Number(row.lastNotifiedAt || row.loggedAt || row.timestampMs || (Number(row.signalTimeSec || 0) * 1000) || Date.now());
+                const existing = nextStore.signals[sigKey];
+
+                if (!existing) {
+                    nextStore.signals[sigKey] = { modKey, outcome, ts };
+                    mutated = true;
+                } else if (existing.outcome === 'OPEN' && outcome !== 'OPEN') {
+                    existing.outcome = outcome;
+                    existing.ts = Math.max(Number(existing.ts) || 0, ts);
+                    mutated = true;
+                }
+            }
+        }
+
+        const keys = Object.keys(nextStore.signals);
+        if (keys.length > maxTrackedSignals) {
+            keys.sort((a, b) => (Number(nextStore.signals[a]?.ts) || 0) - (Number(nextStore.signals[b]?.ts) || 0));
+            const toPrune = Math.min(pruneBatch, keys.length - Math.floor(maxTrackedSignals * 0.8));
+            for (let i = 0; i < toPrune; i++) {
+                const k = keys[i];
+                const rec = nextStore.signals[k];
+                if (rec && nextStore.archived[rec.modKey]) {
+                    nextStore.archived[rec.modKey].total += 1;
+                    if (rec.outcome === 'TGT') nextStore.archived[rec.modKey].tgtCount += 1;
+                    else if (rec.outcome === 'SL') nextStore.archived[rec.modKey].slCount += 1;
+                }
+                delete nextStore.signals[k];
+                mutated = true;
+            }
+        }
+
+        return { store: nextStore, mutated };
+    }
+
+    function computeLifetimeModuleAccuracy(store, activeEntries = []) {
+        const merged = Array.isArray(activeEntries) && activeEntries.length > 0
+            ? recordSignalsInLifetimeAccuracyStore(store, activeEntries).store
+            : normalizeLifetimeAccuracyStore(store);
+
+        const byKey = new Map();
+        for (const m of LIFETIME_NOTIF_MODULES) {
+            const arch = merged.archived[m.key] || { total: 0, tgtCount: 0, slCount: 0 };
+            byKey.set(m.key, {
+                key: m.key,
+                label: m.label,
+                total: arch.total,
+                tgtCount: arch.tgtCount,
+                slCount: arch.slCount,
+                openCount: Math.max(0, arch.total - arch.tgtCount - arch.slCount),
+                resolvedCount: arch.tgtCount + arch.slCount,
+                successPct: 0,
+                hasResolved: false,
+                isLeader: false
+            });
+        }
+
+        for (const rec of Object.values(merged.signals)) {
+            if (!rec) continue;
+            const stat = byKey.get(rec.modKey);
+            if (!stat) continue;
+            stat.total += 1;
+            if (rec.outcome === 'TGT') {
+                stat.tgtCount += 1;
+                stat.resolvedCount += 1;
+            } else if (rec.outcome === 'SL') {
+                stat.slCount += 1;
+                stat.resolvedCount += 1;
+            } else {
+                stat.openCount += 1;
+            }
+        }
+
+        const modules = [];
+        let leader = null;
+        let overallTotal = 0;
+        let overallTgt = 0;
+        let overallSl = 0;
+        let overallOpen = 0;
+
+        for (const m of LIFETIME_NOTIF_MODULES) {
+            const stat = byKey.get(m.key);
+            stat.hasResolved = stat.resolvedCount > 0;
+            stat.successPct = stat.hasResolved ? Math.round((stat.tgtCount / stat.resolvedCount) * 100) : 0;
+            modules.push(stat);
+
+            overallTotal += stat.total;
+            overallTgt += stat.tgtCount;
+            overallSl += stat.slCount;
+            overallOpen += stat.openCount;
+
+            if (stat.hasResolved) {
+                if (
+                    !leader ||
+                    stat.successPct > leader.successPct ||
+                    (stat.successPct === leader.successPct && stat.tgtCount > leader.tgtCount) ||
+                    (stat.successPct === leader.successPct && stat.tgtCount === leader.tgtCount && stat.total > leader.total)
+                ) {
+                    leader = stat;
+                }
+            }
+        }
+        if (leader) {
+            leader.isLeader = true;
+        }
+
+        const overallResolved = overallTgt + overallSl;
+        return {
+            modules,
+            leader,
+            overall: {
+                total: overallTotal,
+                tgtCount: overallTgt,
+                slCount: overallSl,
+                openCount: overallOpen,
+                resolvedCount: overallResolved,
+                successPct: overallResolved > 0 ? Math.round((overallTgt / overallResolved) * 100) : 0
+            }
+        };
+    }
+
+    function resolveNotificationEntryTimestampMs(row) {
+        if (!row || typeof row !== 'object') return 0;
+        const sec = Number(row.signalTimeSec || row.candleTime || 0);
+        if (Number.isFinite(sec) && sec > 1e8) {
+            return Math.round(sec * 1000);
+        }
+        const dateStr = String(row.dateStr || '').trim();
+        const timeStr = String(row.timeStr || '').trim();
+        if (dateStr) {
+            const parsed = Date.parse(timeStr ? `${dateStr} ${timeStr}` : dateStr);
+            if (Number.isFinite(parsed) && parsed > 0) return parsed;
+        }
+        const fallback = Number(row.timestampMs || row.loggedAt || row.lastNotifiedAt || 0);
+        return Number.isFinite(fallback) ? fallback : 0;
+    }
+
+    function compareNotificationEntries(a, b) {
+        const badgeA = formatStandardNotifResultBadge(a?.resultText || a?.status || a?.title || '', a || {});
+        const badgeB = formatStandardNotifResultBadge(b?.resultText || b?.status || b?.title || '', b || {});
+        const groupA = badgeA === 'OPEN' ? 0 : 1;
+        const groupB = badgeB === 'OPEN' ? 0 : 1;
+        if (groupA !== groupB) return groupA - groupB;
+
+        const ta = resolveNotificationEntryTimestampMs(a);
+        const tb = resolveNotificationEntryTimestampMs(b);
+        if (tb !== ta) return tb - ta;
+
+        const na = Number(a?.lastNotifiedAt || a?.loggedAt || 0);
+        const nb = Number(b?.lastNotifiedAt || b?.loggedAt || 0);
+        if (nb !== na) return nb - na;
+
+        return String(b?.id || '').localeCompare(String(a?.id || ''));
+    }
+
+    function sortNotificationEntries(entries) {
+        if (!Array.isArray(entries)) return [];
+        return [...entries].sort(compareNotificationEntries);
+    }
+
+    function getIstTodayIso(nowMs = Date.now()) {
+        const ms = Number.isFinite(Number(nowMs)) ? Number(nowMs) : Date.now();
+        const ist = new Date(ms + 19800000);
+        const y = ist.getUTCFullYear();
+        const m = String(ist.getUTCMonth() + 1).padStart(2, '0');
+        const d = String(ist.getUTCDate()).padStart(2, '0');
+        return `${y}-${m}-${d}`;
+    }
+
+    function isExpiryDateTodayIst(expiryInput, nowMs = Date.now()) {
+        const raw = String(expiryInput || '').trim();
+        if (!raw) return false;
+        let iso = parseExpiryToIso(raw);
+        if (!iso) {
+            const tokMatch = raw.toUpperCase().match(/\b(\d{1,2}[-\s]?[A-Z]{3}[-\s]?\d{2,4}|\d{4}-\d{2}-\d{2})\b/);
+            if (tokMatch && tokMatch[1]) {
+                iso = parseExpiryToIso(tokMatch[1]);
+            }
+        }
+        if (!iso) return false;
+        return iso === getIstTodayIso(nowMs);
+    }
+
+    function parseStructuredNotificationScriptParts(entry, nowMs = Date.now()) {
+        const it = entry && typeof entry === 'object' ? entry : {};
+        const rawContract = String(it.contractLabel || it.scriptName || it.title || it.symbol || '').trim();
+        const probeUp = `${it.optType || ''} ${it.actionLabel || ''} ${it.direction || ''} ${rawContract}`.toUpperCase();
+
+        // Determine CALL / PUT & CE / PE
+        const explicitOpt = String(it.optType || '').toUpperCase().trim();
+        let optType = (explicitOpt === 'CE' || explicitOpt === 'PE') ? explicitOpt : '';
+        if (!optType) {
+            if (/\b(PE|PUT)\b/.test(probeUp)) optType = 'PE';
+            else if (/\b(CE|CALL)\b/.test(probeUp)) optType = 'CE';
+            else if (/\bSELL\b/.test(probeUp)) optType = 'PE';
+            else optType = 'CE';
+        }
+        const sideLabel = optType === 'PE' ? 'PUT' : 'CALL';
+
+        // Strip common leading prefixes like "BUY CALL (CE):", "TGT 1 HIT :", "SL 2 HIT :"
+        const cleanedContract = rawContract
+            .replace(/^(?:BUY\s+CALL\s*\(CE\)|BUY\s+PUT\s*\(PE\)|BUY\s+CALL|BUY\s+PUT|CALL|PUT|BUY|SELL|(?:TGT|TARGET|SL|STOP\s*LOSS)\s*[12]?\s*HIT)\s*[:|-]\s*/i, '')
+            .trim();
+
+        // Extract expiry token (e.g. 29DEC2026)
+        let expiryTag = String(it.expiryTag || it.expiryToken || '').toUpperCase().replace(/[^0-9A-Z]/g, '').trim();
+        if (!/^\d{1,2}[A-Z]{3}\d{4}$/.test(expiryTag)) {
+            const expMatch = cleanedContract.toUpperCase().match(/\b(\d{1,2}[A-Z]{3}\d{4})\b/);
+            if (expMatch) expiryTag = expMatch[1];
+            else if (expiryTag) {
+                const iso = parseExpiryToIso(expiryTag);
+                if (iso) expiryTag = formatOptionExpiryTag(iso);
+            }
+        }
+
+        // Extract strike
+        let strikeNum = Number(it.optStrike || 0);
+        if (!Number.isFinite(strikeNum) || strikeNum <= 0) {
+            const stMatch = cleanedContract.toUpperCase().match(/\b(\d{2,6}(?:\.\d+)?)\s*(?:CE|PE)\b/);
+            if (stMatch && Number(stMatch[1]) > 0) strikeNum = Number(stMatch[1]);
+        }
+        const strike = (Number.isFinite(strikeNum) && strikeNum > 0)
+            ? (Math.abs(strikeNum - Math.round(strikeNum)) < 0.001 ? String(Math.round(strikeNum)) : String(strikeNum))
+            : '';
+
+        // Extract clean script ticker (e.g. LT, NIFTY50, BANKNIFTY, GOLDM)
+        let sym = '';
+        if (cleanedContract) {
+            const stripped = cleanedContract
+                .replace(/\(\s*LOT\s*=\s*\d+\s*\)/gi, ' ')
+                .replace(/\bEXP\.?\s*TODAY\b/gi, ' ')
+                .replace(/\b\d{1,2}[A-Z]{3}\d{4}\b/gi, ' ')
+                .replace(/\b\d{4}-\d{2}-\d{2}\b/g, ' ')
+                .replace(/\b\d{2,6}(?:\.\d+)?\s*(?:CE|PE)\b/gi, ' ')
+                .replace(/\b(?:CE|PE|CALL|PUT)\b/gi, ' ')
+                .replace(/\|/g, ' ')
+                .replace(/\s+/g, ' ')
+                .trim();
+            if (stripped) sym = stripped.toUpperCase();
+        }
+        if (!sym) {
+            sym = String(it.symbolCode || it.symbol || '').trim().toUpperCase();
+        }
+        if (sym === 'NIFTY' || sym === 'NIFTY 50' || sym === '^NSEI') sym = 'NIFTY50';
+        else if (sym === 'BANK NIFTY' || sym === '^NSEBANK') sym = 'BANKNIFTY';
+        else if (sym === '^BSESN') sym = 'SENSEX';
+        else sym = sym.replace(/\s+/g, '');
+
+        // Extract Lot size
+        let lotSize = Number(it.lotSize || 0);
+        if (!Number.isFinite(lotSize) || lotSize <= 0) {
+            const lotMatch = rawContract.match(/LOT\s*=\s*(\d+)/i);
+            if (lotMatch && Number(lotMatch[1]) > 0) lotSize = Number(lotMatch[1]);
+        }
+        if ((!Number.isFinite(lotSize) || lotSize <= 0) && sym) {
+            const resolvedLot = resolveOptionLotSize(sym);
+            if (Number.isFinite(resolvedLot) && resolvedLot > 0) lotSize = resolvedLot;
+        }
+        const lotText = (Number.isFinite(lotSize) && lotSize > 0) ? `Lot = ${Math.round(lotSize)}` : '';
+
+        const isExpiryToday = isExpiryDateTodayIst(expiryTag || cleanedContract, nowMs);
+
+        const segments = [
+            sideLabel,
+            sym || 'SCRIPT',
+            expiryTag,
+            strike,
+            lotText,
+            isExpiryToday ? 'Exp. Today' : ''
+        ].filter(Boolean);
+
+        return {
+            sideLabel,
+            symbol: sym || 'SCRIPT',
+            expiryTag,
+            strike,
+            optType,
+            lotSize: (Number.isFinite(lotSize) && lotSize > 0) ? Math.round(lotSize) : 0,
+            lotText,
+            isExpiryToday,
+            segments,
+            pipeText: segments.join(' | ')
+        };
+    }
+
+    function formatRelativeElapsedTime(tsMs, nowMs = Date.now()) {
+        const t = Number(tsMs);
+        const now = Number.isFinite(Number(nowMs)) ? Number(nowMs) : Date.now();
+        if (!Number.isFinite(t) || t <= 0) return '';
+        const diffSec = Math.max(0, Math.floor((now - t) / 1000));
+        const totalMin = Math.floor(diffSec / 60);
+        if (totalMin < 1) return '<1 M';
+        if (totalMin < 60) return `${totalMin} M`;
+        const totalHrs = Math.floor(totalMin / 60);
+        const remMin = totalMin % 60;
+        if (totalHrs < 24) {
+            return remMin > 0 ? `${totalHrs} H ${remMin} M` : `${totalHrs} H`;
+        }
+        const days = Math.floor(totalHrs / 24);
+        const remHrs = totalHrs % 24;
+        return remHrs > 0 ? `${days} D ${remHrs} H` : `${days} D`;
+    }
+
+    function formatUniformClockFromString(rawTimeStr) {
+        const s = String(rawTimeStr || '')
+            .replace(/\bIST\b/gi, '')
+            .replace(/\([^)]*\)/g, '')
+            .trim();
+        if (!s || s === '--') return '--';
+        const m12 = s.match(/^(\d{1,2}):(\d{2})(?::\d{2})?\s*(AM|PM)$/i);
+        if (m12) {
+            let h = parseInt(m12[1], 10);
+            const min = m12[2];
+            const ampm = m12[3].toUpperCase();
+            if (h === 0) h = 12;
+            if (h > 12) h = h % 12 || 12;
+            return `${String(h).padStart(2, '0')}:${min} ${ampm}`;
+        }
+        const m24 = s.match(/^(\d{1,2}):(\d{2})(?::\d{2})?$/);
+        if (m24) {
+            const h24 = parseInt(m24[1], 10);
+            const min = m24[2];
+            if (h24 >= 0 && h24 <= 23) {
+                const ampm = h24 >= 12 ? 'PM' : 'AM';
+                const h12 = h24 % 12 === 0 ? 12 : (h24 % 12);
+                return `${String(h12).padStart(2, '0')}:${min} ${ampm}`;
+            }
+        }
+        return s;
+    }
+
+    function formatUniformNotificationTime(entryOrTime, nowMs = Date.now()) {
+        let tsMs = 0;
+        let rawTimeStr = '';
+        if (entryOrTime && typeof entryOrTime === 'object') {
+            tsMs = resolveNotificationEntryTimestampMs(entryOrTime);
+            rawTimeStr = String(entryOrTime.timeStr || '').trim();
+        } else if (typeof entryOrTime === 'number' && Number.isFinite(entryOrTime)) {
+            tsMs = entryOrTime > 1e11 ? entryOrTime : (entryOrTime > 1e8 ? entryOrTime * 1000 : 0);
+        } else {
+            rawTimeStr = String(entryOrTime || '').trim();
+        }
+
+        let clockText = '--';
+        if (Number.isFinite(tsMs) && tsMs > 1e11) {
+            const ist = new Date(tsMs + 19800000);
+            const h24 = ist.getUTCHours();
+            const m = ist.getUTCMinutes();
+            const ampm = h24 >= 12 ? 'PM' : 'AM';
+            const h12 = h24 % 12 === 0 ? 12 : (h24 % 12);
+            clockText = `${String(h12).padStart(2, '0')}:${String(m).padStart(2, '0')} ${ampm}`;
+        } else if (rawTimeStr) {
+            clockText = formatUniformClockFromString(rawTimeStr);
+        }
+
+        const agoText = (Number.isFinite(tsMs) && tsMs > 1e11) ? formatRelativeElapsedTime(tsMs, nowMs) : '';
+        const fullText = agoText ? `${clockText} (${agoText})` : clockText;
+
+        return {
+            clockText,
+            agoText,
+            fullText,
+            tsMs
+        };
+    }
+
     const api = {
         DEFAULT_OPTIONAL_INDICATORS,
         ALL_OPTIONAL_IND_KEYS,
@@ -3493,7 +5073,10 @@
         computeATR,
         computeRSI,
         computeEfficiencyRatio,
+        computeADX,
         computeSupertrend,
+        getSegmentSupertrendConfig,
+        getSegmentOptionTargetBand,
         computeSessionVWAP,
         computeBollingerBands,
         computeVolumeSMA,
@@ -3502,8 +5085,16 @@
         computeDynamicTargetPlan,
         evaluateSignalOutcome,
         generateAiChartSignals,
+        generateCandleChartBasicSignals,
         buildOptionalIndicatorSeriesData,
+        parseExpiryToIso,
+        resolveCurrentMonthOptionExpiry,
         formatOptionExpiryTag,
+        resolveOptionBaseTicker,
+        OPTION_LOT_SIZE_MAP,
+        resolveOptionLotSize,
+        appendLotSizeTag,
+        formatStandardOptionScriptName,
         getOptionStrikeStep,
         isLockedSignalConsistentWithCandle,
         buildOptionSuggestionPlan,
@@ -3517,6 +5108,18 @@
         buildOptionPriceScaleTicks,
         resolveAiSignalCardPlacements,
         computeOutcomeLeaderConnector,
+        computeNotificationModuleAccuracy,
+        formatStandardNotifResultBadge,
+        formatStandardHitNotificationTitle,
+        createEmptyLifetimeAccuracyStore,
+        recordSignalsInLifetimeAccuracyStore,
+        computeLifetimeModuleAccuracy,
+        compareNotificationEntries,
+        sortNotificationEntries,
+        isExpiryDateTodayIst,
+        parseStructuredNotificationScriptParts,
+        formatRelativeElapsedTime,
+        formatUniformNotificationTime,
         clearLockedSignals,
         getPrecisionForSymbol,
         isGoldOrSilverInrSymbol,
@@ -3536,5 +5139,10 @@
 
     if (root && typeof root === 'object') {
         root.RfAiChartsEngine = api;
+        root.RfOptionLotSize = {
+            map: OPTION_LOT_SIZE_MAP,
+            resolve: resolveOptionLotSize,
+            appendTag: appendLotSizeTag
+        };
     }
 })(typeof window !== 'undefined' ? window : globalThis);

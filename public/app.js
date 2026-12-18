@@ -278,37 +278,47 @@ function startDashboardAfterLogin() {
     // Load Master File from Local Storage after painting UI, then refresh from Cloud in background
     loadMasterOnStartup();
 
+    // Sync & render default NOTIFICATION MSG tab immediately on startup when active
+    if (isTabActive('tab-notification-msg')) {
+        window.RfTerminalUI?.updateActiveWorkspaceTitle();
+        if (typeof window.RfPush?.syncRecentServerSignals === 'function') {
+            window.RfPush.syncRecentServerSignals();
+        }
+        if (typeof window.renderNotificationMsgTable === 'function') {
+            window.renderNotificationMsgTable();
+        }
+        if (typeof window.refreshVisibleNotificationLivePrices === 'function') {
+            window.refreshVisibleNotificationLivePrices();
+        }
+    }
+
     // Connect real-time WebSocket stream (2x/sec push) with automatic HTTP fallback
     if (window.RfTerminalUI && typeof window.RfTerminalUI.connectMarketStream === 'function') {
         window.RfTerminalUI.connectMarketStream();
     }
 
-    // Live 2x/sec (500ms) feed fallback for NIFTY 50, SENSEX, GOLD/10g (INR & USD), SILVER/1kg (INR & USD), NASDAQ, HANG SENG & Advance/Decline
+    // Live 3x/sec (330ms) feed for NIFTY 50, SENSEX, BANK NIFTY, GOLD/10g, GOLD MINI, SILVER/1kg, SILVER MINI, USD, NASDAQ, HANG SENG & Breadth
     if (typeof fetchLiveMarket1s === 'function') {
-        fetchLiveMarket1s();
+        fetchLiveMarket1s(true);
     }
     if (!liveMarket1sTimer) {
         liveMarket1sTimer = setInterval(() => {
-            if (document.hidden) return;
             if (typeof fetchLiveMarket1s === 'function') {
                 fetchLiveMarket1s();
             }
-        }, 500);
+        }, 330);
     }
 
     // Fetch segment indices (Large/Mid/Small Cap leader) every 1s via live NSE/Groww
     fetchMarketIndices();
     if (!marketIndicesTimer) {
-        marketIndicesTimer = setInterval(() => {
-            if (document.hidden) return;
-            fetchMarketIndices();
-        }, 1000);
+        marketIndicesTimer = setInterval(fetchMarketIndices, 1000);
     }
 
     // Central 2x/sec (500ms) live price updater for ALL active stock/index tabs (guarded by in-flight flag)
     if (!autoRefreshTimer) {
         autoRefreshTimer = setInterval(async () => {
-            if (document.hidden || isAutoRefreshInFlight) return;
+            if (isAutoRefreshInFlight) return;
             isAutoRefreshInFlight = true;
             try {
                 const activeTab = document.querySelector('.nav-btn.active');
@@ -397,7 +407,7 @@ function startDashboardAfterLogin() {
     // 2x/sec (500ms) live updater for કોલ પુટ (Call Put) Option Chain & Tickertape Market Mood Index
     if (!callPutTimer) {
         callPutTimer = setInterval(() => {
-            if (document.hidden || !isTabActive('tab-call-put')) return;
+            if (!isTabActive('tab-call-put')) return;
             if (typeof fetchCallPutAndMmiData === 'function') {
                 fetchCallPutAndMmiData(false);
             }
@@ -407,7 +417,7 @@ function startDashboardAfterLogin() {
     // 2x/sec (500ms) live updater for OPTION TIPS (Options CE/PE + Gold/Silver + All NSE + 12 Brokerages)
     if (!optionTipsTimer) {
         optionTipsTimer = setInterval(() => {
-            if (document.hidden || !isTabActive('tab-option-tips')) return;
+            if (!isTabActive('tab-option-tips')) return;
             if (typeof window.fetchOptionTipsData === 'function') {
                 window.fetchOptionTipsData(false);
             }
@@ -417,7 +427,6 @@ function startDashboardAfterLogin() {
     // Live 2x/sec (500ms) candle updater for active Candle Chart tab or open Research/Price modals
     if (!candle1sTimer) {
         candle1sTimer = setInterval(() => {
-            if (document.hidden) return;
             if (typeof refreshVisibleCandles1s === 'function') {
                 refreshVisibleCandles1s();
             }
@@ -489,12 +498,12 @@ function initEvents() {
             if (!liveMarket1sTimer) {
                 liveMarket1sTimer = setInterval(() => {
                     if (typeof fetchLiveMarket1s === 'function') fetchLiveMarket1s();
-                }, 500);
+                }, 380);
             }
             if (!candle1sTimer) {
                 candle1sTimer = setInterval(() => {
                     if (typeof refreshVisibleCandles1s === 'function') refreshVisibleCandles1s();
-                }, 500);
+                }, 380);
             }
         }, 0);
     } else if (isAiChartsDirectMode) {
@@ -522,7 +531,7 @@ function initEvents() {
             if (!liveMarket1sTimer) {
                 liveMarket1sTimer = setInterval(() => {
                     if (typeof fetchLiveMarket1s === 'function') fetchLiveMarket1s();
-                }, 500);
+                }, 380);
             }
         }, 0);
     } else if (isAiDigitalDirectMode) {
@@ -550,11 +559,20 @@ function initEvents() {
             if (!liveMarket1sTimer) {
                 liveMarket1sTimer = setInterval(() => {
                     if (typeof fetchLiveMarket1s === 'function') fetchLiveMarket1s();
-                }, 500);
+                }, 380);
             }
         }, 0);
     } else if (window.RfAuthAdmin && typeof window.RfAuthAdmin.init === 'function') {
         window.RfAuthAdmin.init();
+        // Safety net: if RfAuthAdmin already unlocked the terminal before app.js finished loading, start dashboard immediately
+        if (!hasStartedDashboard) {
+            const sess = typeof window.RfAuthAdmin.getSession === 'function' ? window.RfAuthAdmin.getSession() : null;
+            const appVisible = mainApp && !mainApp.classList.contains('hidden');
+            if ((sess && sess.loggedIn) || appVisible || window.__rfPendingStartDashboard) {
+                window.__rfPendingStartDashboard = false;
+                setTimeout(startDashboardAfterLogin, 0);
+            }
+        }
     } else {
         const sessionLoggedIn = sessionStorage.getItem('isLoggedIn');
         if (sessionLoggedIn === 'true') {
@@ -562,6 +580,16 @@ function initEvents() {
             if (mainApp) mainApp.classList.remove('hidden');
             setTimeout(startDashboardAfterLogin, 0);
         }
+    }
+
+    // Always start the Live Market Ribbon & dashboard the moment #main-app becomes visible (eliminates any script-order race)
+    if (mainApp && typeof MutationObserver !== 'undefined') {
+        const appVisObserver = new MutationObserver(() => {
+            if (!hasStartedDashboard && !mainApp.classList.contains('hidden')) {
+                startDashboardAfterLogin();
+            }
+        });
+        appVisObserver.observe(mainApp, { attributes: true, attributeFilter: ['class'] });
     }
 
     // Master Upload
@@ -682,6 +710,7 @@ function initEvents() {
     }
 
     // Tab switching logic
+    const tabAllInOne    = document.getElementById('tab-all-in-one');
     const tabOverview    = document.getElementById('tab-overview');
     const tabResearch    = document.getElementById('tab-research');
     const tabPortfolio   = document.getElementById('tab-portfolio');
@@ -701,9 +730,11 @@ function initEvents() {
     const tabAiCharts    = document.getElementById('tab-ai-charts');
     const tabAiDigital   = document.getElementById('tab-ai-digital');
     const tabAiDigitalList = document.getElementById('tab-ai-digital-list');
+    const tabNotificationMsg = document.getElementById('tab-notification-msg');
     const tabSamcoWeb    = document.getElementById('tab-samco-web');
     const tabWhatsappWeb = document.getElementById('tab-whatsapp-web');
     
+    const allInOneTabContent      = document.getElementById('all-in-one-tab-content');
     const overviewTabContent      = document.getElementById('overview-tab-content');
     const researchTabContent      = document.getElementById('research-tab-content');
     const portfolioTabContent     = document.getElementById('portfolio-tab-content');
@@ -723,13 +754,14 @@ function initEvents() {
     const aiChartsTabContent      = document.getElementById('ai-charts-tab-content');
     const aiDigitalTabContent     = document.getElementById('ai-digital-tab-content');
     const aiDigitalListTabContent = document.getElementById('ai-digital-list-tab-content');
+    const notificationMsgTabContent = document.getElementById('notification-msg-tab-content');
     const samcoWebTabContent      = document.getElementById('samco-web-tab-content');
     const whatsappWebTabContent   = document.getElementById('whatsapp-web-tab-content');
 
     const tabAdmin = document.getElementById('tab-admin');
     const adminTabContent = document.getElementById('admin-tab-content');
 
-    let lastNonSamcoTabBtn = tabOverview || tabResearch;
+    let lastNonSamcoTabBtn = tabNotificationMsg || tabAllInOne || tabOverview || tabResearch;
     const hideAllTabs = (activePortal = false) => {
         const keepSamcoFullscreen = activePortal === true || activePortal === 'samco';
         const keepWaFullscreen = activePortal === 'wa';
@@ -739,15 +771,18 @@ function initEvents() {
         if (!keepWaFullscreen) {
             document.body.classList.remove('wa-fullscreen-mode');
         }
-        [overviewTabContent, researchTabContent, portfolioTabContent, resultsTabContent, watchlistTabContent, morningPicksTabContent, adviceTabContent, volPromoterTabContent, circuitsTabContent, globalIndicesTabContent, intradayTabContent, masterPieceTabContent, callPutTabContent, optionChainTabContent, optionTipsTabContent, candleChartTabContent, aiChartsTabContent, aiDigitalTabContent, aiDigitalListTabContent, samcoWebTabContent, whatsappWebTabContent, adminTabContent]
+        [allInOneTabContent, overviewTabContent, researchTabContent, portfolioTabContent, resultsTabContent, watchlistTabContent, morningPicksTabContent, adviceTabContent, volPromoterTabContent, circuitsTabContent, globalIndicesTabContent, intradayTabContent, masterPieceTabContent, callPutTabContent, optionChainTabContent, optionTipsTabContent, candleChartTabContent, aiChartsTabContent, aiDigitalTabContent, aiDigitalListTabContent, notificationMsgTabContent, samcoWebTabContent, whatsappWebTabContent, adminTabContent]
             .forEach(el => el && el.classList.add('hidden'));
-        [tabOverview, tabResearch, tabPortfolio, tabResults, tabWatchlist, tabMorning, tabAdvice, tabVolPromoter, tabCircuits, tabGlobalIndices, tabIntraday, tabMasterPiece, tabCallPut, tabOptionChain, tabOptionTips, tabCandleChart, tabAiCharts, tabAiDigital, tabAiDigitalList, tabSamcoWeb, tabWhatsappWeb, tabAdmin]
+        [tabAllInOne, tabOverview, tabResearch, tabPortfolio, tabResults, tabWatchlist, tabMorning, tabAdvice, tabVolPromoter, tabCircuits, tabGlobalIndices, tabIntraday, tabMasterPiece, tabCallPut, tabOptionChain, tabOptionTips, tabCandleChart, tabAiCharts, tabAiDigital, tabAiDigitalList, tabNotificationMsg, tabSamcoWeb, tabWhatsappWeb, tabAdmin]
             .forEach(el => el && el.classList.remove('active'));
         if (window.RfAiCharts && typeof window.RfAiCharts.pause === 'function') {
             window.RfAiCharts.pause();
         }
         if (window.RfAiDigital && typeof window.RfAiDigital.pause === 'function') {
             window.RfAiDigital.pause();
+        }
+        if (window.RfCandleBasic && typeof window.RfCandleBasic.pause === 'function') {
+            window.RfCandleBasic.pause();
         }
         if (window.RfAuthAdmin && typeof window.RfAuthAdmin.leaveAdminUrlIfActive === 'function') {
             window.RfAuthAdmin.leaveAdminUrlIfActive();
@@ -765,13 +800,24 @@ function initEvents() {
     };
     window.__rfHideAllTabs = hideAllTabs;
     window.__rfActivateLastTabFromSamco = () => {
-        const targetBtn = lastNonSamcoTabBtn || tabOverview || tabResearch;
+        const targetBtn = lastNonSamcoTabBtn || tabNotificationMsg || tabAllInOne || tabOverview || tabResearch;
         if (targetBtn) targetBtn.click();
     };
     window.__rfActivateLastTabFromWa = () => {
-        const targetBtn = lastNonSamcoTabBtn || tabOverview || tabResearch;
+        const targetBtn = lastNonSamcoTabBtn || tabNotificationMsg || tabAllInOne || tabOverview || tabResearch;
         if (targetBtn) targetBtn.click();
     };
+
+    if (tabAllInOne && allInOneTabContent) {
+        tabAllInOne.addEventListener('click', () => {
+            lastNonSamcoTabBtn = tabAllInOne;
+            hideAllTabs();
+            tabAllInOne.classList.add('active');
+            allInOneTabContent.classList.remove('hidden');
+            window.RfTerminalUI?.updateActiveWorkspaceTitle();
+            window.RahulAllInOneTerminal?.onTabShown?.();
+        });
+    }
 
     if (tabOverview && overviewTabContent) {
         tabOverview.addEventListener('click', () => {
@@ -978,6 +1024,25 @@ function initEvents() {
             window.RfTerminalUI?.updateActiveWorkspaceTitle();
             if (typeof window.renderAiDigitalListTable === 'function') {
                 window.renderAiDigitalListTable();
+            }
+        });
+    }
+
+    if (tabNotificationMsg && notificationMsgTabContent) {
+        tabNotificationMsg.addEventListener('click', () => {
+            lastNonSamcoTabBtn = tabNotificationMsg;
+            hideAllTabs();
+            tabNotificationMsg.classList.add('active');
+            notificationMsgTabContent.classList.remove('hidden');
+            window.RfTerminalUI?.updateActiveWorkspaceTitle();
+            if (typeof window.RfPush?.syncRecentServerSignals === 'function') {
+                window.RfPush.syncRecentServerSignals();
+            }
+            if (typeof window.renderNotificationMsgTable === 'function') {
+                window.renderNotificationMsgTable();
+            }
+            if (typeof window.refreshVisibleNotificationLivePrices === 'function') {
+                window.refreshVisibleNotificationLivePrices();
             }
         });
     }
@@ -3354,17 +3419,36 @@ function showNotification(message, type = 'info') {
     if (type === 'error') icon = 'fa-exclamation-circle';
     if (type === 'warning') icon = 'fa-exclamation-triangle';
     
-    notif.innerHTML = `
-        <i class="fa-solid ${icon}"></i>
-        <span>${message}</span>
-    `;
-    
+    const iconEl = document.createElement('i');
+    iconEl.className = `fa-solid ${icon}`;
+    const spanEl = document.createElement('span');
+    const rawMsg = String(message ?? '');
+    if (/Exp\.\s*Today/i.test(rawMsg)) {
+        const parts = rawMsg.split(/(Exp\.\s*Today)/gi);
+        for (const part of parts) {
+            if (!part) continue;
+            if (/^Exp\.\s*Today$/i.test(part)) {
+                const expSpan = document.createElement('span');
+                expSpan.className = 'notif-seg-exp-today';
+                expSpan.textContent = 'Exp. Today';
+                spanEl.appendChild(expSpan);
+            } else {
+                spanEl.appendChild(document.createTextNode(part));
+            }
+        }
+    } else {
+        spanEl.textContent = rawMsg;
+    }
+    notif.appendChild(iconEl);
+    notif.appendChild(spanEl);
+
     notificationContainer.appendChild(notif);
     
     setTimeout(() => {
         notif.style.animation = 'fadeIn 0.3s ease reverse';
         setTimeout(() => notif.remove(), 300);
     }, 4000);
+    return notif;
 }
 
 // FIX: Validate strict DD-MM-YYYY date strings
@@ -8378,30 +8462,25 @@ function updateTickerPair(valId, chgId, item, opts = {}) {
     const pct = Number(item.changePercent || 0);
 
     if (valEl) {
-        const nextValText = `${prefix}${price.toLocaleString('en-IN', {
+        const prevP = Number(valEl.dataset.prevTickPrice);
+        valEl.textContent = `${prefix}${price.toLocaleString('en-IN', {
             minimumFractionDigits: decimals,
             maximumFractionDigits: decimals
         })}`;
-        if (valEl._rfLastText !== nextValText) {
-            valEl._rfLastText = nextValText;
-            valEl.textContent = nextValText;
+        valEl.dataset.prevTickPrice = String(price);
+        if (Number.isFinite(prevP) && Math.abs(price - prevP) > 1e-6) {
+            valEl.classList.remove('rf-ribbon-tick-up', 'rf-ribbon-tick-down');
+            void valEl.offsetWidth;
+            valEl.classList.add(price > prevP ? 'rf-ribbon-tick-up' : 'rf-ribbon-tick-down');
         }
     }
     if (chgEl) {
         const sign = change >= 0 ? '+' : '';
-        const nextChgText = `${sign}${change.toLocaleString('en-IN', {
+        chgEl.textContent = `${sign}${change.toLocaleString('en-IN', {
             minimumFractionDigits: decimals,
             maximumFractionDigits: decimals
         })} (${sign}${pct.toFixed(2)}%)`;
-        const nextColor = change >= 0 ? 'var(--success-color)' : 'var(--danger-color)';
-        if (chgEl._rfLastText !== nextChgText) {
-            chgEl._rfLastText = nextChgText;
-            chgEl.textContent = nextChgText;
-        }
-        if (chgEl._rfLastColor !== nextColor) {
-            chgEl._rfLastColor = nextColor;
-            chgEl.style.color = nextColor;
-        }
+        chgEl.style.color = change >= 0 ? 'var(--success-color)' : 'var(--danger-color)';
     }
 }
 
@@ -8409,29 +8488,24 @@ function updateRibbonStateBadge(stateId, item) {
     const el = document.getElementById(stateId);
     if (!el || !item) return;
     const st = String(item.marketState || (item.isOpen ? 'OPEN' : 'CLOSED')).toUpperCase();
-    let nextText = st;
-    let nextClass = 'index-state st-closed';
     if (st === 'OPEN') {
-        nextText = 'OPEN';
-        nextClass = 'index-state st-open';
+        el.textContent = 'OPEN';
+        el.className = 'index-state st-open';
     } else if (st === 'PARITY') {
-        nextText = 'SPOT PARITY';
-        nextClass = 'index-state st-parity';
-    }
-    if (el._rfLastText !== nextText) {
-        el._rfLastText = nextText;
-        el.textContent = nextText;
-    }
-    if (el._rfLastClass !== nextClass) {
-        el._rfLastClass = nextClass;
-        el.className = nextClass;
+        el.textContent = 'SPOT PARITY';
+        el.className = 'index-state st-parity';
+    } else {
+        el.textContent = st;
+        el.className = 'index-state st-closed';
     }
 }
 
-const HEADER_EXPIRY_STORAGE_KEY = 'rf_header_expiries_v2';
+const HEADER_EXPIRY_STORAGE_KEY = 'rf_header_expiries_v3';
 let lastLiveMarketPayload = null;
 window.__rfHeaderSelectedExpiries = (() => {
     try {
+        // Clear legacy v2 overrides that could lock users onto stale SPOT or past expiries
+        try { localStorage.removeItem('rf_header_expiries_v2'); } catch (_) {}
         const raw = localStorage.getItem(HEADER_EXPIRY_STORAGE_KEY);
         const parsed = raw ? JSON.parse(raw) : {};
         return (parsed && typeof parsed === 'object') ? parsed : {};
@@ -8439,6 +8513,26 @@ window.__rfHeaderSelectedExpiries = (() => {
         return {};
     }
 })();
+
+function getIstClockMetaForExpiry() {
+    const istDate = new Date(Date.now() + 19800000);
+    return {
+        todayIso: istDate.toISOString().slice(0, 10),
+        minutesOfDay: istDate.getUTCHours() * 60 + istDate.getUTCMinutes()
+    };
+}
+
+function isHeaderExpiryStillActive(expIso, key) {
+    const exp = String(expIso || '').trim();
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(exp)) return true;
+    const { todayIso, minutesOfDay } = getIstClockMetaForExpiry();
+    if (exp > todayIso) return true;
+    if (exp < todayIso) return false;
+    const isMcx = key === 'gold' || key === 'goldMini' || key === 'silver' || key === 'silverMini';
+    const isGlobal = key === 'goldUsd' || key === 'silverUsd' || key === 'nasdaq' || key === 'hangseng';
+    const closeMin = isMcx ? (23 * 60 + 30) : (isGlobal ? (23 * 60 + 55) : (15 * 60 + 30));
+    return minutesOfDay < closeMin;
+}
 
 function saveHeaderSelectedExpiries() {
     try {
@@ -8468,19 +8562,20 @@ const MCX_HEADER_KEY_TO_CHART_SYM = {
 };
 
 function syncMatchingOptionChainExpiry(key, value) {
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(String(value || ''))) return;
+    const cleanVal = String(value || '').replace(/_FUT$/, '');
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(cleanVal)) return;
     const ocSym = HEADER_KEY_TO_OC_SYMBOL[key];
     if (!ocSym) return;
     const cpSym = document.getElementById('cp-symbol-select')?.value;
     const cpExp = document.getElementById('cp-expiry-select');
-    if (cpSym === ocSym && cpExp && Array.from(cpExp.options).some(o => o.value === value)) {
-        cpExp.value = value;
+    if (cpSym === ocSym && cpExp && Array.from(cpExp.options).some(o => o.value === cleanVal)) {
+        cpExp.value = cleanVal;
         if (typeof window.fetchCallPutAndMmiData === 'function') window.fetchCallPutAndMmiData(true);
     }
     const ocSymEl = document.getElementById('oc-symbol-select');
     const ocExp = document.getElementById('oc-expiry-select');
-    if (ocSymEl?.value === ocSym && ocExp && Array.from(ocExp.options).some(o => o.value === value)) {
-        ocExp.value = value;
+    if (ocSymEl?.value === ocSym && ocExp && Array.from(ocExp.options).some(o => o.value === cleanVal)) {
+        ocExp.value = cleanVal;
         if (window.RfOptionChain?.refresh) window.RfOptionChain.refresh(true);
     }
 }
@@ -8493,7 +8588,8 @@ function wireHeaderExpirySelectors() {
         if (!sel) return;
         const key = sel.dataset.expiryKey;
         if (!key) return;
-        window.__rfHeaderSelectedExpiries[key] = sel.value;
+        const { todayIso } = getIstClockMetaForExpiry();
+        window.__rfHeaderSelectedExpiries[key] = { id: sel.value, day: todayIso };
         saveHeaderSelectedExpiries();
         if (lastLiveMarketPayload && typeof window.applyLiveMarketPayload === 'function') {
             window.applyLiveMarketPayload(lastLiveMarketPayload);
@@ -8507,7 +8603,10 @@ function wireHeaderExpirySelectors() {
             if (window.RfAiDigital?.syncSelectedMcxExpiry) {
                 window.RfAiDigital.syncSelectedMcxExpiry(key, sel.value);
             }
-            if (typeof candleTabState !== 'undefined' && candleTabState?.symbol && normalizeCandleSymbolInput(candleTabState.symbol) === targetSym && typeof loadCandleChartTab === 'function') {
+            if (window.RfCandleBasic?.syncSelectedMcxExpiry) {
+                window.RfCandleBasic.syncSelectedMcxExpiry(key, sel.value);
+            }
+            if (!isCandleBasicWorkspaceMode() && typeof candleTabState !== 'undefined' && candleTabState?.symbol && normalizeCandleSymbolInput(candleTabState.symbol) === targetSym && typeof loadCandleChartTab === 'function') {
                 candleSeriesCache?.delete?.(`${targetSym}:${candleTabState.interval}`);
                 loadCandleChartTab(targetSym, candleTabState.interval, true);
             }
@@ -8529,9 +8628,12 @@ function getSelectedMcxExpiryParam(sym) {
             : (clean === 'SILVER_INR' ? 'silver'
                 : (clean === 'SILVERM_INR' ? 'silverMini' : '')));
     if (!key) return '';
-    const saved = String(window.__rfHeaderSelectedExpiries?.[key] || '').trim();
-    const todayIstIso = new Date(Date.now() + 19800000).toISOString().slice(0, 10);
-    return (/^\d{4}-\d{2}-\d{2}$/.test(saved) && saved >= todayIstIso) ? saved : '';
+    const rawEntry = window.__rfHeaderSelectedExpiries?.[key];
+    const saved = typeof rawEntry === 'object' && rawEntry !== null ? String(rawEntry.id || '').trim() : String(rawEntry || '').trim();
+    const savedDay = typeof rawEntry === 'object' && rawEntry !== null ? String(rawEntry.day || '').trim() : '';
+    const { todayIso } = getIstClockMetaForExpiry();
+    if (savedDay && savedDay !== todayIso) return '';
+    return (/^\d{4}-\d{2}-\d{2}$/.test(saved) && isHeaderExpiryStillActive(saved, key)) ? saved : '';
 }
 
 const __rfLastResolvedExpiryByKey = new Map();
@@ -8540,10 +8642,10 @@ function resolveHeaderSelectedContract(key, item) {
     if (!item) return null;
     const select = document.getElementById(`${key}-expiry-select`);
     const rawContracts = Array.isArray(item.contracts) ? item.contracts : [];
-    const todayIstIso = new Date(Date.now() + 19800000).toISOString().slice(0, 10);
+    const { todayIso } = getIstClockMetaForExpiry();
     const nonExpired = rawContracts.filter(c => {
-        const exp = String(c?.expiry || c?.id || '');
-        if (/^\d{4}-\d{2}-\d{2}$/.test(exp)) return exp >= todayIstIso;
+        const exp = String(c?.expiry || c?.id || '').replace(/_FUT$/, '');
+        if (/^\d{4}-\d{2}-\d{2}$/.test(exp)) return isHeaderExpiryStillActive(exp, key);
         return true;
     });
     const contracts = nonExpired.length > 0 ? nonExpired : rawContracts;
@@ -8555,12 +8657,19 @@ function resolveHeaderSelectedContract(key, item) {
         return item;
     }
 
-    const savedId = window.__rfHeaderSelectedExpiries?.[key];
-    const isExpiredSaved = /^\d{4}-\d{2}-\d{2}$/.test(String(savedId || '')) && String(savedId) < todayIstIso;
-    let matched = !isExpiredSaved ? contracts.find(c => String(c.id) === String(savedId)) : null;
+    const rawSaved = window.__rfHeaderSelectedExpiries?.[key];
+    const savedId = typeof rawSaved === 'object' && rawSaved !== null ? String(rawSaved.id || '').trim() : String(rawSaved || '').trim();
+    const savedDay = typeof rawSaved === 'object' && rawSaved !== null ? String(rawSaved.day || '').trim() : '';
+    const savedExp = savedId.replace(/_FUT$/, '');
+    const isStaleOrAuto = !savedId || savedId === 'SPOT' || savedId === 'FRONT' || savedId === 'AUTO'
+        || (savedDay !== todayIso)
+        || (/^\d{4}-\d{2}-\d{2}$/.test(savedExp) && !isHeaderExpiryStillActive(savedExp, key));
+
+    let matched = !isStaleOrAuto ? contracts.find(c => String(c.id) === savedId) : null;
     if (!matched) {
+        // Always auto-select the active current applicable expiry (contracts[0]) without user intervention
         matched = contracts[0];
-        if (savedId && window.__rfHeaderSelectedExpiries) {
+        if (rawSaved && window.__rfHeaderSelectedExpiries) {
             delete window.__rfHeaderSelectedExpiries[key];
             saveHeaderSelectedExpiries();
         }
@@ -8579,7 +8688,10 @@ function resolveHeaderSelectedContract(key, item) {
             if (window.RfAiDigital?.syncSelectedMcxExpiry) {
                 window.RfAiDigital.syncSelectedMcxExpiry(key, nextResolvedId);
             }
-            if (typeof candleTabState !== 'undefined' && candleTabState?.symbol && normalizeCandleSymbolInput(candleTabState.symbol) === targetSym && typeof loadCandleChartTab === 'function') {
+            if (window.RfCandleBasic?.syncSelectedMcxExpiry) {
+                window.RfCandleBasic.syncSelectedMcxExpiry(key, nextResolvedId);
+            }
+            if (!isCandleBasicWorkspaceMode() && typeof candleTabState !== 'undefined' && candleTabState?.symbol && normalizeCandleSymbolInput(candleTabState.symbol) === targetSym && typeof loadCandleChartTab === 'function') {
                 candleSeriesCache?.delete?.(`${targetSym}:${candleTabState.interval}`);
                 loadCandleChartTab(targetSym, candleTabState.interval, true);
             }
@@ -8698,6 +8810,12 @@ window.applyLiveMarketPayload = function(d, opts = {}) {
     if (window.RfAiDigital && typeof window.RfAiDigital.applyLiveMarketStream === 'function') {
         window.RfAiDigital.applyLiveMarketStream(d, aiStreamSnapshot);
     }
+    if (window.RfCandleBasic && typeof window.RfCandleBasic.applyLiveMarketStream === 'function') {
+        window.RfCandleBasic.applyLiveMarketStream(d, aiStreamSnapshot);
+    }
+    if (window.RahulAllInOneTerminal && typeof window.RahulAllInOneTerminal.applyLiveMarketStream === 'function') {
+        window.RahulAllInOneTerminal.applyLiveMarketStream(d, aiStreamSnapshot);
+    }
 
     // 2. Update Call Put tab live strip (including separate INR, Mini & USD Gold/Silver cards, NASDAQ & HANG SENG)
     updateTickerPair('cp-live-nifty-val', 'cp-live-nifty-chg', activeNifty, { decimals: 2 });
@@ -8774,6 +8892,9 @@ window.applyLiveMarketPayload = function(d, opts = {}) {
 
     // 4. Update Market Overview cards & breadth
     window.RfTerminalUI?.renderMarketOverview(d);
+    if (typeof window.onLiveMarketTickForNotifications === 'function') {
+        window.onLiveMarketTickForNotifications(d);
+    }
 };
 
 window.fetchLiveMarket1s = async function(force = false) {
@@ -8781,12 +8902,13 @@ window.fetchLiveMarket1s = async function(force = false) {
     if (isLiveMarket1sInFlight) return;
     isLiveMarket1sInFlight = true;
     try {
-        const res = await fetchWithTimeout('/api/live-market', { cache: 'no-store' }, 4000);
+        const timeoutMs = !lastLiveMarketPayload ? 8500 : 4000;
+        const res = await fetchWithTimeout('/api/live-market', { cache: 'no-store' }, timeoutMs);
         if (!res.ok) return;
         const d = await res.json();
         window.applyLiveMarketPayload(d);
     } catch (err) {
-        console.warn('[Live Market 2x/s]', err.message);
+        console.warn('[Live Market 3x/s]', err.message);
     } finally {
         isLiveMarket1sInFlight = false;
     }
@@ -8899,12 +9021,13 @@ const CANDLE_IND_CFG_STORAGE_KEY = 'rf_candle_ind_cfg_v2';
 function createDefaultCandleIndicatorConfig() {
     return {
         emaCross: { enabled: true, shortLength: 20, longLength: 60, shortColor: '#22c55e', shortWidth: 2, longColor: '#ef4444', longWidth: 2 },
-        supertrend: { enabled: true, length: 7, factor: 2, upColor: '#22c55e', downColor: '#ef4444', width: 2, showSignals: true },
+        supertrend: { enabled: true, length: 7, factor: 2, upColor: '#22c55e', downColor: '#ef4444', width: 2, showSignals: true, autoBySegment: true, manualOverride: false },
         rahulSetup: { enabled: true, signalMode: 'allSupertrend', maxCandlePts: 75, startTimeMin: 570, endTimeMin: 900, buyColor: '#10b981', sellColor: '#ef4444' },
         vwap: { enabled: true, source: 'hlc3', color: '#facc15', width: 2 },
         bb: { enabled: true, length: 20, mult: 2, maType: 'SMA', upperColor: '#38bdf8', upperWidth: 1.5, basisColor: '#f59e0b', basisWidth: 1.5, lowerColor: '#38bdf8', lowerWidth: 1.5 },
         vol: { enabled: true, upColor: '#22c55e', downColor: '#ef4444', heightPct: 16 },
-        pivot: { enabled: true, type: 'Standard', timeframe: 'Auto', pColor: '#facc15', rColor: '#ef4444', sColor: '#22c55e', width: 1 }
+        pivot: { enabled: true, type: 'Standard', timeframe: 'Auto', pColor: '#facc15', rColor: '#ef4444', sColor: '#22c55e', width: 1 },
+        adx: { enabled: true, length: 14, threshold: 22, color: '#fbbf24', width: 2 }
     };
 }
 function loadSavedCandleIndicatorConfig() {
@@ -8921,7 +9044,8 @@ function loadSavedCandleIndicatorConfig() {
             vwap: { ...def.vwap, ...(parsed.vwap || {}) },
             bb: { ...def.bb, ...(parsed.bb || {}) },
             vol: { ...def.vol, ...(parsed.vol || {}) },
-            pivot: { ...def.pivot, ...(parsed.pivot || {}) }
+            pivot: { ...def.pivot, ...(parsed.pivot || {}) },
+            adx: { ...def.adx, ...(parsed.adx || {}) }
         };
     } catch (_) {
         return def;
@@ -8944,7 +9068,8 @@ const candleTabState = {
         vwap: Boolean(initialIndCfg.vwap.enabled),
         bb: Boolean(initialIndCfg.bb.enabled),
         vol: Boolean(initialIndCfg.vol.enabled),
-        pivot: Boolean(initialIndCfg.pivot.enabled)
+        pivot: Boolean(initialIndCfg.pivot.enabled),
+        adx: Boolean(initialIndCfg.adx?.enabled ?? true)
     },
     indicatorConfig: initialIndCfg,
     trendLineDrawMode: false,
@@ -11414,7 +11539,85 @@ function updateCandleBannerLiveBadge(symbol, livePrice, prevClose) {
     }
 }
 
+function isCandleBasicWorkspaceMode() {
+    return typeof document !== 'undefined'
+        && !document.body.classList.contains('cc-fullscreen-mode')
+        && Boolean(window.RfCandleBasic);
+}
+
+window.__rfSyncCandleProPanelsFromPane = function(pane, _aiAnalysis, meta = {}) {
+    if (!pane || !pane.chartSymbol) return;
+    const sym = normalizeCandleSymbolInput(pane.chartSymbol);
+    const interval = String(pane.interval || '5m').toLowerCase();
+    const candles = Array.isArray(pane.candles) ? pane.candles : [];
+    const resolvedName = pane.companyName || resolveCandleCompanyName(sym);
+
+    candleTabState.symbol = sym;
+    candleTabState.interval = interval;
+    candleTabState.candles = candles;
+    candleTabState.loadedSymbol = sym;
+    candleTabState.loadedInterval = interval;
+    candleTabState.companyName = resolvedName;
+    candleTabState.isLoading = false;
+    syncCandleControlsFromState();
+
+    const banSymEl = document.getElementById('cc-banner-symbol');
+    const banNameEl = document.getElementById('cc-banner-name');
+    const banTfEl = document.getElementById('cc-banner-tf');
+    const detSymEl = document.getElementById('cc-detected-symbol');
+    const liveBadgeTime = document.getElementById('cc-live-time');
+    const nowStr = new Date().toLocaleTimeString('en-IN', { hour12: false });
+
+    const withLotBanner = (label, s) => {
+        const fn = window.RfOptionLotSize?.appendTag || window.RfAiChartsEngine?.appendLotSizeTag;
+        return typeof fn === 'function' ? fn(label, s) : label;
+    };
+    if (banSymEl) banSymEl.textContent = sym;
+    if (banNameEl) banNameEl.textContent = withLotBanner(resolvedName, sym);
+    if (banTfEl) banTfEl.textContent = `${interval.toUpperCase()} • Live 2x/s (${nowStr})`;
+    if (detSymEl) detSymEl.textContent = `${withLotBanner(resolvedName, sym)} (${sym} • ${interval.toUpperCase()})`;
+    if (liveBadgeTime) liveBadgeTime.textContent = `Live 2x/s • ${nowStr}`;
+
+    const lastBar = candles.length > 0 ? candles[candles.length - 1] : null;
+    const liveClose = (Number.isFinite(Number(pane.livePrice)) && Number(pane.livePrice) > 0)
+        ? Number(pane.livePrice)
+        : (lastBar ? Number(lastBar.close) : null);
+    const prevClose = Number.isFinite(Number(pane.prevClose)) && Number(pane.prevClose) > 0
+        ? Number(pane.prevClose)
+        : (lastBar ? Number(lastBar.open) : null);
+    if (Number.isFinite(liveClose) && liveClose > 0) {
+        updateCandleBannerLiveBadge(sym, liveClose, prevClose);
+    }
+
+    const readoutEl = document.getElementById('cc-hover-readout');
+    if (readoutEl && lastBar) {
+        readoutEl.textContent = `Live (${nowStr}) | O:${fmtCandlePrice(lastBar.open, sym)} H:${fmtCandlePrice(lastBar.high, sym)} L:${fmtCandlePrice(lastBar.low, sym)} C:${fmtCandlePrice(lastBar.close, sym)} (ડબલ-ક્લિક = Full Screen)`;
+    }
+
+    if (meta && meta.tickOnly) return;
+
+    if (candles.length > 0 && window.RfTvCharts && typeof window.RfTvCharts.computeChartAnalysisAndSeries === 'function') {
+        const res = window.RfTvCharts.computeChartAnalysisAndSeries(candles, {
+            symbol: sym,
+            interval,
+            indicators: candleTabState.indicators,
+            indicatorConfig: candleTabState.indicatorConfig
+        });
+        if (res && res.analysis) {
+            applyCandleChartAnalysisUI(sym, interval, candles, res.analysis);
+            window.RfTerminalUI?.updateOrderTicketSymbolContext(sym, candles, res.analysis);
+        }
+    }
+    if (typeof refreshTenMinThreeCandleIndicator === 'function') {
+        refreshTenMinThreeCandleIndicator(sym, null, false);
+    }
+};
+
 window.toggleInAppCandleFullscreen = function(forceState) {
+    if (isCandleBasicWorkspaceMode() && typeof window.RfCandleBasic.toggleGridFullscreen === 'function') {
+        window.RfCandleBasic.toggleGridFullscreen(forceState);
+        return;
+    }
     const next = typeof forceState === 'boolean'
         ? forceState
         : !document.body.classList.contains('cc-inapp-fullscreen');
@@ -11449,6 +11652,7 @@ window.toggleInAppCandleFullscreen = function(forceState) {
 
 function updateActiveBenchmarkCandleFromStream(d, extras = {}) {
     if (!d) return;
+    if (isCandleBasicWorkspaceMode()) return;
     const ccActive = isTabActive('tab-candle-chart')
         || document.body.classList.contains('cc-fullscreen-mode')
         || document.body.classList.contains('cc-inapp-fullscreen');
@@ -11563,6 +11767,7 @@ window.refreshVisibleCandles1s = async function() {
         const jobs = [];
         const activeSym = normalizeCandleSymbolInput(candleTabState.symbol || '');
         if (
+            !isCandleBasicWorkspaceMode() &&
             ccTabActive &&
             !candleTabState.isLoading &&
             candleTabState.symbol &&
@@ -12200,7 +12405,8 @@ function syncCandleControlsFromState() {
         vwap: 'cc-ind-vwap',
         bb: 'cc-bb-toggle',
         vol: 'cc-ind-vol',
-        pivot: 'cc-ind-pivot'
+        pivot: 'cc-ind-pivot',
+        adx: 'cc-ind-adx'
     };
     Object.entries(indMap).forEach(([k, id]) => {
         const el = document.getElementById(id);
@@ -12209,11 +12415,20 @@ function syncCandleControlsFromState() {
         if (el) el.checked = enabled;
     });
 
-    // Update dynamic chip & legend labels to reflect custom lengths/sources/pivot mode
+    // Update dynamic chip & legend labels to reflect segment SuperTrend / ADX / custom settings
+    const segSt = window.RfAiChartsEngine?.getSegmentSupertrendConfig?.(candleTabState.symbol);
+    const useManualSt = Boolean(cfg.supertrend?.manualOverride === true);
+    const effStLen = useManualSt ? (cfg.supertrend.length || segSt?.length || 7) : (segSt?.length || cfg.supertrend.length || 7);
+    const effStFac = useManualSt ? (cfg.supertrend.factor || segSt?.factor || 2) : (segSt?.factor || cfg.supertrend.factor || 2);
+    const adxLen = cfg.adx?.length || 14;
+    const adxThr = cfg.adx?.threshold || 22;
+
     const lblEma = document.getElementById('cc-lbl-emaCross');
     if (lblEma) lblEma.textContent = `EMA Cross (${cfg.emaCross.shortLength}, ${cfg.emaCross.longLength})`;
     const lblSt = document.getElementById('cc-lbl-supertrend');
-    if (lblSt) lblSt.textContent = `Supertrend (${cfg.supertrend.length}, ${cfg.supertrend.factor})`;
+    if (lblSt) lblSt.textContent = `Supertrend (${effStLen}, ${effStFac})`;
+    const fsStLbl = document.querySelector('#ccb-grid-fs-bar [data-aic-ind-wrap="supertrend"] .aic-ind-toggle-text');
+    if (fsStLbl) fsStLbl.textContent = `ST(${effStLen},${effStFac})`;
     const isStrictRahul = cfg.rahulSetup?.signalMode === 'strict5m';
     const lblRahul = document.getElementById('cc-lbl-rahulSetup');
     if (lblRahul) lblRahul.textContent = isStrictRahul
@@ -12226,11 +12441,13 @@ function syncCandleControlsFromState() {
     if (lblBb) lblBb.textContent = `Bollinger (${cfg.bb.length}, ${cfg.bb.mult}, ${cfg.bb.maType})`;
     const lblPv = document.getElementById('cc-lbl-pivot');
     if (lblPv) lblPv.textContent = `Pivot (${cfg.pivot.type})`;
+    const lblAdx = document.getElementById('cc-lbl-adx');
+    if (lblAdx) lblAdx.textContent = `ADX (${adxLen} >${adxThr})`;
 
     const legEma = document.getElementById('cc-leg-ema');
     if (legEma) legEma.textContent = `EMA Cross (${cfg.emaCross.shortLength}/${cfg.emaCross.longLength})`;
     const legSt = document.getElementById('cc-leg-st');
-    if (legSt) legSt.textContent = `Supertrend (${cfg.supertrend.length},${cfg.supertrend.factor}) BUY/SELL`;
+    if (legSt) legSt.textContent = `Supertrend (${effStLen},${effStFac}) BUY/SELL`;
     const legRahul = document.getElementById('cc-leg-rahul');
     if (legRahul) legRahul.textContent = isStrictRahul
         ? `Rahul's 5M Stamps (≤${cfg.rahulSetup?.maxCandlePts || 75} pts)`
@@ -12239,6 +12456,8 @@ function syncCandleControlsFromState() {
     if (legVwap) legVwap.textContent = `VWAP (${String(cfg.vwap.source || 'hlc3').toUpperCase()})`;
     const legBb = document.getElementById('cc-leg-bb');
     if (legBb) legBb.textContent = `BB (${cfg.bb.length},${cfg.bb.mult} ${cfg.bb.maType})`;
+    const legAdx = document.getElementById('cc-leg-adx');
+    if (legAdx) legAdx.textContent = `ADX (${adxLen} >${adxThr})`;
 
     window.updateTrendLineToolbarUI();
 
@@ -12250,6 +12469,14 @@ function syncCandleControlsFromState() {
 function redrawCandleChartWithCurrentConfig() {
     saveCandleIndicatorConfig(candleTabState.indicatorConfig);
     syncCandleControlsFromState();
+    if (isCandleBasicWorkspaceMode()) {
+        window.RfCandleBasic?.reloadPaneWithConfig?.();
+        const activePane = window.RfCandleBasic?.getActivePane?.();
+        if (activePane) {
+            window.__rfSyncCandleProPanelsFromPane(activePane, activePane.lastAnalysis, { tickOnly: false });
+        }
+        return;
+    }
     if (candleTabState.candles.length > 0) {
         const tvContainer = document.getElementById('tv-candle-chart-container');
         const canvas = document.getElementById('candle-main-canvas');
@@ -12312,13 +12539,25 @@ function renderIndicatorSettingsDrawerTab(tabKey) {
         `;
     } else if (tabKey === 'supertrend') {
         const c = cfg.supertrend;
+        const segSt = window.RfAiChartsEngine?.getSegmentSupertrendConfig?.(candleTabState.symbol);
+        const effLen = c.manualOverride ? c.length : (segSt?.length || c.length || 7);
+        const effFac = c.manualOverride ? c.factor : (segSt?.factor || c.factor || 2);
         html = `
-            <div class="cc-ind-field"><label>ATR Length</label><input type="number" min="2" max="100" data-cfg="supertrend.length" value="${c.length}"></div>
-            <div class="cc-ind-field"><label>Factor (Multiplier)</label><input type="number" min="0.5" max="15" step="0.1" data-cfg="supertrend.factor" value="${c.factor}"></div>
+            <div class="cc-ind-field"><label>ATR Mode</label><select data-cfg="supertrend.manualOverride"><option value="false" ${!c.manualOverride ? 'selected' : ''}>Segment Auto (BN/SX/Stocks: 10,2 · Nifty/MCX: 7,2)</option><option value="true" ${c.manualOverride ? 'selected' : ''}>Custom Override</option></select></div>
+            <div class="cc-ind-field"><label>ATR Length</label><input type="number" min="2" max="100" data-cfg="supertrend.length" value="${effLen}"></div>
+            <div class="cc-ind-field"><label>Factor (Multiplier)</label><input type="number" min="0.5" max="15" step="0.1" data-cfg="supertrend.factor" value="${effFac}"></div>
             <div class="cc-ind-field"><label>Up (BUY) Color</label><input type="color" data-cfg="supertrend.upColor" value="${c.upColor}"></div>
             <div class="cc-ind-field"><label>Down (SELL) Color</label><input type="color" data-cfg="supertrend.downColor" value="${c.downColor}"></div>
             <div class="cc-ind-field"><label>Line Width</label><select data-cfg="supertrend.width">${widthOptions(c.width)}</select></div>
             <div class="cc-ind-field"><label>Big BUY/SELL Signals</label><select data-cfg="supertrend.showSignals"><option value="true" ${c.showSignals ? 'selected' : ''}>Show On Candle</option><option value="false" ${!c.showSignals ? 'selected' : ''}>Hide</option></select></div>
+        `;
+    } else if (tabKey === 'adx') {
+        const c = cfg.adx || { enabled: true, length: 14, threshold: 22, color: '#fbbf24', width: 2 };
+        html = `
+            <div class="cc-ind-field"><label>ADX Length</label><input type="number" min="2" max="50" data-cfg="adx.length" value="${c.length}"></div>
+            <div class="cc-ind-field"><label>Min Momentum (&gt;22)</label><input type="number" min="10" max="60" data-cfg="adx.threshold" value="${c.threshold}"></div>
+            <div class="cc-ind-field"><label>Line Color</label><input type="color" data-cfg="adx.color" value="${c.color}"></div>
+            <div class="cc-ind-field"><label>Line Width</label><select data-cfg="adx.width">${widthOptions(c.width)}</select></div>
         `;
     } else if (tabKey === 'vwap') {
         const c = cfg.vwap;
@@ -12406,13 +12645,16 @@ function renderIndicatorSettingsDrawerTab(tabKey) {
             const prop = path[1];
             if (!candleTabState.indicatorConfig[group]) return;
             let val = inp.value;
-            if (inp.type === 'number' || prop.endsWith('Width') || prop === 'width' || prop === 'heightPct' || prop === 'startTimeMin' || prop === 'endTimeMin') {
+            if (inp.type === 'number' || prop.endsWith('Width') || prop === 'width' || prop === 'heightPct' || prop === 'startTimeMin' || prop === 'endTimeMin' || prop === 'threshold') {
                 val = Number(val);
                 if (!Number.isFinite(val)) return;
             } else if (val === 'true' || val === 'false') {
                 val = val === 'true';
             }
             candleTabState.indicatorConfig[group][prop] = val;
+            if (group === 'supertrend' && (prop === 'length' || prop === 'factor')) {
+                candleTabState.indicatorConfig.supertrend.manualOverride = true;
+            }
             redrawCandleChartWithCurrentConfig();
         });
     });
@@ -12478,7 +12720,8 @@ window.initCandleChartTab = function() {
         ['vwap', 'cc-ind-vwap'],
         ['bb', 'cc-bb-toggle'],
         ['vol', 'cc-ind-vol'],
-        ['pivot', 'cc-ind-pivot']
+        ['pivot', 'cc-ind-pivot'],
+        ['adx', 'cc-ind-adx']
     ];
     indCheckboxes.forEach(([key, id]) => {
         const el = document.getElementById(id);
@@ -12489,6 +12732,9 @@ window.initCandleChartTab = function() {
                     candleTabState.indicatorConfig[key].enabled = el.checked;
                 }
                 if (key === 'bb') candleTabState.showBB = el.checked;
+                if (isCandleBasicWorkspaceMode()) {
+                    window.RfCandleBasic?.syncGlobalIndicatorFromCandleBar?.(key, el.checked);
+                }
                 redrawCandleChartWithCurrentConfig();
             });
         }
@@ -12632,7 +12878,7 @@ window.initCandleChartTab = function() {
                     window.updateTrendLineToolbarUI();
                     return;
                 }
-                if (document.body.classList.contains('cc-inapp-fullscreen')) {
+                if (document.body.classList.contains('cc-inapp-fullscreen') && !window.RfCandleBasic?.getState?.()?.gridFullscreen) {
                     window.toggleInAppCandleFullscreen(false);
                 }
             }
@@ -12647,9 +12893,29 @@ window.initCandleChartTab = function() {
             window.toggleInAppCandleFullscreen();
         });
     }
+
+    if (isCandleBasicWorkspaceMode()) {
+        window.RfCandleBasic?.init?.();
+    }
 };
 
 window.loadCandleChartTab = async function(forceRefresh = false) {
+    if (isCandleBasicWorkspaceMode()) {
+        const reqSym = normalizeCandleSymbolInput(candleTabState.symbol || '^NSEI');
+        const reqTf = candleTabState.interval || '5m';
+        candleTabState.symbol = reqSym;
+        candleTabState.interval = reqTf;
+        if (forceRefresh === true && typeof window.RfCandleBasic.setActivePaneSymbolInterval === 'function') {
+            window.RfCandleBasic.setActivePaneSymbolInterval(reqSym, reqTf, true);
+        } else {
+            window.RfCandleBasic?.init?.();
+            const ap = window.RfCandleBasic?.getActivePane?.();
+            if (ap && ap.candles && ap.candles.length > 0) {
+                window.__rfSyncCandleProPanelsFromPane(ap, ap.lastAnalysis, { tickOnly: false });
+            }
+        }
+        return;
+    }
     const symbol = normalizeCandleSymbolInput(candleTabState.symbol || '^NSEI');
     const interval = candleTabState.interval || '5m';
     const reqSeq = ++candleTabState.loadSeq;
@@ -12667,11 +12933,15 @@ window.loadCandleChartTab = async function(forceRefresh = false) {
     const banNameEl = document.getElementById('cc-banner-name');
     const banTfEl = document.getElementById('cc-banner-tf');
 
+    const withLotInitial = (label, s) => {
+        const fn = window.RfOptionLotSize?.appendTag || window.RfAiChartsEngine?.appendLotSizeTag;
+        return typeof fn === 'function' ? fn(label, s) : label;
+    };
     const initialName = resolveCandleCompanyName(symbol);
     if (banSymEl) banSymEl.textContent = symbol;
-    if (banNameEl) banNameEl.textContent = initialName;
+    if (banNameEl) banNameEl.textContent = withLotInitial(initialName, symbol);
     if (banTfEl) banTfEl.textContent = `${interval.toUpperCase()} • Live 2x/s`;
-    if (detSymEl) detSymEl.textContent = `${initialName} (${symbol} • ${interval.toUpperCase()})`;
+    if (detSymEl) detSymEl.textContent = `${withLotInitial(initialName, symbol)} (${symbol} • ${interval.toUpperCase()})`;
     if (patEl) patEl.textContent = `${initialName} (${symbol} • ${interval.toUpperCase()}) લોડ થઈ રહ્યું છે...`;
 
     try {
@@ -12688,9 +12958,9 @@ window.loadCandleChartTab = async function(forceRefresh = false) {
         candleTabState.visibleStartTime = series.visibleStartTime;
 
         if (banSymEl) banSymEl.textContent = symbol;
-        if (banNameEl) banNameEl.textContent = resolvedName;
+        if (banNameEl) banNameEl.textContent = withLotInitial(resolvedName, symbol);
         if (banTfEl) banTfEl.textContent = `${interval.toUpperCase()} • Live 2x/s`;
-        if (detSymEl) detSymEl.textContent = `${resolvedName} (${symbol} • ${interval.toUpperCase()})`;
+        if (detSymEl) detSymEl.textContent = `${withLotInitial(resolvedName, symbol)} (${symbol} • ${interval.toUpperCase()})`;
 
         const lastBar = series.candles[series.candles.length - 1];
         if (lastBar) {

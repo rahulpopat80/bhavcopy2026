@@ -15,6 +15,7 @@ import optionTipsHandler from './api/option-tips.js';
 import samcoProxyHandler, { validateTargetUrl as validateSamcoUrl } from './api/samco-proxy.js';
 import waProxyHandler, { validateWaTargetUrl as validateWaUrl } from './api/wa-proxy.js';
 import { extractPrefixedCookies } from './api/proxy-utils.js';
+import { mountPushRoutes, startBackgroundSignalMonitor } from './api/push-service.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -54,6 +55,9 @@ app.get('/api/health', (req, res) => {
   res.setHeader('Expires', '0');
   res.status(200).json({ ok: true, ts: Date.now() });
 });
+
+// Server-side FCM Web Push Notification routes (all signed-in devices, even when closed)
+mountPushRoutes(app);
 
 // Mount Vercel-style API routes
 app.all('/api/ibja', async (req, res) => {
@@ -190,54 +194,39 @@ const server = http.createServer(app);
 const wss = new WebSocketServer({ noServer: true, maxPayload: 64 * 1024 * 1024 });
 const marketStreamClients = new Set();
 let marketBroadcastTimer = null;
-let marketPingTimer = null;
-let marketBroadcastInFlight = false;
-const MAX_WS_BUFFERED_BYTES = 512 * 1024;
+let marketBroadcastRunning = false;
 
 function ensureMarketBroadcastLoop() {
-  if (!marketPingTimer) {
-    marketPingTimer = setInterval(() => {
-      if (marketStreamClients.size === 0) {
-        clearInterval(marketPingTimer);
-        marketPingTimer = null;
-        return;
-      }
-      for (const ws of marketStreamClients) {
-        if (ws.isAlive === false) {
-          marketStreamClients.delete(ws);
-          try { ws.terminate(); } catch (_) {}
-          continue;
-        }
-        ws.isAlive = false;
-        try {
-          if (ws.readyState === WebSocket.OPEN) ws.ping();
-        } catch (_) {}
-      }
-    }, 20000);
-  }
-  if (marketBroadcastTimer) return;
-  marketBroadcastTimer = setInterval(async () => {
+  if (marketBroadcastRunning) return;
+  marketBroadcastRunning = true;
+  const step = async () => {
     if (marketStreamClients.size === 0) {
-      clearInterval(marketBroadcastTimer);
+      marketBroadcastRunning = false;
       marketBroadcastTimer = null;
       return;
     }
-    if (marketBroadcastInFlight) return;
-    marketBroadcastInFlight = true;
+    const startedAt = Date.now();
     try {
       const payload = await getLiveMarketSnapshot();
       const msg = JSON.stringify({ type: 'market_tick', data: payload });
       for (const ws of marketStreamClients) {
-        if (ws.readyState === WebSocket.OPEN && ws.bufferedAmount <= MAX_WS_BUFFERED_BYTES) {
+        if (ws.readyState === WebSocket.OPEN) {
           ws.send(msg);
         }
       }
     } catch (err) {
       console.warn('[MarketStream WS]', err?.message || err);
-    } finally {
-      marketBroadcastInFlight = false;
     }
-  }, 500);
+    if (marketStreamClients.size === 0) {
+      marketBroadcastRunning = false;
+      marketBroadcastTimer = null;
+      return;
+    }
+    const elapsed = Date.now() - startedAt;
+    const nextDelay = Math.max(40, 330 - elapsed);
+    marketBroadcastTimer = setTimeout(step, nextDelay);
+  };
+  marketBroadcastTimer = setTimeout(step, 120);
 }
 
 server.on('upgrade', (req, socket, head) => {
@@ -251,10 +240,6 @@ server.on('upgrade', (req, socket, head) => {
 
   if (reqUrl.pathname === '/api/market-stream') {
     wss.handleUpgrade(req, socket, head, async (clientWs) => {
-      clientWs.isAlive = true;
-      clientWs.on('pong', () => {
-        clientWs.isAlive = true;
-      });
       marketStreamClients.add(clientWs);
       ensureMarketBroadcastLoop();
       clientWs.on('close', () => {
@@ -413,4 +398,5 @@ server.on('upgrade', (req, socket, head) => {
 
 server.listen(PORT, '0.0.0.0', () => {
   console.log(`Rahul Finance server listening on http://0.0.0.0:${PORT}`);
+  startBackgroundSignalMonitor();
 });

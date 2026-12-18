@@ -641,7 +641,7 @@ test('buildOptionSuggestionPlan derives live ATM CE/PE option pricing for NIFTY,
     const niftyPlan = engine.buildOptionSuggestionPlan(niftySellSig, niftyOc, '^NSEI', 'NIFTY');
     assert.equal(niftyPlan.optType, 'PE');
     assert.equal(niftyPlan.atmStrike, 25700);
-    assert.equal(niftyPlan.contractLabel, 'NIFTY 25,700 PE');
+    assert.equal(niftyPlan.contractLabel, 'NIFTY50 29DEC2026 25700 PE (Lot = 75)');
     assert.equal(niftyPlan.isLiveOc, true);
     assert.equal(niftyPlan.optEntry, 137.3);
     assert.ok(niftyPlan.optSl2 > 0 && niftyPlan.optSl2 < niftyPlan.optSl1 && niftyPlan.optSl1 < niftyPlan.optEntry, 'PE buy SL ordering must hold');
@@ -676,7 +676,7 @@ test('buildOptionSuggestionPlan derives live ATM CE/PE option pricing for NIFTY,
         sl2: 84380
     };
     const sensexPlan = engine.buildOptionSuggestionPlan(sensexSellSig, sensexOc, '^BSESN', 'SENSEX');
-    assert.equal(sensexPlan.contractLabel, 'SENSEX 83,800 PE');
+    assert.equal(sensexPlan.contractLabel, 'SENSEX 31DEC2026 83800 PE (Lot = 20)');
     assert.equal(sensexPlan.isLiveOc, true);
     assert.ok(sensexPlan.optEntry > 100, `Expected healthy ATM option entry (>100), got ${sensexPlan.optEntry}`);
     assert.ok(sensexPlan.optSl2 > 0 && sensexPlan.optSl2 < sensexPlan.optSl1 && sensexPlan.optSl1 < sensexPlan.optEntry);
@@ -706,7 +706,7 @@ test('buildOptionSuggestionPlan derives live ATM CE/PE option pricing for NIFTY,
     assert.equal(engine.getOptionStrikeStep('GOLDM_INR', goldmOc, 129040), 500);
     const goldmPlan = engine.buildOptionSuggestionPlan(goldmBuySig, goldmOc, 'GOLDM_INR', 'GOLDM');
     assert.equal(goldmPlan.optType, 'CE');
-    assert.equal(goldmPlan.contractLabel, 'GOLDM 1,29,000 CE');
+    assert.equal(goldmPlan.contractLabel, 'GOLDM 29DEC2026 129000 CE (Lot = 10)');
     assert.equal(goldmPlan.optDecimals, 0);
     assert.equal(goldmPlan.isLiveOc, true);
     assert.ok(goldmPlan.optEntry >= 900 && goldmPlan.optEntry <= 1050, `Expected MCX INR parity CE ~966, got ${goldmPlan.optEntry}`);
@@ -736,7 +736,7 @@ test('buildOptionSuggestionPlan derives live ATM CE/PE option pricing for NIFTY,
     assert.equal(engine.getOptionStrikeStep('SILVERM_INR', silvermOc, 161620), 1000);
     const silvermPlan = engine.buildOptionSuggestionPlan(silvermSellSig, silvermOc, 'SILVERM_INR', 'SILVERM');
     assert.equal(silvermPlan.optType, 'PE');
-    assert.equal(silvermPlan.contractLabel, 'SILVERM 1,62,000 PE');
+    assert.equal(silvermPlan.contractLabel, 'SILVERM 28DEC2026 162000 PE (Lot = 5)');
     assert.equal(silvermPlan.optDecimals, 0);
     assert.equal(silvermPlan.isLiveOc, true);
     assert.ok(silvermPlan.optEntry >= 3800 && silvermPlan.optEntry <= 4100, `Expected MCX INR parity PE ~3951, got ${silvermPlan.optEntry}`);
@@ -817,7 +817,7 @@ test('buildOptionSuggestionPlan matches exact live INR MCX SILVERM 28DEC2026 161
     assert.equal(callPlan.optType, 'CE');
     assert.equal(callPlan.atmStrike, 161000);
     assert.equal(callPlan.expiryTag, '28DEC2026');
-    assert.equal(callPlan.contractLabel, 'SILVERM 1,61,000 CE');
+    assert.equal(callPlan.contractLabel, 'SILVERM 28DEC2026 161000 CE (Lot = 5)');
     assert.equal(callPlan.optEntry, 6800);
     assert.equal(callPlan.isLiveOc, true);
     assert.ok(callPlan.optSl2 > 0 && callPlan.optSl2 < callPlan.optSl1 && callPlan.optSl1 < callPlan.optEntry);
@@ -836,7 +836,7 @@ test('buildOptionSuggestionPlan matches exact live INR MCX SILVERM 28DEC2026 161
     assert.equal(putPlan.optType, 'PE');
     assert.equal(putPlan.atmStrike, 161000);
     assert.equal(putPlan.expiryTag, '28DEC2026');
-    assert.equal(putPlan.contractLabel, 'SILVERM 1,61,000 PE');
+    assert.equal(putPlan.contractLabel, 'SILVERM 28DEC2026 161000 PE (Lot = 5)');
     assert.equal(putPlan.optEntry, 6697);
     assert.equal(putPlan.isLiveOc, true);
     assert.ok(putPlan.optSl2 > 0 && putPlan.optSl2 < putPlan.optSl1 && putPlan.optSl1 < putPlan.optEntry);
@@ -985,7 +985,7 @@ test('purges stale 174,000 SILVERM lock on 161,000 candle and never suggests far
         161254
     );
     assert.equal(planWithCandleGuard.atmStrike, 161000);
-    assert.equal(planWithCandleGuard.contractLabel, 'SILVERM 1,61,000 CE');
+    assert.equal(planWithCandleGuard.contractLabel, 'SILVERM 28DEC2026 161000 CE (Lot = 5)');
     assert.equal(planWithCandleGuard.optEntry, 6577);
 
     // Also test without candleRefPrice when futures diverges >5% from live Option Chain spot
@@ -996,7 +996,7 @@ test('purges stale 174,000 SILVERM lock on 161,000 candle and never suggests far
         'SILVERM'
     );
     assert.equal(planWithSpotGuard.atmStrike, 161000);
-    assert.equal(planWithSpotGuard.contractLabel, 'SILVERM 1,61,000 CE');
+    assert.equal(planWithSpotGuard.contractLabel, 'SILVERM 28DEC2026 161000 CE (Lot = 5)');
     assert.equal(planWithSpotGuard.optEntry, 6577);
 });
 
@@ -1506,9 +1506,9 @@ test('computeCandleAtmOptionOhlc returns accurate ATM Call & Put Open/High/Low/C
     const liveBar = { open: 25695, high: 25748, low: 25680, close: 25719.45 };
     const liveOhlc = engine.computeCandleAtmOptionOhlc(liveBar, niftyOc, '^NSEI', 25719.45, 'NIFTY');
     assert.equal(liveOhlc.atmStrike, 25700);
-    assert.equal(liveOhlc.ceLabel, 'NIFTY 25,700 CE');
-    assert.equal(liveOhlc.peLabel, 'NIFTY 25,700 PE');
-    assert.equal(liveOhlc.expiryTag, '15DEC2026');
+    assert.equal(liveOhlc.ceLabel, 'NIFTY50 29DEC2026 25700 CE (Lot = 75)');
+    assert.equal(liveOhlc.peLabel, 'NIFTY50 29DEC2026 25700 PE (Lot = 75)');
+    assert.equal(liveOhlc.expiryTag, '29DEC2026');
     assert.equal(liveOhlc.isLiveOc, true);
     assert.equal(liveOhlc.ce.close, 180.7);
     assert.equal(liveOhlc.pe.close, 137.3);
@@ -1522,8 +1522,8 @@ test('computeCandleAtmOptionOhlc returns accurate ATM Call & Put Open/High/Low/C
     const histBar = { open: 25895, high: 25945, low: 25885, close: 25920 };
     const histOhlc = engine.computeCandleAtmOptionOhlc(histBar, niftyOc, '^NSEI', 25719.45, 'NIFTY');
     assert.equal(histOhlc.atmStrike, 25900);
-    assert.equal(histOhlc.ceLabel, 'NIFTY 25,900 CE');
-    assert.equal(histOhlc.peLabel, 'NIFTY 25,900 PE');
+    assert.equal(histOhlc.ceLabel, 'NIFTY50 29DEC2026 25900 CE (Lot = 75)');
+    assert.equal(histOhlc.peLabel, 'NIFTY50 29DEC2026 25900 PE (Lot = 75)');
     assert.ok(histOhlc.ce.close > 150 && histOhlc.ce.close < 220, `Historical ATM CE should stay ATM-calibrated, got ${histOhlc.ce.close}`);
     assert.ok(histOhlc.pe.close > 110 && histOhlc.pe.close < 180, `Historical ATM PE should stay ATM-calibrated, got ${histOhlc.pe.close}`);
     assert.ok(histOhlc.ce.low <= Math.min(histOhlc.ce.open, histOhlc.ce.close) && histOhlc.ce.high >= Math.max(histOhlc.ce.open, histOhlc.ce.close));
@@ -1768,7 +1768,7 @@ test('GOLDM Hover HUD OHLC & Suggestion Window guarantee exact strike & Entry Pr
         candle0310.close,
         res.stampedOhlc.atmStrike
     );
-    assert.equal(plan.contractLabel, 'GOLDM 1,25,500 PE');
+    assert.equal(plan.contractLabel, 'GOLDM 29DEC2026 125500 PE (Lot = 10)');
     assert.equal(plan.optEntry, res.stampedOhlc.pe.close, 'Suggestion Entry Price must exactly equal hovered candle stamped PE Close');
     assert.ok(plan.optEntry >= res.stampedOhlc.pe.low && plan.optEntry <= res.stampedOhlc.pe.high);
 });
@@ -1822,6 +1822,743 @@ test('computeOutcomeLeaderConnector creates separated card-to-outcome-candle lin
     }), null);
 });
 
+test('Candle Chart Basic: segment SuperTrend (10,2 / 7,2), VWAP + ADX(14)>22 gate, first closed candle trigger, SL, 1:2/1:3 targets & CE/PE markers', () => {
+    const { engine } = loadAiEngine();
 
+    // 1. Segment-specific SuperTrend configuration
+    assert.deepEqual({ ...engine.getSegmentSupertrendConfig('^NSEBANK') }, { length: 10, factor: 2, segment: 'BANKNIFTY_SENSEX', label: 'ST(10,2)' });
+    assert.deepEqual({ ...engine.getSegmentSupertrendConfig('^BSESN') }, { length: 10, factor: 2, segment: 'BANKNIFTY_SENSEX', label: 'ST(10,2)' });
+    assert.deepEqual({ ...engine.getSegmentSupertrendConfig('RELIANCE.NS') }, { length: 10, factor: 2, segment: 'NSE_STOCK', label: 'ST(10,2)' });
+    assert.deepEqual({ ...engine.getSegmentSupertrendConfig('^NSEI') }, { length: 7, factor: 2, segment: 'NIFTY50', label: 'ST(7,2)' });
+    assert.deepEqual({ ...engine.getSegmentSupertrendConfig('SILVERM_INR') }, { length: 7, factor: 2, segment: 'MCX_BULLION', label: 'ST(7,2)' });
+    assert.deepEqual({ ...engine.getSegmentSupertrendConfig('GOLDM_INR') }, { length: 7, factor: 2, segment: 'MCX_BULLION', label: 'ST(7,2)' });
 
+    // 2. Sideways chop (ADX <= 22 / < 20) -> MUST emit ZERO signals
+    const sideways = makeSidewaysCandles(120, 24000);
+    const sidewaysRes = engine.generateCandleChartBasicSignals(sideways, {
+        symbol: '^NSEI',
+        interval: '5m',
+        decimals: 2,
+        useLocalStorage: false
+    });
+    assert.equal(sidewaysRes.signals.length, 0, 'Sideways ADX <= 22 market must emit 0 Candle Chart signals');
+    assert.equal(sidewaysRes.markers.length, 0);
 
+    // 3. Trending Bank Nifty / Sensex -> ST(10,2), VWAP filter, ADX>22, SL anchor, 60-100 ATM option target & CE/PE markers
+    const bnCandles = makeTrendingConfluenceCandles(150, 52000, 2.5);
+    const bnRes = engine.generateCandleChartBasicSignals(bnCandles, {
+        symbol: '^NSEBANK',
+        interval: '5m',
+        decimals: 2,
+        useLocalStorage: false
+    });
+    assert.equal(bnRes.segmentSupertrend.length, 10);
+    assert.equal(bnRes.segmentSupertrend.factor, 2);
+    assert.ok(bnRes.signals.length > 0, 'Trending Bank Nifty should emit BUY/SELL trigger signals');
+    assert.equal(bnRes.markers.length, bnRes.signals.length, 'Each trigger signal emits a large CE/PE chart arrow');
+
+    const candleByT = new Map(bnCandles.map((c, idx) => [c.time, { c, idx }]));
+    for (let i = 0; i < bnRes.signals.length; i++) {
+        const sig = bnRes.signals[i];
+        const m = bnRes.markers[i];
+        const rec = candleByT.get(sig.signalTime);
+        assert.ok(rec, 'Signal candle timestamp must exist');
+        const { c, idx } = rec;
+        const stVal = bnRes.indicators.supertrend.line[idx];
+        const vwVal = bnRes.indicators.vwap[idx];
+        const adxVal = bnRes.indicators.adx.adx[idx];
+        assert.ok(adxVal > 22, `Expected ADX(14) > 22 on trigger, got ${adxVal}`);
+        if (sig.direction === 'BUY') {
+            assert.ok(c.close > c.open, 'CALL trigger must be a closed green candle');
+            assert.ok(c.close > stVal && c.close > vwVal, 'CALL trigger requires 5m_Close > ST and 5m_Close > VWAP');
+            assert.ok(sig.sl1 <= sig.entry && sig.sl2 <= sig.sl1, 'CALL SL must sit below entry (ST / candle Low)');
+            assert.equal(m.shape, 'arrowUp');
+            assert.equal(m.color, '#22c55e');
+            assert.equal(m.size, 2);
+            assert.equal(m.text, 'CE');
+        } else {
+            assert.ok(c.close < c.open, 'PUT trigger must be a closed red candle');
+            assert.ok(c.close < stVal && c.close < vwVal, 'PUT trigger requires 5m_Close < ST and 5m_Close < VWAP');
+            assert.ok(sig.sl1 >= sig.entry && sig.sl2 >= sig.sl1, 'PUT SL must sit above entry (ST / candle High)');
+            assert.equal(m.shape, 'arrowDown');
+            assert.equal(m.color, '#ef4444');
+            assert.equal(m.size, 2);
+            assert.equal(m.text, 'PE');
+        }
+        const optGain1 = sig.optTgt1 - sig.optEntry;
+        const optGain2 = sig.optTgt2 - sig.optEntry;
+        assert.ok(optGain1 >= 59 && optGain2 <= 101 && optGain2 > optGain1, `Bank Nifty ATM option targets expected in 60-100 pts, got ${optGain1}/${optGain2}`);
+    }
+
+    // 4. Trending Nifty 50 -> ST(7,2) and 40-60 ATM option target range
+    const niftyCandles = makeTrendingConfluenceCandles(150, 24500, 1.2);
+    const niftyRes = engine.generateCandleChartBasicSignals(niftyCandles, {
+        symbol: '^NSEI',
+        interval: '5m',
+        decimals: 2,
+        useLocalStorage: false
+    });
+    assert.equal(niftyRes.segmentSupertrend.length, 7);
+    assert.equal(niftyRes.segmentSupertrend.factor, 2);
+    assert.ok(niftyRes.signals.length > 0, 'Trending Nifty 50 should emit trigger signals');
+    for (const sig of niftyRes.signals) {
+        const optGain1 = sig.optTgt1 - sig.optEntry;
+        const optGain2 = sig.optTgt2 - sig.optEntry;
+        assert.ok(optGain1 >= 39 && optGain2 <= 61 && optGain2 > optGain1, `Nifty 50 ATM option targets expected in 40-60 pts, got ${optGain1}/${optGain2}`);
+    }
+
+    // 5. buildOptionalIndicatorSeriesData builds ADX(14) when adx:true and leaves DEFAULT_OPTIONAL_INDICATORS untouched
+    const withAdx = engine.buildOptionalIndicatorSeriesData(bnCandles, bnRes.indicators, {
+        supertrend: true,
+        vwap: true,
+        adx: true,
+        symbol: '^NSEBANK'
+    });
+    assert.ok(Array.isArray(withAdx.adx) && withAdx.adx.length > 50, 'ADX(14) line series should populate when enabled');
+    const withoutAdx = engine.buildOptionalIndicatorSeriesData(bnCandles, bnRes.indicators, {
+        supertrend: true,
+        vwap: true,
+        adx: false,
+        symbol: '^NSEBANK'
+    });
+    assert.equal(withoutAdx.adx.length, 0, 'ADX(14) series must stay empty when disabled');
+
+    // 6. SuperTrend (7,2) large green/red arrows are generated strictly above each trigger candle
+    assert.ok(Array.isArray(bnRes.st72Markers) && bnRes.st72Markers.length > 0, 'SuperTrend (7,2) markers must be emitted for Candle Chart Terminal');
+    for (const m of bnRes.st72Markers) {
+        assert.equal(m.size, 3, 'SuperTrend (7,2) arrows must be large (size 3)');
+        assert.equal(m.position, 'aboveBar', 'Both green BUY and red SELL SuperTrend arrows must sit strictly aboveBar so candles stay fully visible');
+        assert.ok(Number.isFinite(m.candleHigh), 'Marker must retain exact candleHigh for clearance rendering');
+        assert.ok(
+            (m.shape === 'arrowUp' && m.color === '#22c55e') ||
+            (m.shape === 'arrowDown' && m.color === '#ef4444'),
+            'SuperTrend (7,2) markers must be green arrowUp or red arrowDown'
+        );
+    }
+
+    // 7. resolveOptionLotSize returns accurate 1-lot sizes for indices, MCX, and F&O stocks
+    assert.equal(engine.resolveOptionLotSize('^NSEI'), 75);
+    assert.equal(engine.resolveOptionLotSize('^NSEBANK'), 30);
+    assert.equal(engine.resolveOptionLotSize('^BSESN'), 20);
+    assert.equal(engine.resolveOptionLotSize('GOLDM_INR'), 10);
+    assert.equal(engine.resolveOptionLotSize('SILVERM_INR'), 5);
+    assert.equal(engine.resolveOptionLotSize('ICICIBANK.NS'), 700);
+});
+
+test('computeNotificationModuleAccuracy calculates exact per-module Target/SL percentages and identifies top performer across all 4 modules', () => {
+    const { engine } = loadAiEngine();
+    const res = engine.computeNotificationModuleAccuracy([
+        { moduleName: 'All-in-One Terminal', resultText: 'TGT 1 HIT' },
+        { moduleName: 'All-in-One Terminal', resultText: 'TGT 2 HIT' },
+        { moduleName: 'All-in-One Terminal', resultText: 'SL 1 HIT' },
+        { moduleName: 'Candle Chart Basic', resultText: 'TARGET HIT' },
+        { moduleName: 'Candle Chart Basic', resultText: 'TARGET HIT' },
+        { moduleName: 'Candle Chart Basic', resultText: 'TARGET HIT' },
+        { moduleName: 'Candle Chart Basic', resultText: 'SL HIT' },
+        { moduleName: 'AI DIGITAL', resultText: 'TARGET HIT' },
+        { moduleName: 'AI DIGITAL', resultText: 'OPEN' },
+        { moduleName: 'AI CHARTS', resultText: 'SL HIT' },
+        { moduleName: 'AI CHARTS', resultText: 'TGT 1 HIT' }
+    ]);
+
+    assert.equal(res.modules.length, 4);
+    const byKey = new Map(res.modules.map(m => [m.key, m]));
+    assert.equal(byKey.get('All-in-One Terminal').successPct, 67);
+    assert.equal(byKey.get('Candle Chart Basic').successPct, 75);
+    assert.equal(byKey.get('AI DIGITAL').successPct, 100);
+    assert.equal(byKey.get('AI DIGITAL').openCount, 1);
+    assert.equal(byKey.get('AI CHARTS').successPct, 50);
+    assert.equal(res.leader.key, 'AI DIGITAL');
+    assert.equal(byKey.get('AI DIGITAL').isLeader, true);
+    assert.equal(res.overall.total, 11);
+    assert.equal(res.overall.tgtCount, 7);
+    assert.equal(res.overall.slCount, 3);
+    assert.equal(res.overall.successPct, 70);
+});
+
+test('formatStandardNotifResultBadge & formatStandardHitNotificationTitle enforce OPEN, Tgt 1/2 Hit, SL 1/2 Hit and clean TGT/SL HIT titles', () => {
+    const { engine } = loadAiEngine();
+
+    assert.equal(engine.formatStandardNotifResultBadge('RUNNING'), 'OPEN');
+    assert.equal(engine.formatStandardNotifResultBadge('ACTIVE'), 'OPEN');
+    assert.equal(engine.formatStandardNotifResultBadge('OPEN'), 'OPEN');
+    assert.equal(engine.formatStandardNotifResultBadge('TARGET HIT'), 'Tgt 1 Hit');
+    assert.equal(engine.formatStandardNotifResultBadge('TGT 1 HIT'), 'Tgt 1 Hit');
+    assert.equal(engine.formatStandardNotifResultBadge('Target 2 Achieved'), 'Tgt 2 Hit');
+    assert.equal(engine.formatStandardNotifResultBadge('TARGET HIT (Target 2 Achieved)'), 'Tgt 2 Hit');
+    assert.equal(engine.formatStandardNotifResultBadge('SL HIT'), 'SL 1 Hit');
+    assert.equal(engine.formatStandardNotifResultBadge('SL 1 HIT'), 'SL 1 Hit');
+    assert.equal(engine.formatStandardNotifResultBadge('SL 2 HIT'), 'SL 2 Hit');
+    assert.equal(engine.formatStandardNotifResultBadge('Stop Loss 2 Hit'), 'SL 2 Hit');
+
+    const contract = 'INFY 29DEC2026 1174 PE (Lot = 400)';
+    assert.equal(engine.formatStandardHitNotificationTitle('Target 2 Achieved', contract), `TGT 2 HIT : ${contract}`);
+    assert.equal(engine.formatStandardHitNotificationTitle('TARGET HIT', contract), `TGT 1 HIT : ${contract}`);
+    assert.equal(engine.formatStandardHitNotificationTitle('SL 1 HIT', contract), `SL 1 HIT : ${contract}`);
+    assert.equal(engine.formatStandardHitNotificationTitle('SL 2 HIT', contract), `SL 2 HIT : ${contract}`);
+    assert.equal(engine.formatStandardHitNotificationTitle('OPEN', contract), null);
+});
+
+test('lifetime accuracy store retains cumulative module results beyond 100 entries, prevents double-counting, and survives table clear', () => {
+    const { engine } = loadAiEngine();
+    let store = engine.createEmptyLifetimeAccuracyStore();
+
+    // Feed 130 historical signals (> 100 table cap) across all 4 modules
+    const batch = [];
+    for (let i = 0; i < 130; i++) {
+        const mod = i < 40
+            ? 'All-in-One Terminal'
+            : (i < 80 ? 'Candle Chart Basic' : (i < 110 ? 'AI DIGITAL' : 'AI CHARTS'));
+        const isTgt = (mod === 'AI DIGITAL') ? (i % 5 !== 0) : (i % 2 === 0);
+        batch.push({
+            id: `SIG_${i}`,
+            moduleName: mod,
+            symbolCode: 'INFY',
+            resultText: isTgt ? 'Tgt 1 Hit' : 'SL 1 Hit',
+            loggedAt: 1730000000000 + i * 60000
+        });
+    }
+    const r1 = engine.recordSignalsInLifetimeAccuracyStore(store, batch);
+    assert.equal(r1.mutated, true);
+    store = r1.store;
+
+    // Simulate clearing the 100-row table (passing activeEntries = []) -> lifetime stats MUST remain intact!
+    const statsAfterClear = engine.computeLifetimeModuleAccuracy(store, []);
+    assert.equal(statsAfterClear.overall.total, 130);
+    assert.equal(statsAfterClear.leader.key, 'AI DIGITAL');
+    assert.equal(statsAfterClear.leader.successPct, 80); // 24/30
+
+    // Add a new OPEN entry, then transition it OPEN -> Tgt 1 Hit -> Tgt 2 Hit (must count ONCE, never double-counted)
+    const rOpen = engine.recordSignalsInLifetimeAccuracyStore(store, [
+        { id: 'LIVE_1', moduleName: 'AI CHARTS', symbolCode: 'NIFTY', resultText: 'OPEN', loggedAt: 1731000000000 }
+    ]);
+    store = rOpen.store;
+    const statsOpen = engine.computeLifetimeModuleAccuracy(store, []);
+    const aicOpen = statsOpen.modules.find(m => m.key === 'AI CHARTS');
+    assert.equal(aicOpen.total, 21);
+    assert.equal(aicOpen.openCount, 1);
+    assert.equal(aicOpen.tgtCount, 10);
+
+    const rTgt1 = engine.recordSignalsInLifetimeAccuracyStore(store, [
+        { id: 'LIVE_1', moduleName: 'AI CHARTS', symbolCode: 'NIFTY', resultText: 'Tgt 1 Hit', loggedAt: 1731000060000 }
+    ]);
+    assert.equal(rTgt1.mutated, true);
+    store = rTgt1.store;
+
+    const rTgt2 = engine.recordSignalsInLifetimeAccuracyStore(store, [
+        { id: 'LIVE_1', moduleName: 'AI CHARTS', symbolCode: 'NIFTY', resultText: 'Tgt 2 Hit', loggedAt: 1731000120000 }
+    ]);
+    assert.equal(rTgt2.mutated, false, 'Upgrading Tgt 1 Hit -> Tgt 2 Hit must NOT double-count TGT');
+    store = rTgt2.store;
+
+    const statsResolved = engine.computeLifetimeModuleAccuracy(store, []);
+    const aicResolved = statsResolved.modules.find(m => m.key === 'AI CHARTS');
+    assert.equal(aicResolved.total, 21);
+    assert.equal(aicResolved.openCount, 0);
+    assert.equal(aicResolved.tgtCount, 11);
+    assert.equal(aicResolved.slCount, 10);
+    assert.equal(aicResolved.successPct, 52); // 11 / 21 = 52.38 -> 52%
+
+    // Verify lossless archiving when exceeding maxTrackedSignals
+    const rPruned = engine.recordSignalsInLifetimeAccuracyStore(store, [], { maxTrackedSignals: 200, pruneBatch: 50 });
+    const statsPruned = engine.computeLifetimeModuleAccuracy(rPruned.store, []);
+    assert.equal(statsPruned.overall.total, 131);
+});
+
+test('sortNotificationEntries places OPEN positions on top (newest date/time first) and CLOSED positions below (newest date/time first)', () => {
+    const { engine } = loadAiEngine();
+    const sorted = engine.sortNotificationEntries([
+        { id: 'CLOSED_NEW', resultText: 'Tgt 2 Hit', signalTimeSec: 1797335400 }, // 15 Dec 2026 14:30 (newest overall, but CLOSED)
+        { id: 'OPEN_OLD', resultText: 'OPEN', signalTimeSec: 1797240000 },        // 14 Dec 2026 (older, but OPEN)
+        { id: 'CLOSED_OLD', resultText: 'SL 1 Hit', signalTimeSec: 1797150000 },  // 13 Dec 2026 (oldest CLOSED)
+        { id: 'OPEN_NEW', resultText: 'OPEN', signalTimeSec: 1797330000 },        // 15 Dec 2026 13:00 (newest OPEN)
+        { id: 'CLOSED_MID', resultText: 'Tgt 1 Hit', signalTimeSec: 1797280000 }  // 14 Dec 2026 late (mid CLOSED)
+    ]);
+
+    assert.deepEqual(
+        Array.from(sorted, r => r.id),
+        ['OPEN_NEW', 'OPEN_OLD', 'CLOSED_NEW', 'CLOSED_MID', 'CLOSED_OLD']
+    );
+});
+
+test('Bollinger Bands (Upper, Middle, Lower) and indicator overlay visibility controls exist across all chart modules', () => {
+    const { engine } = loadAiEngine();
+    const baseSec = 1797306300;
+    const candles = Array.from({ length: 70 }, (_, i) => {
+        const wave = Math.sin(i * 0.35) * 45 + i * 2.5;
+        const open = 25000 + wave;
+        const close = open + (i % 2 === 0 ? 18 : -11);
+        return {
+            time: baseSec + i * 300,
+            open,
+            high: Math.max(open, close) + 16,
+            low: Math.min(open, close) - 14,
+            close,
+            volume: 12000 + i * 150
+        };
+    });
+    const bbOnly = engine.buildOptionalIndicatorSeriesData(candles, null, {
+        bb: true,
+        emaCross: false,
+        supertrend: false,
+        vwap: false,
+        pivot: false,
+        volume: false,
+        symbol: '^NSEI'
+    });
+    assert.ok(bbOnly.bbUpper.length > 20, 'BB Upper Band points must be generated');
+    assert.ok(bbOnly.bbMiddle.length > 20, 'BB Middle Band points must be generated');
+    assert.ok(bbOnly.bbLower.length > 20, 'BB Lower Band points must be generated');
+    const lastIdx = bbOnly.bbMiddle.length - 1;
+    assert.ok(
+        bbOnly.bbUpper[lastIdx].value > bbOnly.bbMiddle[lastIdx].value &&
+        bbOnly.bbMiddle[lastIdx].value > bbOnly.bbLower[lastIdx].value,
+        'Bollinger Upper > Middle > Lower Band must hold'
+    );
+
+    const aicSrc = fs.readFileSync(path.resolve('rf-ai-charts.js'), 'utf8');
+    assert.match(aicSrc, /SHOW_LINES_STORAGE_KEY/, 'rf-ai-charts.js must persist visual overlay toggle');
+    assert.match(aicSrc, /isPaneOverlayLinesVisible/, 'rf-ai-charts.js must gate overlays via isPaneOverlayLinesVisible');
+    assert.match(aicSrc, /aic-btn-ind-vis/, 'rf-ai-charts.js must render per-pane visual overlay toggle button');
+    assert.match(aicSrc, /applyLine\(pane\.series\.bbUpper,\s*showLines\s*&&\s*flags\.bb/, 'Candle Chart Basic & AI Charts must render BB Upper when showLines && flags.bb');
+    assert.match(aicSrc, /applyLine\(pane\.series\.bbMiddle,\s*showLines\s*&&\s*flags\.bb/, 'Candle Chart Basic & AI Charts must render BB Middle when showLines && flags.bb');
+    assert.match(aicSrc, /applyLine\(pane\.series\.bbLower,\s*showLines\s*&&\s*flags\.bb/, 'Candle Chart Basic & AI Charts must render BB Lower when showLines && flags.bb');
+
+    const aioSrc = fs.readFileSync(path.resolve('rf-all-in-one.js'), 'utf8');
+    assert.match(aioSrc, /AIO_IND_VIS_STORAGE_KEY/, 'rf-all-in-one.js must persist indicator visibility preferences');
+    assert.match(aioSrc, /bbUpperSeries/, 'rf-all-in-one.js must create Bollinger Upper Band series');
+    assert.match(aioSrc, /bbMiddleSeries/, 'rf-all-in-one.js must create Bollinger Middle Band series');
+    assert.match(aioSrc, /bbLowerSeries/, 'rf-all-in-one.js must create Bollinger Lower Band series');
+    assert.match(aioSrc, /applyAioIndicatorVisibility/, 'rf-all-in-one.js must dynamically show/hide indicators without stopping calculation');
+
+    const htmlSrc = fs.readFileSync(path.resolve('index.html'), 'utf8');
+    assert.match(htmlSrc, /id="ccb-toggle-ind-vis-btn"/, 'Candle Chart Terminal must include chart lines toggle button');
+    assert.match(htmlSrc, /id="ccb-fs-toggle-ind-vis-btn"/, 'Candle Chart Fullscreen must include chart lines toggle button');
+    assert.match(htmlSrc, /id="aio-ind-popover-mcx"/, 'All-in-One MCX must include indicator visibility popover');
+    assert.match(htmlSrc, /id="aio-ind-popover-index"/, 'All-in-One INDEX must include indicator visibility popover');
+    assert.match(htmlSrc, /id="aio-ind-popover-nse"/, 'All-in-One NSE must include indicator visibility popover');
+});
+
+test('NOTIFICATION MSG structured pipe script, Exp. Today IST detection, uniform AM/PM time + Ago (no IST), and Result badge colors', () => {
+    const { engine } = loadAiEngine();
+
+    // Fixed reference time: 15 Dec 2026 03:25 PM IST (UTC 09:55:00)
+    const nowMs = Date.UTC(2026, 11, 15, 9, 55, 0);
+
+    // 1. Non-today expiry (29DEC2026) -> NO Exp. Today and NO redundant trailing CE/PE
+    const futureParts = engine.parseStructuredNotificationScriptParts({
+        title: 'BUY CALL (CE): LT 29DEC2026 4250 CE (Lot = 150)',
+        contractLabel: 'LT 29DEC2026 4250 CE (Lot = 150)',
+        optType: 'CE',
+        optStrike: 4250
+    }, nowMs);
+    assert.equal(futureParts.isExpiryToday, false);
+    assert.equal(futureParts.pipeText, 'CALL | LT | 29DEC2026 | 4250 | Lot = 150');
+
+    // 2. Today expiry (15DEC2026) -> MUST include Exp. Today at end without trailing PE
+    const todayParts = engine.parseStructuredNotificationScriptParts({
+        title: 'BUY PUT (PE): NIFTY50 15DEC2026 25900 PE (Lot = 75)',
+        contractLabel: 'NIFTY50 15DEC2026 25900 PE (Lot = 75)',
+        optType: 'PE',
+        optStrike: 25900
+    }, nowMs);
+    assert.equal(todayParts.isExpiryToday, true);
+    assert.equal(todayParts.pipeText, 'PUT | NIFTY50 | 15DEC2026 | 25900 | Lot = 75 | Exp. Today');
+
+    // 3. Uniform time format (no IST) + compact H / M format (no Hr/Min/Ago)
+    const tenMinAgoSec = Math.floor((nowMs - 10 * 60 * 1000) / 1000); // 03:15 PM IST
+    const t10 = engine.formatUniformNotificationTime({ signalTimeSec: tenMinAgoSec, timeStr: '15:15 IST' }, nowMs);
+    assert.equal(t10.clockText, '03:15 PM');
+    assert.equal(t10.agoText, '10 M');
+    assert.equal(t10.fullText, '03:15 PM (10 M)');
+    assert.ok(!t10.fullText.includes('IST'), 'Time must never contain IST');
+
+    const hr2Min36AgoSec = Math.floor((nowMs - (2 * 60 + 36) * 60 * 1000) / 1000);
+    const t236 = engine.formatUniformNotificationTime({ signalTimeSec: hr2Min36AgoSec }, nowMs);
+    assert.equal(t236.agoText, '2 H 36 M');
+
+    // Legacy string fallback without epoch still strips IST & normalizes to 12-hour AM/PM
+    const tLegacy = engine.formatUniformNotificationTime('15:15 IST', nowMs);
+    assert.equal(tLegacy.clockText, '03:15 PM');
+    assert.ok(!tLegacy.clockText.includes('IST'));
+
+    // 4. Verify CSS Grid alignment for | separators, Result badge color styling, & red Exp. Today
+    const cssSrc = fs.readFileSync(path.resolve('style.css'), 'utf8');
+    assert.match(cssSrc, /\.notif-pipe-line\s*\{[\s\S]*?display:\s*grid;[\s\S]*?grid-template-columns:/i, 'Pipe segments must use fixed CSS grid tracks for vertical alignment');
+    assert.match(cssSrc, /\.aid-res-badge\.is-open[\s\S]*?color:\s*#facc15/i, 'OPEN Result badge must be yellow');
+    assert.match(cssSrc, /\.aid-res-badge\.is-target[\s\S]*?color:\s*#4ade80/i, 'Target Achieved Result badge must be green');
+    assert.match(cssSrc, /\.aid-res-badge\.is-sl[\s\S]*?color:\s*#f87171/i, 'Stop Loss Result badge must be red');
+    assert.match(cssSrc, /\.notif-seg-exp-today[\s\S]*?color:\s*#ef4444/i, 'Exp. Today must be styled in red');
+});
+
+test('prevents cross-expiry ₹8.38 vs ₹153.00 mismatch, guards illiquid prints, enforces Live LTP expiry matching, and self-heals corrupted records', () => {
+    const { engine, digital } = (() => {
+        const ctx1 = loadAiEngine();
+        const digCode = fs.readFileSync(path.resolve('ai-digital-engine.js'), 'utf8');
+        const digCtx = {
+            window: { RfAiChartsEngine: ctx1.engine },
+            localStorage: new Map(),
+            Math, Date, Number, String, Array, Object, Set, Map, JSON, parseFloat, parseInt, isFinite, isNaN,
+            console
+        };
+        digCtx.localStorage.getItem = () => null;
+        digCtx.localStorage.setItem = () => {};
+        digCtx.localStorage.removeItem = () => {};
+        vm.createContext(digCtx);
+        vm.runInContext(digCode, digCtx);
+        return { engine: ctx1.engine, digital: digCtx.window.RfAiDigitalEngine };
+    })();
+
+    // 1. A 0-DTE weekly option chain (2026-12-15, ₹8.38) MUST NEVER price a 29DEC2026 monthly plan
+    const decayedWeeklyOc = {
+        symbol: 'NIFTY',
+        currency: 'INR',
+        expiry: '2026-12-15',
+        spotPrice: 25920,
+        atmStrike: 25900,
+        rows: [
+            { strike: 25850, ceLtp: 78.2, peLtp: 2.1, isAtm: false },
+            { strike: 25900, ceLtp: 42.5, peLtp: 8.38, isAtm: true },
+            { strike: 25950, ceLtp: 18.4, peLtp: 34.0, isAtm: false }
+        ]
+    };
+    const putSig = {
+        id: 'AIC_SELL_DEC15_1450',
+        direction: 'SELL',
+        entry: 25918,
+        tgt1: 25848,
+        tgt2: 25818,
+        sl1: 25948,
+        sl2: 25978,
+        profitPts: 70,
+        profitPts2: 100,
+        riskPts1: 30,
+        riskPts: 60,
+        strengthScore: 84,
+        signalTime: Math.floor(Date.UTC(2026, 11, 15, 9, 20, 0) / 1000)
+    };
+    const fallbackPlan = engine.buildOptionSuggestionPlan(putSig, decayedWeeklyOc, '^NSEI', 'NIFTY');
+    assert.equal(fallbackPlan.expiryTag, '29DEC2026');
+    assert.ok(fallbackPlan.optEntry >= 150, `Monthly 29DEC2026 plan must reject 0-DTE ₹8.38 entry, got ${fallbackPlan.optEntry}`);
+    assert.equal(fallbackPlan.isLiveOc, false);
+
+    // 2. When genuine 2026-12-29 monthly OC arrives (25900 PE = ₹211.95), it must override a poisoned ₹8.38 lockedOptEntry
+    const realMonthlyOc = {
+        symbol: 'NIFTY',
+        currency: 'INR',
+        expiry: '2026-12-29',
+        spotPrice: 25900.6,
+        atmStrike: 25900,
+        rows: [
+            { strike: 25850, ceLtp: 368.0, peLtp: 186.5, isAtm: false },
+            { strike: 25900, ceLtp: 328.0, peLtp: 211.95, isAtm: true },
+            { strike: 25950, ceLtp: 291.0, peLtp: 241.0, isAtm: false }
+        ]
+    };
+    const healedPlan = engine.buildOptionSuggestionPlan(putSig, realMonthlyOc, '^NSEI', 'NIFTY', 8.38, 25918, 25900);
+    assert.equal(healedPlan.isLiveOc, true);
+    assert.ok(healedPlan.optEntry >= 180 && healedPlan.optEntry <= 250, `Must override poisoned ₹8.38 lock with real ~200+ entry, got ${healedPlan.optEntry}`);
+
+    // 3. Illiquid single-leg collapse (e.g. RELIANCE 1270 PE = 1.45 vs CE = 98.75) must not price ATM Entry at ₹1.45
+    const relianceOc = {
+        symbol: 'RELIANCE',
+        currency: 'INR',
+        expiry: '2026-12-29',
+        spotPrice: 1271,
+        atmStrike: 1270,
+        rows: [
+            { strike: 1260, ceLtp: 105.0, peLtp: 14.0, isAtm: false },
+            { strike: 1270, ceLtp: 98.75, peLtp: 1.45, isAtm: true },
+            { strike: 1280, ceLtp: 91.0, peLtp: 22.0, isAtm: false }
+        ]
+    };
+    const relPlan = engine.buildOptionSuggestionPlan({
+        id: 'REL_SELL_TEST',
+        direction: 'SELL',
+        entry: 1271,
+        tgt1: 1255,
+        tgt2: 1245,
+        sl1: 1280,
+        sl2: 1288
+    }, relianceOc, 'RELIANCE.NS', 'RELIANCE');
+    assert.ok(relPlan.optEntry >= 50, `Illiquid PE ₹1.45 must fall back cleanly to valid ATM pricing, got ${relPlan.optEntry}`);
+
+    // 4. resolveLedgerItemLiveLtp MUST NOT overwrite a 29DEC2026 entry with 22DEC2026 OC LTP (₹153.00)
+    const weekly22Oc = {
+        symbol: 'NIFTY',
+        currency: 'INR',
+        expiry: '2026-12-22',
+        spotPrice: 25900.6,
+        atmStrike: 25900,
+        rows: [
+            { strike: 25900, ceLtp: 237.1, peLtp: 153.0, isAtm: true }
+        ]
+    };
+    const row29Dec = {
+        id: 'AIC_SELL_1215',
+        symbol: 'NIFTY 50',
+        expiry: '2026-12-29',
+        expiryTag: '29DEC2026',
+        contractLabel: 'NIFTY50 29DEC2026 25900 PE (Lot = 75)',
+        optStrike: 25900,
+        optType: 'PE',
+        optDecimals: 2,
+        entry: '₹203.00',
+        tgt1: '₹241.50',
+        liveLtp: 203.00,
+        signalTimeSec: putSig.signalTime
+    };
+    const wrongExpRes = digital.resolveLedgerItemLiveLtp(row29Dec, weekly22Oc, 25900.6);
+    assert.equal(wrongExpRes.expiryMismatch, true);
+    assert.notEqual(wrongExpRes.text, '₹153.00', 'Wrong 22DEC2026 OC price must never overwrite 29DEC2026 Live LTP');
+
+    const matchExpRes = digital.resolveLedgerItemLiveLtp(row29Dec, realMonthlyOc, 25900.6);
+    assert.equal(matchExpRes.fromOc, true);
+    assert.equal(matchExpRes.text, '₹211.95');
+
+    // 5. Poisoned ₹8.38 ledger row self-heals on merge when clean 29DEC2026 record arrives
+    const poisonedRow = {
+        ...row29Dec,
+        entry: '₹8.38',
+        tgt1: '₹44.91',
+        tgt2: '₹54.73',
+        sl1: '₹3.91',
+        sl2: '₹1.51',
+        liveLtp: 153.00,
+        status: 'TARGET_HIT',
+        resultText: 'Target 2 Achieved'
+    };
+    assert.equal(digital.isCorruptedCrossExpiryOptionRecord(poisonedRow), true);
+    assert.equal(digital.isCorruptedCrossExpiryOptionRecord(row29Dec), false);
+    const mergedHeal = digital.mergeAiDigitalLedgerRecords([poisonedRow], [{
+        ...row29Dec,
+        tgt2: '₹265.00',
+        sl1: '₹184.00',
+        sl2: '₹168.00',
+        liveLtp: 211.95,
+        status: 'ACTIVE',
+        resultText: 'OPEN',
+        badgeClass: 'is-open'
+    }], { nowMs: Date.UTC(2026, 11, 15, 11, 0, 0) });
+    assert.equal(mergedHeal.mutated, true);
+    assert.equal(mergedHeal.ledger[0].entry, '₹203.00');
+    assert.equal(mergedHeal.ledger[0].liveLtp, 211.95);
+    assert.equal(mergedHeal.ledger[0].status, 'ACTIVE');
+
+    // 6. Poisoned ATM closed candle stamp auto-repairs when valid monthly OC arrives
+    const stampMap = new Map();
+    const tBar = putSig.signalTime;
+    stampMap.set(tBar, {
+        barTimeSec: tBar,
+        barO: 25915, barH: 25925, barL: 25905, barC: 25918,
+        atmStrike: 25900, strikeStep: 50, optDecimals: 2,
+        isLiveOc: true, locked: true, isClosed: true,
+        ce: { open: 45, high: 50, low: 40, close: 42.5 },
+        pe: { open: 9.2, high: 11, low: 7.5, close: 8.38 }
+    });
+    const repairedStamp = engine.resolveStampedCandleAtmOptionOhlc({
+        bar: { time: tBar, open: 25915, high: 25925, low: 25905, close: 25918 },
+        barTimeSec: tBar,
+        stampMap,
+        ocData: realMonthlyOc,
+        chartSymbol: '^NSEI',
+        liveSpot: 25900.6,
+        ocSymbol: 'NIFTY',
+        isClosedBar: true,
+        persist: false
+    });
+    assert.equal(repairedStamp.didStamp, true);
+    assert.ok(repairedStamp.stampedOhlc.pe.close >= 180, `Poisoned ₹8.38 stamp must heal to real 29DEC2026 option price, got ${repairedStamp.stampedOhlc.pe.close}`);
+});
+
+test('Notification/Ledger clicked signal overrides chart plan so Entry, Targets, SL & Result stay identical (INFY 1174 PE ₹25.16 regression)', () => {
+    const { digital } = (() => {
+        const ctx1 = loadAiEngine();
+        const digCode = fs.readFileSync(path.resolve('ai-digital-engine.js'), 'utf8');
+        const digCtx = {
+            window: { RfAiChartsEngine: ctx1.engine },
+            localStorage: new Map(),
+            Math, Date, Number, String, Array, Object, Set, Map, JSON, parseFloat, parseInt, isFinite, isNaN,
+            console
+        };
+        digCtx.localStorage.getItem = () => null;
+        digCtx.localStorage.setItem = () => {};
+        digCtx.localStorage.removeItem = () => {};
+        vm.createContext(digCtx);
+        vm.runInContext(digCode, digCtx);
+        return { engine: ctx1.engine, digital: digCtx.window.RfAiDigitalEngine };
+    })();
+
+    const sig = {
+        id: 'CCB_SELL_1797322800',
+        source: 'candle_chart_basic',
+        symbol: 'INFY.NS',
+        signalTime: 1797322800,
+        direction: 'SELL',
+        entry: 1175,
+        status: 'ACTIVE'
+    };
+
+    const notifItem = {
+        id: 'aid_candle_chart_basic_CCB_SELL_1797322800',
+        rawSigId: 'CCB_SELL_1797322800',
+        sigId: 'CCB_SELL_1797322800',
+        source: 'candle_chart_basic',
+        moduleName: 'Candle Chart Basic',
+        symbol: 'INFY',
+        symbolCode: 'INFY',
+        contractLabel: 'INFY 29DEC2026 1174 PE (Lot = 400)',
+        expiry: '2026-12-29',
+        expiryTag: '29DEC2026',
+        optStrike: 1174,
+        optType: 'PE',
+        optDecimals: 2,
+        entry: '₹25.16',
+        liveLtp: '₹29.60',
+        tgt1: '₹27.16',
+        tgt2: '₹29.16',
+        sl1: '₹23.16',
+        sl2: '₹21.16',
+        resultText: 'Tgt 2 Hit',
+        status: 'Tgt 2 Hit',
+        signalTimeSec: 1797322800
+    };
+
+    const driftedBasePlan = {
+        optType: 'PE',
+        atmStrike: 1174,
+        strikeStep: 6,
+        optBaseName: 'INFY',
+        lotSize: 400,
+        contractLabel: 'INFY 29DEC2026 1174 PE (Lot = 400)',
+        expiry: '2026-12-29',
+        expiryTag: '29DEC2026',
+        isLiveOc: true,
+        optDecimals: 2,
+        optEntry: 24.46,
+        optTgt1: 26.54,
+        optTgt2: 28.82,
+        optSl1: 22.46,
+        optSl2: 20.46,
+        optPts1: 2,
+        optPts2: 4,
+        liveAtmPrice: 24.46
+    };
+
+    assert.equal(digital.matchSignalWithLedgerRecord(sig, notifItem, 'candle_chart_basic'), true);
+    assert.equal(digital.matchSignalWithLedgerRecord(sig, notifItem, 'ai_charts'), false);
+
+    const lockedPlan = digital.buildLockedOptionPlanFromRecord(notifItem, driftedBasePlan, 'INFY.NS');
+    assert.equal(lockedPlan.isLockedRecordPlan, true);
+    assert.equal(lockedPlan.optDecimals, 2);
+    assert.equal(lockedPlan.optEntry, 25.16);
+    assert.equal(lockedPlan.optTgt1, 27.16);
+    assert.equal(lockedPlan.optTgt2, 29.16);
+    assert.equal(lockedPlan.optSl1, 23.16);
+    assert.equal(lockedPlan.optSl2, 21.16);
+    assert.equal(lockedPlan.atmStrike, 1174);
+    assert.equal(lockedPlan.contractLabel, 'INFY 29DEC2026 1174 PE (Lot = 400)');
+
+    const statusOv = digital.resolveRecordSignalStatusOverride(notifItem);
+    assert.deepEqual({ ...statusOv }, { status: 'TARGET_HIT', targetHitLevel: 2, tgt2Hit: true });
+
+    const corruptedRecord = {
+        ...notifItem,
+        contractLabel: 'NIFTY50 29DEC2026 25900 PE (Lot = 75)',
+        symbol: 'NIFTY 50',
+        symbolCode: 'NIFTY',
+        optStrike: 25900,
+        entry: '₹8.38'
+    };
+    const fallbackPlan = { ...driftedBasePlan, optEntry: 211.95 };
+    assert.equal(digital.buildLockedOptionPlanFromRecord(corruptedRecord, fallbackPlan, '^NSEI'), fallbackPlan);
+});
+
+test('TCS Option Chain parity (Lot = 225): Hover HUD Close matches Suggestion Window optEntry and rejects impossible same-candle/synthetic outcomes', () => {
+    const { engine } = loadAiEngine();
+
+    // 1. Live TCS OC snapshot (spot = 2630, lotSize = 225, strike 2640 PE = 56.05) while 14:40 candle closed at 2640
+    const tcsOc = {
+        symbol: 'TCS',
+        currency: 'INR',
+        expiry: '2026-12-29',
+        spotPrice: 2630,
+        atmStrike: 2620,
+        lotSize: 225,
+        rows: [
+            { strike: 2600, ceLtp: 72.10, peLtp: 38.40, isAtm: false },
+            { strike: 2620, ceLtp: 58.20, peLtp: 46.10, isAtm: true },
+            { strike: 2640, ceLtp: 46.40, peLtp: 56.05, isAtm: false },
+            { strike: 2660, ceLtp: 36.80, peLtp: 68.90, isAtm: false }
+        ]
+    };
+
+    assert.equal(engine.resolveOptionLotSize('TCS.NS', tcsOc), 225);
+    assert.equal(engine.resolveOptionLotSize('TCS.NS', null), 225, 'Cached/mapped TCS lot size must always be 225, never 175');
+
+    const tcsBar = { time: 1797325800, open: 2649.5, high: 2652.0, low: 2639.8, close: 2640.0, volume: 12000 };
+    const hudOhlc = engine.computeCandleAtmOptionOhlc(tcsBar, tcsOc, 'TCS.NS', 2630, 'TCS');
+    assert.ok(hudOhlc);
+    assert.equal(hudOhlc.atmStrike, 2640);
+    assert.equal(hudOhlc.lotSize, 225);
+    assert.equal(hudOhlc.peLabel, 'TCS 29DEC2026 2640 PE (Lot = 225)');
+
+    const tcsSig = {
+        id: 'AIC_SELL_1797325800',
+        symbol: 'TCS.NS',
+        signalTime: 1797325800,
+        direction: 'SELL',
+        entry: 2640.0,
+        tgt1: 2629.0,
+        tgt2: 2620.4,
+        sl1: 2652.0,
+        sl2: 2661.0,
+        profitPts: 11.0,
+        profitPts2: 19.6,
+        riskPts1: 12.0,
+        riskPts: 21.0,
+        isSyntheticPreOcOpt: true,
+        status: 'ACTIVE',
+        outcomeTime: null,
+        outcomePrice: null
+    };
+
+    const plan = engine.buildOptionSuggestionPlan(tcsSig, tcsOc, 'TCS.NS', 'TCS', null, tcsBar.close, hudOhlc.atmStrike);
+    assert.equal(plan.lotSize, 225);
+    assert.equal(plan.contractLabel, 'TCS 29DEC2026 2640 PE (Lot = 225)');
+    assert.equal(plan.optEntry, hudOhlc.pe.close, 'Suggestion Window Entry must equal Hover HUD Close on the entry candle');
+    assert.ok(plan.optEntry >= hudOhlc.pe.low && plan.optEntry <= hudOhlc.pe.high, 'Entry price must stay strictly inside [Low, High] of the candle');
+    assert.notEqual(plan.optEntry, 56.05, 'Must NOT snap closed 2640 candle to ocSpot=2630 LTP 56.05');
+
+    // 2. Entry candle is the last bar on chart: even if livePrice drops, MUST NOT trigger same-candle Target/SL Hit!
+    const sameCandleLiveCheck = engine.evaluateSignalOutcome(tcsSig, [tcsBar], 0, 2610.0);
+    assert.equal(sameCandleLiveCheck.status, 'ACTIVE', 'Live price on entry candle itself must never mark TARGET_HIT/SL_HIT');
+    assert.equal(sameCandleLiveCheck.outcomeTime, null);
+
+    // 3. Synthetic pre-OC option numbers (ocData=null) must NOT falsely trigger Target 2 when Spot only reached 2630 (missing tgt2=2620.40)
+    const nextBarMissingT2 = { time: 1797326100, open: 2640.0, high: 2642.0, low: 2630.0, close: 2631.0, volume: 9000 };
+    const sigWithSyntheticOpt = {
+        ...tcsSig,
+        optEntry: 39.74,
+        optTgt1: 47.20,
+        optTgt2: 52.10,
+        optSl1: 31.00,
+        optSl2: 24.00,
+        isSyntheticPreOcOpt: true
+    };
+    const spotOnlyOutcome = engine.evaluateSignalOutcome(sigWithSyntheticOpt, [tcsBar, nextBarMissingT2], 0, 2631.0);
+    assert.equal(spotOnlyOutcome.status, 'ACTIVE', 'Spot 2630 did not reach tgt1 2629.0 / tgt2 2620.40, so synthetic pre-OC numbers must NOT falsely mark Target Hit');
+
+    // 4. Previously persisted corrupted same-candle outcome (outcomeTime === signalTime) heals automatically on re-evaluation
+    const poisonedSameCandleSig = {
+        ...tcsSig,
+        status: 'TARGET_HIT',
+        targetHitLevel: 2,
+        tgt2Hit: true,
+        outcomeTime: tcsBar.time,
+        outcomePrice: 52.55
+    };
+    const healed = engine.evaluateSignalOutcome(poisonedSameCandleSig, [tcsBar], 0, 2635.0);
+    assert.equal(healed.status, 'ACTIVE', 'Impossible same-candle outcome must heal back to ACTIVE when re-evaluated');
+    assert.equal(healed.outcomeTime, null);
+});

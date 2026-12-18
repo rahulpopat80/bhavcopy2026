@@ -184,7 +184,13 @@
             aid_single_fs_title: 'AI DIGITAL — Single (1×1) Full Screen (Double-Click or ESC to Exit)',
             aid_split_fs_title: 'AI DIGITAL — Split (2) Full Screen (Double-Click or ESC to Exit)',
             aid_grid_fs_title: 'AI DIGITAL — Grid (2×2) Full Screen (Double-Click or ESC to Exit)',
-            aid_cascade_fs_title: 'AI DIGITAL — Cascade Full Screen (Double-Click or ESC to Exit)'
+            aid_cascade_fs_title: 'AI DIGITAL — Cascade Full Screen (Double-Click or ESC to Exit)',
+            // Candle Chart Basic Workspace
+            ccb_single_fs_title: 'Candle Chart Basic — Single (1×1) Full Screen (Double-Click or ESC to Exit)',
+            ccb_split_fs_title: 'Candle Chart Basic — Split (2) Full Screen (Double-Click or ESC to Exit)',
+            ccb_grid_fs_title: 'Candle Chart Basic — Grid (2×2) Full Screen (Double-Click or ESC to Exit)',
+            ccb_cascade_fs_title: 'Candle Chart Basic — Cascade Full Screen (Double-Click or ESC to Exit)',
+            ccb_ind_adx: 'ADX (14 >22)'
         },
         gu: {
             brand_sub: 'ટ્રેડિંગ ટર્મિનલ',
@@ -350,7 +356,13 @@
             aid_single_fs_title: 'AI DIGITAL — સિંગલ (1×1) ફુલ સ્ક્રીન (બહાર નીકળવા ડબલ-ક્લિક અથવા ESC)',
             aid_split_fs_title: 'AI DIGITAL — સ્પ્લિટ (2) ફુલ સ્ક્રીન (બહાર નીકળવા ડબલ-ક્લિક અથવા ESC)',
             aid_grid_fs_title: 'AI DIGITAL — ગ્રિડ (2×2) ફુલ સ્ક્રીન (બહાર નીકળવા ડબલ-ક્લિક અથવા ESC)',
-            aid_cascade_fs_title: 'AI DIGITAL — કેસ્કેડ ફુલ સ્ક્રીન (બહાર નીકળવા ડબલ-ક્લિક અથવા ESC)'
+            aid_cascade_fs_title: 'AI DIGITAL — કેસ્કેડ ફુલ સ્ક્રીન (બહાર નીકળવા ડબલ-ક્લિક અથવા ESC)',
+            // Candle Chart Basic Workspace
+            ccb_single_fs_title: 'Candle Chart Basic — સિંગલ (1×1) ફુલ સ્ક્રીન (બહાર નીકળવા ડબલ-ક્લિક અથવા ESC)',
+            ccb_split_fs_title: 'Candle Chart Basic — સ્પ્લિટ (2) ફુલ સ્ક્રીન (બહાર નીકળવા ડબલ-ક્લિક અથવા ESC)',
+            ccb_grid_fs_title: 'Candle Chart Basic — ગ્રિડ (2×2) ફુલ સ્ક્રીન (બહાર નીકળવા ડબલ-ક્લિક અથવા ESC)',
+            ccb_cascade_fs_title: 'Candle Chart Basic — કેસ્કેડ ફુલ સ્ક્રીન (બહાર નીકળવા ડબલ-ક્લિક અથવા ESC)',
+            ccb_ind_adx: 'ADX (14 >22)'
         }
     };
 

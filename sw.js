@@ -4,10 +4,11 @@
 // read-only market API snapshots for genuine offline viewing, and supports
 // Periodic Background Sync / Background Sync when online.
 // =========================================================================
-const SHELL_CACHE = 'rahul-finance-shell-v63-20261212a';
-const API_CACHE = 'rahul-finance-api-v63-20261212a';
-const ASSET_CACHE = 'rahul-finance-assets-v63-20261212a';
-const ACTIVE_CACHES = [SHELL_CACHE, API_CACHE, ASSET_CACHE];
+const SHELL_CACHE = 'rahul-finance-shell-v78-20261214p';
+const API_CACHE = 'rahul-finance-api-v78-20261214p';
+const ASSET_CACHE = 'rahul-finance-assets-v78-20261214p';
+const PUSH_INBOX_CACHE = 'rf-push-inbox-v1';
+const ACTIVE_CACHES = [SHELL_CACHE, API_CACHE, ASSET_CACHE, PUSH_INBOX_CACHE];
 
 const SHELL_ASSETS = [
   '/',
@@ -16,8 +17,11 @@ const SHELL_ASSETS = [
   '/app.js',
   '/ai-charts-engine.js',
   '/ai-digital-engine.js',
+  '/aio-strategy-engine.js',
+  '/rf-all-in-one.js',
   '/rf-ai-charts.js',
   '/rf-net-health.js',
+  '/rf-push.js',
   '/rf-tradingview-charts.js',
   '/rf-option-chain.js',
   '/rf-terminal-ui.js',
@@ -73,7 +77,10 @@ function isBypassedUrl(urlObj) {
   const href = urlObj.href;
   const path = urlObj.pathname;
   if (
+    path === '/robots.txt' ||
+    path === '/sitemap.xml' ||
     path.startsWith('/api/health') ||
+    path.startsWith('/api/push') ||
     path.startsWith('/api/samco-proxy') ||
     path.startsWith('/api/wa-proxy') ||
     path.startsWith('/api/samco-ws') ||
@@ -192,6 +199,128 @@ self.addEventListener('message', (event) => {
   } else if (data.type === 'SKIP_WAITING') {
     self.skipWaiting();
   }
+});
+
+async function appendPushToInboxCache(payloadData) {
+  if (!payloadData || typeof payloadData !== 'object') return;
+  if (String(payloadData.type || '').toUpperCase() === 'RF_TEST_PUSH') return;
+  try {
+    const cache = await caches.open(PUSH_INBOX_CACHE);
+    const key = '/_rf_push_inbox.json';
+    let list = [];
+    const existing = await cache.match(key);
+    if (existing) {
+      try {
+        const parsed = await existing.json();
+        if (Array.isArray(parsed)) list = parsed;
+      } catch (_) {}
+    }
+    const id = String(payloadData.signalId || payloadData.rawSigId || payloadData.tag || Date.now());
+    list = [payloadData, ...list.filter(item => item && String(item.signalId || item.rawSigId || item.tag || '') !== id)].slice(0, 40);
+    await cache.put(key, new Response(JSON.stringify(list), { headers: { 'Content-Type': 'application/json' } }));
+  } catch (_) {}
+}
+
+async function savePendingClickToCache(payloadData) {
+  if (!payloadData || typeof payloadData !== 'object') return;
+  try {
+    const cache = await caches.open(PUSH_INBOX_CACHE);
+    await cache.put('/_rf_last_click.json', new Response(JSON.stringify(payloadData), { headers: { 'Content-Type': 'application/json' } }));
+  } catch (_) {}
+}
+
+// =========================================================================
+// Web Push / Firebase Cloud Messaging Background Delivery
+// Fires even when the webapp & browser tabs are completely CLOSED!
+// =========================================================================
+self.addEventListener('push', (event) => {
+  let raw = {};
+  try {
+    raw = event.data ? event.data.json() : {};
+  } catch (_) {
+    try {
+      raw = { notification: { title: 'Rahul Finance Alert', body: event.data ? event.data.text() : '' } };
+    } catch (_) {
+      raw = {};
+    }
+  }
+
+  const notif = raw.notification || {};
+  const data = raw.data || {};
+  const title = String(notif.title || data.title || 'Rahul Finance Signal Alert');
+  const body = String(notif.body || data.body || 'New trading alert received.');
+  const tag = String(notif.tag || data.tag || data.signalId || `rf-push-${Date.now()}`);
+  const rawUrl = String(data.url || raw.fcmOptions?.link || '/?tab=all-in-one&aioTab=log&openFs=1');
+  const targetUrl = rawUrl.includes('openFs=') ? rawUrl : `${rawUrl}${rawUrl.includes('?') ? '&' : '?'}openFs=1`;
+  const enrichedData = { ...data, url: targetUrl, tag, title, body, openFs: '1' };
+
+  event.waitUntil(
+    (async () => {
+      await appendPushToInboxCache(enrichedData);
+      // Forward live push data to any open window so foreground toast/sound stay synchronized
+      const windowClients = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+      const hasFocusedClient = windowClients.some((c) => c.focused && c.visibilityState === 'visible');
+
+      windowClients.forEach((client) => {
+        try {
+          client.postMessage({
+            type: 'RF_PUSH_RECEIVED',
+            title,
+            body,
+            data: enrichedData
+          });
+        } catch (_) {}
+      });
+
+      // Always show OS-level notification when app is closed, in background, or unfocused
+      // (and also show for test pushes so users get immediate OS confirmation!)
+      const isTestPush = data.type === 'RF_TEST_PUSH';
+      if (!hasFocusedClient || isTestPush) {
+        await self.registration.showNotification(title, {
+          body,
+          icon: notif.icon || '/pwa-192x192.png',
+          badge: notif.badge || '/pwa-192x192.png',
+          tag,
+          renotify: true,
+          requireInteraction: true,
+          vibrate: [200, 100, 200],
+          data: enrichedData
+        });
+      }
+    })()
+  );
+});
+
+self.addEventListener('notificationclick', (event) => {
+  event.notification.close();
+  const data = event.notification?.data || {};
+  const rawUrl = String(data.url || '/?tab=all-in-one&aioTab=log&openFs=1');
+  const targetUrl = rawUrl.includes('openFs=') ? rawUrl : `${rawUrl}${rawUrl.includes('?') ? '&' : '?'}openFs=1`;
+  const clickData = { ...data, url: targetUrl, openFs: '1' };
+
+  event.waitUntil(
+    (async () => {
+      await appendPushToInboxCache(clickData);
+      await savePendingClickToCache(clickData);
+      const resolvedUrl = new URL(targetUrl, self.location.origin).href;
+      const windowClients = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+      for (const client of windowClients) {
+        if (client.url.startsWith(self.location.origin)) {
+          try {
+            await client.focus();
+            client.postMessage({
+              type: 'RF_PUSH_NOTIFICATION_CLICK',
+              data: clickData
+            });
+            return;
+          } catch (_) {}
+        }
+      }
+      if (self.clients.openWindow) {
+        await self.clients.openWindow(resolvedUrl);
+      }
+    })()
+  );
 });
 
 self.addEventListener('fetch', (event) => {

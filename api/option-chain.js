@@ -517,11 +517,32 @@ async function fetchGrowwOptionChain(symbol, requestedExpiry, fullChain = false,
     const sortedRows = Array.from(strikeMap.values()).sort((a, b) => a.strike - b.strike);
     const { atmStrike, summary, rows } = buildOptionSummaryAndRows(sortedRows, spotPrice, fullChain);
 
+    const firstRawOpt = rawList[0]?.callOption || rawList[0]?.putOption || {};
+    const parsedLotSize = Number(
+        firstRawOpt.marketLot ??
+        firstRawOpt.lotSize ??
+        optionChain?.marketLot ??
+        ocJson?.livePrice?.lotSize ??
+        0
+    );
+    const defaultLotByIdx = {
+        NIFTY: 75,
+        BANKNIFTY: 30,
+        SENSEX: 20,
+        FINNIFTY: 65,
+        MIDCPNIFTY: 120,
+        BANKEX: 30
+    };
+    const lotSize = (Number.isFinite(parsedLotSize) && parsedLotSize > 1)
+        ? Math.round(parsedLotSize)
+        : (defaultLotByIdx[cleanSym] || 0);
+
     return {
         symbol: cleanSym,
         displayName: displayTitle,
         currency: 'INR',
         source: (cleanSym === 'SENSEX' || cleanSym === 'BANKEX') ? 'BSE Live Option Chain Feed' : 'NSE Live Option Chain Feed',
+        lotSize: lotSize || undefined,
         spotPrice: spotPrice || atmStrike,
         spotChange,
         spotChangePct,
@@ -829,9 +850,14 @@ async function fetchYahooOptionChain(symbol, requestedExpiry, fullChain = false)
     const spotChangePct = quote.regularMarketChangePercent !== undefined ? Number(quote.regularMarketChangePercent) : null;
 
     const rawDates = Array.isArray(res0.expirationDates) ? res0.expirationDates : [];
-    const expiries = rawDates.map(ts => new Date(Number(ts) * 1000).toISOString().slice(0, 10));
+    const parsedExpiries = rawDates.map(ts => new Date(Number(ts) * 1000).toISOString().slice(0, 10));
     const activeExpTs = Number(opt0.expirationDate || rawDates[0] || 0);
-    const activeExpiry = activeExpTs ? new Date(activeExpTs * 1000).toISOString().slice(0, 10) : (expiries[0] || '-');
+    const rawActiveExpiry = activeExpTs ? new Date(activeExpTs * 1000).toISOString().slice(0, 10) : (parsedExpiries[0] || '-');
+    const rollover = resolveActiveOptionExpiry(parsedExpiries, rawActiveExpiry, (isGold || isSilver) ? 'MCX' : 'NSE_BSE');
+    const expiries = rollover.activeExpiries.length > 0 ? rollover.activeExpiries : parsedExpiries;
+    const activeExpiry = requestedExpiry && parsedExpiries.includes(requestedExpiry)
+        ? requestedExpiry
+        : (rollover.activeExpiry || expiries[0] || '-');
 
     const strikeMap = new Map();
     const ensureRow = (strike) => {

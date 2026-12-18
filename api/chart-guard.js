@@ -245,21 +245,50 @@ export function sanitizeCandleSeriesOutliers(candles) {
 }
 
 /**
- * Pure automatic expiry rollover resolver used across NIFTY 50, SENSEX, BANK NIFTY,
- * GOLD, GOLD MINI, SILVER, SILVER MINI, COMEX GOLD ($), and COMEX SILVER ($).
- * Filters out any expired contracts (< todayIso) and automatically rolls to the
- * active current-month contract whenever a saved expiry expires or disappears.
+ * Checks whether an ISO expiry date (YYYY-MM-DD) is still active for a segment,
+ * automatically rolling forward once the exchange closes on expiry day
+ * (15:30 IST for NSE/BSE, 23:30 IST for MCX, 23:59 IST fallback for global).
  */
-export function resolveAutoRolloverContract(contracts, savedId, todayIso) {
+export function isExpiryStillActive(expiryIso, segment = 'NSE_BSE', nowMs = Date.now()) {
+    const exp = String(expiryIso || '').trim();
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(exp)) return true;
+    const istOffsetMs = 5.5 * 60 * 60 * 1000;
+    const istDate = new Date(Number(nowMs) + istOffsetMs);
+    const todayIso = istDate.toISOString().slice(0, 10);
+    if (exp > todayIso) return true;
+    if (exp < todayIso) return false;
+    const istMinutes = istDate.getUTCHours() * 60 + istDate.getUTCMinutes();
+    const seg = String(segment || '').toUpperCase();
+    const closeMinutes = seg === 'MCX'
+        ? (23 * 60 + 30)
+        : (seg === 'GLOBAL' || seg === 'COMEX' || seg === 'NASDAQ' || seg === 'HKEX' ? (23 * 60 + 55) : (15 * 60 + 30));
+    return istMinutes < closeMinutes;
+}
+
+/**
+ * Pure automatic expiry rollover resolver used across NIFTY 50, SENSEX, BANK NIFTY,
+ * GOLD, GOLD MINI, SILVER, SILVER MINI, COMEX GOLD ($), COMEX SILVER ($), NASDAQ & HANG SENG.
+ * Filters out any expired contracts (< todayIso or past exchange close on expiry day) and
+ * automatically selects the current active applicable expiry whenever savedId is empty,
+ * legacy SPOT/FRONT/AUTO, expired, or disappeared.
+ */
+export function resolveAutoRolloverContract(contracts, savedId, todayIso, opts = {}) {
     const list = Array.isArray(contracts) ? contracts : [];
     const today = String(todayIso || '').trim();
+    const segment = opts.segment || 'NSE_BSE';
+    const useClockCutoff = Number.isFinite(opts.nowMs);
     const isIso = (v) => /^\d{4}-\d{2}-\d{2}$/.test(String(v || '').trim());
+
+    const isStillValid = (exp) => {
+        if (!isIso(exp)) return true;
+        if (useClockCutoff) return isExpiryStillActive(exp, segment, opts.nowMs);
+        return !today || exp >= today;
+    };
 
     const activeContracts = list.filter(c => {
         if (!c) return false;
         const exp = String(c.expiry || c.id || '').trim();
-        if (isIso(exp) && today && exp < today) return false;
-        return true;
+        return isStillValid(exp);
     });
 
     if (activeContracts.length === 0) {
@@ -267,12 +296,14 @@ export function resolveAutoRolloverContract(contracts, savedId, todayIso) {
     }
 
     const savedClean = String(savedId || '').trim();
-    const savedExpired = isIso(savedClean) && today && savedClean < today;
-    if (!savedClean || savedClean === 'AUTO' || savedExpired) {
+    const isLegacyAutoToken = !savedClean || savedClean === 'AUTO' || savedClean === 'SPOT' || savedClean === 'FRONT';
+    const savedExpired = isIso(savedClean) && !isStillValid(savedClean);
+
+    if (isLegacyAutoToken || savedExpired) {
         return {
             contract: activeContracts[0],
             activeContracts,
-            rolledOver: Boolean(savedExpired)
+            rolledOver: Boolean(savedExpired || (savedClean && savedClean !== String(activeContracts[0]?.id || '')))
         };
     }
 
@@ -281,7 +312,7 @@ export function resolveAutoRolloverContract(contracts, savedId, todayIso) {
         return { contract: matched, activeContracts, rolledOver: false };
     }
 
-    // Saved contract is no longer active -> auto-roll to the new current-month contract
+    // Saved contract is no longer active -> auto-roll to the new current active expiry
     return {
         contract: activeContracts[0],
         activeContracts,

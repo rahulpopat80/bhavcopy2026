@@ -7,7 +7,7 @@
 // - NASDAQ (^IXIC), HANG SENG (^HSI), GIFT NIFTY (NSEIX) + Global Indices
 // - Market Advance & Decline (NSE breadth runs strictly in non-blocking background every 2.5s)
 
-import { orderMcxContractsBenchmarkFirst, computeLiveMcxParityTick } from './chart-guard.js';
+import { orderMcxContractsBenchmarkFirst, computeLiveMcxParityTick, isExpiryStillActive } from './chart-guard.js';
 
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36';
 
@@ -330,7 +330,7 @@ async function fetchMcxAllContracts(symbol) {
     const now = Date.now();
     const cachedMulti = mcxMultiCache[symbol];
     const cachedDateMatches = cachedMulti?.dateIso === todayIso;
-    const frontStillValid = cachedMulti?.contracts?.[0]?.expiry >= todayIso;
+    const frontStillValid = Boolean(cachedMulti?.contracts?.[0]?.expiry && isExpiryStillActive(cachedMulti.contracts[0].expiry, 'MCX'));
     if (cachedDateMatches && frontStillValid && cachedMulti?.contracts?.length > 0 && (now - cachedMulti.ts) < 300) {
         return cachedMulti.contracts;
     }
@@ -347,7 +347,7 @@ async function fetchMcxAllContracts(symbol) {
 
     const expState = mcxExpiryCache[symbol];
     let activeItems = (expState?.dateIso === todayIso && Array.isArray(expState?.items))
-        ? expState.items.filter(it => it && it.expiry >= todayIso)
+        ? expState.items.filter(it => it && isExpiryStillActive(it.expiry, 'MCX'))
         : [];
 
     // Discover all active expiries once every 30 minutes OR immediately whenever IST calendar date rolls over
@@ -479,8 +479,8 @@ async function fetchGrowwIndexFutures(slug, exchange) {
             .map(({ _sortMs, ...rest }) => rest);
 
         if (futures.length > 0 || expiryDates.length > 0) {
-            const activeFutures = futures.filter(f => !/^\d{4}-\d{2}-\d{2}$/.test(String(f.expiry || '')) || String(f.expiry) >= todayIso);
-            const activeExpDates = expiryDates.filter(iso => !/^\d{4}-\d{2}-\d{2}$/.test(iso) || iso >= todayIso);
+            const activeFutures = futures.filter(f => !/^\d{4}-\d{2}-\d{2}$/.test(String(f.expiry || '')) || isExpiryStillActive(f.expiry, 'NSE_BSE'));
+            const activeExpDates = expiryDates.filter(iso => !/^\d{4}-\d{2}-\d{2}$/.test(iso) || isExpiryStillActive(iso, 'NSE_BSE'));
             const data = { futures: activeFutures, expiryDates: activeExpDates };
             growwFuturesCache.set(slug, { data, ts: now, dateIso: todayIso });
             return data;
@@ -520,20 +520,18 @@ function getUpcomingYahooFutureSymbols(root, deliveryMonths, suffix, count = 6) 
 }
 
 function mergeFrontIntoYahooContracts(frontItem, futuresList, root, exchange, decimalsUnit) {
-    const todayIso = getIstTodayIso();
     const contracts = [];
     const sortedFutures = [...(Array.isArray(futuresList) ? futuresList : [])]
-        .filter(f => f && (!/^\d{4}-\d{2}-\d{2}$/.test(String(f.id || '')) || String(f.id) >= todayIso))
+        .filter(f => f && (!/^\d{4}-\d{2}-\d{2}$/.test(String(f.id || '')) || isExpiryStillActive(f.id, exchange)))
         .sort((a, b) => String(a.id).localeCompare(String(b.id)));
     if (frontItem && Number.isFinite(Number(frontItem.price)) && Number(frontItem.price) > 0) {
         const nearestExp = sortedFutures[0]?.id || '';
-        const frontLabel = root === 'NQ'
-            ? 'Spot (Auto)'
-            : (nearestExp ? `${nearestExp} ★` : 'Front Month');
+        const frontLabel = nearestExp ? `${nearestExp} ★` : 'Front Month';
         contracts.push({
-            id: root === 'NQ' ? 'FRONT' : (nearestExp || 'FRONT'),
-            expiry: root === 'NQ' ? '' : nearestExp,
+            id: nearestExp || 'FRONT',
+            expiry: nearestExp,
             label: frontLabel,
+            isCurrentBenchmark: true,
             price: Number(frontItem.price),
             prevClose: Number(frontItem.prevClose || frontItem.price),
             change: Number(frontItem.change || 0),
@@ -546,7 +544,7 @@ function mergeFrontIntoYahooContracts(frontItem, futuresList, root, exchange, de
     }
 
     for (const f of sortedFutures) {
-        if (root !== 'NQ' && contracts.length > 0 && contracts[0].id === f.id) {
+        if (contracts.length > 0 && contracts[0].id === f.id) {
             continue;
         }
         contracts.push(f);
@@ -632,7 +630,7 @@ async function fetchTradingViewScanner(market, tickers, columns = ['close', 'cha
     const cacheKey = `${market}:${tickers.length}`;
     const entry = tvScannerCache.get(cacheKey) || { map: new Map(), ts: 0, backoffUntil: 0 };
     const now = Date.now();
-    const minIntervalMs = 450;
+    const minIntervalMs = 330;
     if (now < entry.backoffUntil) {
         return entry.map;
     }
@@ -1174,7 +1172,7 @@ function decorateWithExchange(item, exchangeCode, fallbackSource = '') {
 }
 
 export async function getLiveMarketSnapshot() {
-    if (cachedPayload && (Date.now() - cachedAt) < 150) {
+    if (cachedPayload && (Date.now() - cachedAt) < 120) {
         return cachedPayload;
     }
 
@@ -1410,13 +1408,13 @@ export async function getLiveMarketSnapshot() {
     );
 
     if (goldUsd && comexGoldContracts.length > 0) {
-        goldUsd = { ...goldUsd, contracts: comexGoldContracts };
+        goldUsd = { ...goldUsd, expiry: comexGoldContracts[0].expiry || '', contracts: comexGoldContracts };
     }
     if (silverUsd && comexSilverContracts.length > 0) {
-        silverUsd = { ...silverUsd, contracts: comexSilverContracts };
+        silverUsd = { ...silverUsd, expiry: comexSilverContracts[0].expiry || '', contracts: comexSilverContracts };
     }
     if (nasdaq && nqContracts.length > 0) {
-        nasdaq = { ...nasdaq, contracts: nqContracts };
+        nasdaq = { ...nasdaq, expiry: nqContracts[0].expiry || '', contracts: nqContracts };
     }
 
     if (gold) {
@@ -1450,13 +1448,13 @@ export async function getLiveMarketSnapshot() {
 
     const buildIndexWithFutures = (spotItem, futuresRes) => {
         if (!spotItem) return null;
-        const todayIso = getIstTodayIso();
         const deriv = futuresRes?.status === 'fulfilled' && futuresRes.value && typeof futuresRes.value === 'object'
             ? futuresRes.value
             : { futures: [], expiryDates: [] };
-        const futList = Array.isArray(deriv.futures) ? deriv.futures : [];
+        const futList = (Array.isArray(deriv.futures) ? deriv.futures : [])
+            .filter(f => !/^\d{4}-\d{2}-\d{2}$/.test(String(f.expiry || f.id || '')) || isExpiryStillActive(f.expiry || f.id, 'NSE_BSE'));
         const expDates = (Array.isArray(deriv.expiryDates) ? deriv.expiryDates : [])
-            .filter(iso => String(iso) >= todayIso)
+            .filter(iso => isExpiryStillActive(iso, 'NSE_BSE'))
             .sort((a, b) => String(a).localeCompare(String(b)));
         if (futList.length === 0 && expDates.length === 0) return spotItem;
 
@@ -1466,10 +1464,19 @@ export async function getLiveMarketSnapshot() {
             if (key) futByIso.set(key, f);
         });
 
-        const contracts = [
-            {
-                id: 'SPOT',
-                label: 'Spot (Auto)',
+        const contracts = [];
+        const seenDates = new Set();
+        const nearestActiveIso = expDates[0] || (futList[0]?.expiry || futList[0]?.id || '');
+
+        // Put the current applicable active expiry FIRST (auto-selected with ★) carrying live spot price
+        if (nearestActiveIso) {
+            seenDates.add(nearestActiveIso);
+            const nearestFut = futByIso.get(nearestActiveIso);
+            contracts.push({
+                id: nearestActiveIso,
+                label: `${nearestActiveIso} ★`,
+                expiry: nearestActiveIso,
+                isCurrentBenchmark: true,
                 price: spotItem.price,
                 prevClose: spotItem.prevClose,
                 change: spotItem.change,
@@ -1477,11 +1484,19 @@ export async function getLiveMarketSnapshot() {
                 exchange: spotItem.exchange,
                 marketState: spotItem.marketState,
                 source: spotItem.source
+            });
+            // Keep separate futures quote option right below if nearest date is also a monthly futures expiry
+            if (nearestFut) {
+                contracts.push({
+                    ...nearestFut,
+                    id: `${nearestActiveIso}_FUT`,
+                    label: `${nearestActiveIso} (Fut)`
+                });
             }
-        ];
+        }
 
-        const seenDates = new Set();
         expDates.forEach(iso => {
+            if (seenDates.has(iso)) return;
             seenDates.add(iso);
             const fut = futByIso.get(iso);
             if (fut) {
@@ -1507,78 +1522,55 @@ export async function getLiveMarketSnapshot() {
             if (!seenDates.has(key)) contracts.push(f);
         });
 
-        return { ...spotItem, contracts };
+        return { ...spotItem, expiry: nearestActiveIso, contracts };
     };
 
     nifty = buildIndexWithFutures(nifty, niftyFutRes);
     sensex = buildIndexWithFutures(sensex, sensexFutRes);
     banknifty = buildIndexWithFutures(banknifty, bankNiftyFutRes);
 
-    const todayIsoGift = getIstTodayIso();
     const niftyExpDates = (niftyFutRes?.status === 'fulfilled' && Array.isArray(niftyFutRes.value?.expiryDates))
-        ? niftyFutRes.value.expiryDates.filter(iso => String(iso) >= todayIsoGift).sort((a, b) => String(a).localeCompare(String(b)))
+        ? niftyFutRes.value.expiryDates.filter(iso => isExpiryStillActive(iso, 'NSE_BSE')).sort((a, b) => String(a).localeCompare(String(b)))
         : [];
     let giftNiftyFinal = giftnifty;
     if (giftNiftyFinal && niftyExpDates.length > 0) {
         giftNiftyFinal = {
             ...giftNiftyFinal,
-            contracts: [
-                {
-                    id: 'SPOT',
-                    label: 'Spot (Auto)',
-                    price: giftNiftyFinal.price,
-                    prevClose: giftNiftyFinal.prevClose,
-                    change: giftNiftyFinal.change,
-                    changePercent: giftNiftyFinal.changePercent,
-                    exchange: giftNiftyFinal.exchange,
-                    marketState: giftNiftyFinal.marketState,
-                    source: giftNiftyFinal.source
-                },
-                ...niftyExpDates.map(iso => ({
-                    id: iso,
-                    label: iso,
-                    expiry: iso,
-                    price: giftNiftyFinal.price,
-                    prevClose: giftNiftyFinal.prevClose,
-                    change: giftNiftyFinal.change,
-                    changePercent: giftNiftyFinal.changePercent,
-                    exchange: giftNiftyFinal.exchange,
-                    marketState: giftNiftyFinal.marketState,
-                    source: giftNiftyFinal.source
-                }))
-            ]
+            expiry: niftyExpDates[0],
+            contracts: niftyExpDates.map((iso, idx) => ({
+                id: iso,
+                label: idx === 0 ? `${iso} ★` : iso,
+                expiry: iso,
+                isCurrentBenchmark: idx === 0,
+                price: giftNiftyFinal.price,
+                prevClose: giftNiftyFinal.prevClose,
+                change: giftNiftyFinal.change,
+                changePercent: giftNiftyFinal.changePercent,
+                exchange: giftNiftyFinal.exchange,
+                marketState: giftNiftyFinal.marketState,
+                source: giftNiftyFinal.source
+            }))
         };
     }
 
-    const hkexExps = getUpcomingHkexExpiries(4);
+    const hkexExps = getUpcomingHkexExpiries(4).filter(iso => isExpiryStillActive(iso, 'HKEX'));
     if (hangseng && hkexExps.length > 0) {
         hangseng = {
             ...hangseng,
-            contracts: [
-                {
-                    id: 'SPOT',
-                    label: 'Spot (Auto)',
-                    price: hangseng.price,
-                    prevClose: hangseng.prevClose,
-                    change: hangseng.change,
-                    changePercent: hangseng.changePercent,
-                    exchange: hangseng.exchange,
-                    marketState: hangseng.marketState,
-                    source: hangseng.source
-                },
-                ...hkexExps.map(iso => ({
-                    id: iso,
-                    label: iso,
-                    expiry: iso,
-                    price: hangseng.price,
-                    prevClose: hangseng.prevClose,
-                    change: hangseng.change,
-                    changePercent: hangseng.changePercent,
-                    exchange: hangseng.exchange,
-                    marketState: hangseng.marketState,
-                    source: hangseng.source
-                }))
-            ]
+            expiry: hkexExps[0],
+            contracts: hkexExps.map((iso, idx) => ({
+                id: iso,
+                label: idx === 0 ? `${iso} ★` : iso,
+                expiry: iso,
+                isCurrentBenchmark: idx === 0,
+                price: hangseng.price,
+                prevClose: hangseng.prevClose,
+                change: hangseng.change,
+                changePercent: hangseng.changePercent,
+                exchange: hangseng.exchange,
+                marketState: hangseng.marketState,
+                source: hangseng.source
+            }))
         };
     }
 

@@ -230,6 +230,11 @@
                 window.onRfAuthSessionChanged(currentSession ? { ...currentSession } : null);
             } catch (_) {}
         }
+        if (currentSession && currentSession.loggedIn && window.RfPush && typeof window.RfPush.handleSignIn === 'function') {
+            try {
+                window.RfPush.handleSignIn({ ...currentSession });
+            } catch (_) {}
+        }
     }
 
     async function syncFromFirestore(timeoutMs = 5000) {
@@ -422,7 +427,10 @@
         applySoftwareConfigToUI();
 
         if (typeof window.startDashboardAfterLogin === 'function') {
+            window.__rfPendingStartDashboard = false;
             setTimeout(window.startDashboardAfterLogin, 0);
+        } else {
+            window.__rfPendingStartDashboard = true;
         }
 
         const wantAdminRoute = options.openAdminIfRequested !== false && window.location.pathname === '/admin';
@@ -595,6 +603,9 @@
     }
 
     async function signOutUser() {
+        if (window.RfPush && typeof window.RfPush.handleSignOut === 'function') {
+            try { await window.RfPush.handleSignOut(); } catch (_) {}
+        }
         const { auth } = getFirebaseServices();
         if (auth) {
             try { await auth.signOut(); } catch (_) {}

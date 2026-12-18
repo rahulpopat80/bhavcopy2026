@@ -11,12 +11,16 @@ const staticFiles = [
   'rf-tradingview-charts.js',
   'ai-charts-engine.js',
   'ai-digital-engine.js',
+  'aio-strategy-engine.js',
+  'rf-all-in-one.js',
   'rf-ai-charts.js',
   'rf-net-health.js',
+  'rf-push.js',
   'rf-terminal-ui.js',
   'rf-auth-admin.js',
   'style.css',
   'sw.js',
+  'firebase-messaging-sw.js',
   'manifest.json',
   'icon.png',
   'logo.png',
@@ -24,6 +28,8 @@ const staticFiles = [
   'pwa-512x512.png',
   'pwa-maskable-512x512.png',
   'apple-touch-icon.png',
+  'robots.txt',
+  'sitemap.xml',
 ];
 
 fs.mkdirSync(publicDir, { recursive: true });

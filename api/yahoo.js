@@ -202,26 +202,31 @@ async function fetchYahooFromHosts(targetSym, rangeStr, intervalStr, timeoutMs =
     const buildYahooUrl = (host) =>
         `https://${host}.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(targetSym)}?range=${encodeURIComponent(rangeStr)}&interval=${encodeURIComponent(intervalStr)}&includePrePost=false`;
 
-    let response = await fetchWithTimeout(buildYahooUrl('query1'), {
-        headers: {
-            'User-Agent': UA,
-            'Accept': 'application/json',
-            'Accept-Language': 'en-US,en;q=0.9',
-            'Referer': 'https://finance.yahoo.com/',
-            'Origin': 'https://finance.yahoo.com',
-        },
-    }, timeoutMs);
-
-    if (!response.ok) {
-        response = await fetchWithTimeout(buildYahooUrl('query2'), {
+    let response = null;
+    try {
+        response = await fetchWithTimeout(buildYahooUrl('query1'), {
             headers: {
                 'User-Agent': UA,
                 'Accept': 'application/json',
+                'Accept-Language': 'en-US,en;q=0.9',
                 'Referer': 'https://finance.yahoo.com/',
+                'Origin': 'https://finance.yahoo.com',
             },
         }, timeoutMs);
+    } catch (_) {}
+
+    if (!response || !response.ok) {
+        try {
+            response = await fetchWithTimeout(buildYahooUrl('query2'), {
+                headers: {
+                    'User-Agent': UA,
+                    'Accept': 'application/json',
+                    'Referer': 'https://finance.yahoo.com/',
+                },
+            }, timeoutMs);
+        } catch (_) {}
     }
-    return response;
+    return response || { ok: false, status: 503, json: async () => ({}) };
 }
 
 async function fetchMcxCommodityPrice(commodity) {
@@ -230,19 +235,21 @@ async function fetchMcxCommodityPrice(commodity) {
     const cachedExp = cachedEntry?.expiry || '';
     const cachedSym = cachedEntry?.fetchSym || commodity;
     const tryExpiry = async (sym, exp) => {
-        const r = await fetchWithTimeout(
-            `https://priceapi.moneycontrol.com/pricefeed/mcx/commodityfutures/${sym}?expiry=${encodeURIComponent(exp)}&_=${Date.now()}`,
-            { headers: { 'User-Agent': UA, Accept: 'application/json', 'Cache-Control': 'no-cache', Pragma: 'no-cache' } },
-            1800
-        );
-        if (!r.ok) return null;
-        const j = await r.json();
-        const price = toNum(j?.data?.lastPrice);
-        if (j?.code === '200' && Number.isFinite(price) && price > 0) {
-            mcxExpiryCache[commodity] = { expiry: exp, fetchSym: sym, ts: Date.now() };
-            const prev = toNum(j.data.prevClose);
-            return { price, prevClose: Number.isFinite(prev) && prev > 0 ? prev : price, expiry: exp };
-        }
+        try {
+            const r = await fetchWithTimeout(
+                `https://priceapi.moneycontrol.com/pricefeed/mcx/commodityfutures/${sym}?expiry=${encodeURIComponent(exp)}&_=${Date.now()}`,
+                { headers: { 'User-Agent': UA, Accept: 'application/json', 'Cache-Control': 'no-cache', Pragma: 'no-cache' } },
+                1800
+            );
+            if (!r.ok) return null;
+            const j = await r.json();
+            const price = toNum(j?.data?.lastPrice);
+            if (j?.code === '200' && Number.isFinite(price) && price > 0) {
+                mcxExpiryCache[commodity] = { expiry: exp, fetchSym: sym, ts: Date.now() };
+                const prev = toNum(j.data.prevClose);
+                return { price, prevClose: Number.isFinite(prev) && prev > 0 ? prev : price, expiry: exp };
+            }
+        } catch (_) {}
         return null;
     };
 
