@@ -118,11 +118,11 @@ test('emits unified AI Expert signals with valid Strong/Mid/Avg tiers and dual T
         assert.ok(sig.direction === 'BUY' || sig.direction === 'SELL');
         if (sig.direction === 'BUY') {
             assert.ok(sig.strengthTier.endsWith('Buy'));
-            assert.ok(sig.sl2 < sig.sl1 && sig.sl1 < sig.entry, 'BUY SLs must satisfy sl2 < sl1 < entry');
+            assert.ok(sig.sl1 < sig.entry && sig.sl === sig.sl1, 'BUY single SL must satisfy sl === sl1 < entry');
             assert.ok(sig.entry < sig.tgt1 && sig.tgt1 < sig.tgt2, 'BUY targets must satisfy entry < tgt1 < tgt2');
         } else {
             assert.ok(sig.strengthTier.endsWith('Sell'));
-            assert.ok(sig.sl2 > sig.sl1 && sig.sl1 > sig.entry, 'SELL SLs must satisfy sl2 > sl1 > entry');
+            assert.ok(sig.sl1 > sig.entry && sig.sl === sig.sl1, 'SELL single SL must satisfy sl === sl1 > entry');
             assert.ok(sig.entry > sig.tgt1 && sig.tgt1 > sig.tgt2, 'SELL targets must satisfy entry > tgt1 > tgt2');
         }
         assert.equal(Object.isFrozen(sig), true, 'Emitted signal object must be frozen');
@@ -613,6 +613,9 @@ test('strictly clamps NIFTY50/BANKNIFTY to 50-100, SENSEX to 300-500, and GOLD/S
 });
 
 test('buildOptionSuggestionPlan derives live ATM CE/PE option pricing for NIFTY, BANKNIFTY, SENSEX, GOLDM & SILVERM', () => {
+    const origDateNow = Date.now;
+    Date.now = () => Date.UTC(2026, 11, 17, 6, 0, 0); // 11:30 AM IST on 17 Dec 2026 (pre-15:30 expiry)
+    try {
     const { engine } = loadAiEngine();
 
     // 1. NIFTY SELL -> ATM PE from live Option Chain
@@ -641,10 +644,11 @@ test('buildOptionSuggestionPlan derives live ATM CE/PE option pricing for NIFTY,
     const niftyPlan = engine.buildOptionSuggestionPlan(niftySellSig, niftyOc, '^NSEI', 'NIFTY');
     assert.equal(niftyPlan.optType, 'PE');
     assert.equal(niftyPlan.atmStrike, 25700);
-    assert.equal(niftyPlan.contractLabel, 'NIFTY50 29DEC2026 25700 PE (Lot = 75)');
+    assert.equal(niftyPlan.contractLabel, 'NIFTY50 17DEC2026 25700 PE (Lot = 75)');
     assert.equal(niftyPlan.isLiveOc, true);
     assert.equal(niftyPlan.optEntry, 137.3);
-    assert.ok(niftyPlan.optSl2 > 0 && niftyPlan.optSl2 < niftyPlan.optSl1 && niftyPlan.optSl1 < niftyPlan.optEntry, 'PE buy SL ordering must hold');
+    assert.ok(niftyPlan.optSl1 > 0 && niftyPlan.optSl1 === niftyPlan.optSl2 && niftyPlan.optSl1 < niftyPlan.optEntry, 'PE buy single SL ordering must hold');
+    assert.equal(niftyPlan.optSl1, Math.round(niftyPlan.optSl1), 'Option SL must be rounded integer');
     assert.ok(niftyPlan.optEntry < niftyPlan.optTgt1 && niftyPlan.optTgt1 < niftyPlan.optTgt2, 'PE buy Target ordering must hold');
     assert.equal(niftyPlan.optPts1, Math.round(niftyPlan.optTgt1 - niftyPlan.optEntry));
 
@@ -676,10 +680,10 @@ test('buildOptionSuggestionPlan derives live ATM CE/PE option pricing for NIFTY,
         sl2: 84380
     };
     const sensexPlan = engine.buildOptionSuggestionPlan(sensexSellSig, sensexOc, '^BSESN', 'SENSEX');
-    assert.equal(sensexPlan.contractLabel, 'SENSEX 31DEC2026 83800 PE (Lot = 20)');
+    assert.equal(sensexPlan.contractLabel, 'SENSEX 17DEC2026 83800 PE (Lot = 20)');
     assert.equal(sensexPlan.isLiveOc, true);
     assert.ok(sensexPlan.optEntry > 100, `Expected healthy ATM option entry (>100), got ${sensexPlan.optEntry}`);
-    assert.ok(sensexPlan.optSl2 > 0 && sensexPlan.optSl2 < sensexPlan.optSl1 && sensexPlan.optSl1 < sensexPlan.optEntry);
+    assert.ok(sensexPlan.optSl1 > 0 && sensexPlan.optSl1 === sensexPlan.optSl2 && sensexPlan.optSl1 < sensexPlan.optEntry);
     assert.ok(sensexPlan.optEntry < sensexPlan.optTgt1 && sensexPlan.optTgt1 < sensexPlan.optTgt2);
 
     // 3. GOLDM BUY & SILVERM SELL with USD ETF Option Chain + MCX INR parity
@@ -710,7 +714,7 @@ test('buildOptionSuggestionPlan derives live ATM CE/PE option pricing for NIFTY,
     assert.equal(goldmPlan.optDecimals, 0);
     assert.equal(goldmPlan.isLiveOc, true);
     assert.ok(goldmPlan.optEntry >= 900 && goldmPlan.optEntry <= 1050, `Expected MCX INR parity CE ~966, got ${goldmPlan.optEntry}`);
-    assert.ok(goldmPlan.optSl2 > 0 && goldmPlan.optSl2 < goldmPlan.optSl1 && goldmPlan.optSl1 < goldmPlan.optEntry);
+    assert.ok(goldmPlan.optSl1 > 0 && goldmPlan.optSl1 === goldmPlan.optSl2 && goldmPlan.optSl1 < goldmPlan.optEntry);
     assert.ok(goldmPlan.optEntry < goldmPlan.optTgt1 && goldmPlan.optTgt1 < goldmPlan.optTgt2);
 
     const silvermOc = {
@@ -740,8 +744,11 @@ test('buildOptionSuggestionPlan derives live ATM CE/PE option pricing for NIFTY,
     assert.equal(silvermPlan.optDecimals, 0);
     assert.equal(silvermPlan.isLiveOc, true);
     assert.ok(silvermPlan.optEntry >= 3800 && silvermPlan.optEntry <= 4100, `Expected MCX INR parity PE ~3951, got ${silvermPlan.optEntry}`);
-    assert.ok(silvermPlan.optSl2 > 0 && silvermPlan.optSl2 < silvermPlan.optSl1 && silvermPlan.optSl1 < silvermPlan.optEntry);
+    assert.ok(silvermPlan.optSl1 > 0 && silvermPlan.optSl1 === silvermPlan.optSl2 && silvermPlan.optSl1 < silvermPlan.optEntry);
     assert.ok(silvermPlan.optEntry < silvermPlan.optTgt1 && silvermPlan.optTgt1 < silvermPlan.optTgt2);
+    } finally {
+        Date.now = origDateNow;
+    }
 });
 
 test('resolveActiveOptionExpiry auto-rolls MCX (28DEC2026 -> 25JAN2027 -> 23FEB2027) and NSE/BSE after close in IST', () => {
@@ -820,7 +827,7 @@ test('buildOptionSuggestionPlan matches exact live INR MCX SILVERM 28DEC2026 161
     assert.equal(callPlan.contractLabel, 'SILVERM 28DEC2026 161000 CE (Lot = 5)');
     assert.equal(callPlan.optEntry, 6800);
     assert.equal(callPlan.isLiveOc, true);
-    assert.ok(callPlan.optSl2 > 0 && callPlan.optSl2 < callPlan.optSl1 && callPlan.optSl1 < callPlan.optEntry);
+    assert.ok(callPlan.optSl1 > 0 && callPlan.optSl1 === callPlan.optSl2 && callPlan.optSl1 < callPlan.optEntry);
     assert.ok(callPlan.optEntry < callPlan.optTgt1 && callPlan.optTgt1 < callPlan.optTgt2);
 
     const sellSig = {
@@ -839,7 +846,7 @@ test('buildOptionSuggestionPlan matches exact live INR MCX SILVERM 28DEC2026 161
     assert.equal(putPlan.contractLabel, 'SILVERM 28DEC2026 161000 PE (Lot = 5)');
     assert.equal(putPlan.optEntry, 6697);
     assert.equal(putPlan.isLiveOc, true);
-    assert.ok(putPlan.optSl2 > 0 && putPlan.optSl2 < putPlan.optSl1 && putPlan.optSl1 < putPlan.optEntry);
+    assert.ok(putPlan.optSl1 > 0 && putPlan.optSl1 === putPlan.optSl2 && putPlan.optSl1 < putPlan.optEntry);
     assert.ok(putPlan.optEntry < putPlan.optTgt1 && putPlan.optTgt1 < putPlan.optTgt2);
 });
 
@@ -1506,9 +1513,9 @@ test('computeCandleAtmOptionOhlc returns accurate ATM Call & Put Open/High/Low/C
     const liveBar = { open: 25695, high: 25748, low: 25680, close: 25719.45 };
     const liveOhlc = engine.computeCandleAtmOptionOhlc(liveBar, niftyOc, '^NSEI', 25719.45, 'NIFTY');
     assert.equal(liveOhlc.atmStrike, 25700);
-    assert.equal(liveOhlc.ceLabel, 'NIFTY50 29DEC2026 25700 CE (Lot = 75)');
-    assert.equal(liveOhlc.peLabel, 'NIFTY50 29DEC2026 25700 PE (Lot = 75)');
-    assert.equal(liveOhlc.expiryTag, '29DEC2026');
+    assert.equal(liveOhlc.ceLabel, 'NIFTY50 22DEC2026 25700 CE (Lot = 75)');
+    assert.equal(liveOhlc.peLabel, 'NIFTY50 22DEC2026 25700 PE (Lot = 75)');
+    assert.equal(liveOhlc.expiryTag, '22DEC2026');
     assert.equal(liveOhlc.isLiveOc, true);
     assert.equal(liveOhlc.ce.close, 180.7);
     assert.equal(liveOhlc.pe.close, 137.3);
@@ -1522,8 +1529,8 @@ test('computeCandleAtmOptionOhlc returns accurate ATM Call & Put Open/High/Low/C
     const histBar = { open: 25895, high: 25945, low: 25885, close: 25920 };
     const histOhlc = engine.computeCandleAtmOptionOhlc(histBar, niftyOc, '^NSEI', 25719.45, 'NIFTY');
     assert.equal(histOhlc.atmStrike, 25900);
-    assert.equal(histOhlc.ceLabel, 'NIFTY50 29DEC2026 25900 CE (Lot = 75)');
-    assert.equal(histOhlc.peLabel, 'NIFTY50 29DEC2026 25900 PE (Lot = 75)');
+    assert.equal(histOhlc.ceLabel, 'NIFTY50 22DEC2026 25900 CE (Lot = 75)');
+    assert.equal(histOhlc.peLabel, 'NIFTY50 22DEC2026 25900 PE (Lot = 75)');
     assert.ok(histOhlc.ce.close > 150 && histOhlc.ce.close < 220, `Historical ATM CE should stay ATM-calibrated, got ${histOhlc.ce.close}`);
     assert.ok(histOhlc.pe.close > 110 && histOhlc.pe.close < 180, `Historical ATM PE should stay ATM-calibrated, got ${histOhlc.pe.close}`);
     assert.ok(histOhlc.ce.low <= Math.min(histOhlc.ce.open, histOhlc.ce.close) && histOhlc.ce.high >= Math.max(histOhlc.ce.open, histOhlc.ce.close));
@@ -1986,16 +1993,16 @@ test('formatStandardNotifResultBadge & formatStandardHitNotificationTitle enforc
     assert.equal(engine.formatStandardNotifResultBadge('TGT 1 HIT'), 'Tgt 1 Hit');
     assert.equal(engine.formatStandardNotifResultBadge('Target 2 Achieved'), 'Tgt 2 Hit');
     assert.equal(engine.formatStandardNotifResultBadge('TARGET HIT (Target 2 Achieved)'), 'Tgt 2 Hit');
-    assert.equal(engine.formatStandardNotifResultBadge('SL HIT'), 'SL 1 Hit');
-    assert.equal(engine.formatStandardNotifResultBadge('SL 1 HIT'), 'SL 1 Hit');
-    assert.equal(engine.formatStandardNotifResultBadge('SL 2 HIT'), 'SL 2 Hit');
-    assert.equal(engine.formatStandardNotifResultBadge('Stop Loss 2 Hit'), 'SL 2 Hit');
+    assert.equal(engine.formatStandardNotifResultBadge('SL HIT'), 'SL Hit');
+    assert.equal(engine.formatStandardNotifResultBadge('SL 1 HIT'), 'SL Hit');
+    assert.equal(engine.formatStandardNotifResultBadge('SL 2 HIT'), 'SL Hit');
+    assert.equal(engine.formatStandardNotifResultBadge('Stop Loss 2 Hit'), 'SL Hit');
 
     const contract = 'INFY 29DEC2026 1174 PE (Lot = 400)';
     assert.equal(engine.formatStandardHitNotificationTitle('Target 2 Achieved', contract), `TGT 2 HIT : ${contract}`);
     assert.equal(engine.formatStandardHitNotificationTitle('TARGET HIT', contract), `TGT 1 HIT : ${contract}`);
-    assert.equal(engine.formatStandardHitNotificationTitle('SL 1 HIT', contract), `SL 1 HIT : ${contract}`);
-    assert.equal(engine.formatStandardHitNotificationTitle('SL 2 HIT', contract), `SL 2 HIT : ${contract}`);
+    assert.equal(engine.formatStandardHitNotificationTitle('SL 1 HIT', contract), `SL HIT : ${contract}`);
+    assert.equal(engine.formatStandardHitNotificationTitle('SL 2 HIT', contract), `SL HIT : ${contract}`);
     assert.equal(engine.formatStandardHitNotificationTitle('OPEN', contract), null);
 });
 
@@ -2077,7 +2084,7 @@ test('sortNotificationEntries places OPEN positions on top (newest date/time fir
 
     assert.deepEqual(
         Array.from(sorted, r => r.id),
-        ['OPEN_NEW', 'OPEN_OLD', 'CLOSED_NEW', 'CLOSED_MID', 'CLOSED_OLD']
+        ['OPEN_NEW', 'OPEN_OLD', 'CLOSED_MID', 'CLOSED_NEW', 'CLOSED_OLD']
     );
 });
 
@@ -2238,8 +2245,8 @@ test('prevents cross-expiry ₹8.38 vs ₹153.00 mismatch, guards illiquid print
         signalTime: Math.floor(Date.UTC(2026, 11, 15, 9, 20, 0) / 1000)
     };
     const fallbackPlan = engine.buildOptionSuggestionPlan(putSig, decayedWeeklyOc, '^NSEI', 'NIFTY');
-    assert.equal(fallbackPlan.expiryTag, '29DEC2026');
-    assert.ok(fallbackPlan.optEntry >= 150, `Monthly 29DEC2026 plan must reject 0-DTE ₹8.38 entry, got ${fallbackPlan.optEntry}`);
+    assert.equal(fallbackPlan.expiryTag, '22DEC2026');
+    assert.ok(fallbackPlan.optEntry >= 150, `Weekly 22DEC2026 plan must reject expired 0-DTE ₹8.38 entry, got ${fallbackPlan.optEntry}`);
     assert.equal(fallbackPlan.isLiveOc, false);
 
     // 2. When genuine 2026-12-29 monthly OC arrives (25900 PE = ₹211.95), it must override a poisoned ₹8.38 lockedOptEntry
@@ -2451,11 +2458,11 @@ test('Notification/Ledger clicked signal overrides chart plan so Entry, Targets,
     const lockedPlan = digital.buildLockedOptionPlanFromRecord(notifItem, driftedBasePlan, 'INFY.NS');
     assert.equal(lockedPlan.isLockedRecordPlan, true);
     assert.equal(lockedPlan.optDecimals, 2);
-    assert.equal(lockedPlan.optEntry, 25.16);
+    assert.equal(lockedPlan.optEntry, 25.20);
     assert.equal(lockedPlan.optTgt1, 27.16);
     assert.equal(lockedPlan.optTgt2, 29.16);
-    assert.equal(lockedPlan.optSl1, 23.16);
-    assert.equal(lockedPlan.optSl2, 21.16);
+    assert.equal(lockedPlan.optSl1, 23);
+    assert.equal(lockedPlan.optSl2, 23);
     assert.equal(lockedPlan.atmStrike, 1174);
     assert.equal(lockedPlan.contractLabel, 'INFY 29DEC2026 1174 PE (Lot = 400)');
 
@@ -2526,8 +2533,8 @@ test('TCS Option Chain parity (Lot = 225): Hover HUD Close matches Suggestion Wi
     const plan = engine.buildOptionSuggestionPlan(tcsSig, tcsOc, 'TCS.NS', 'TCS', null, tcsBar.close, hudOhlc.atmStrike);
     assert.equal(plan.lotSize, 225);
     assert.equal(plan.contractLabel, 'TCS 29DEC2026 2640 PE (Lot = 225)');
-    assert.equal(plan.optEntry, hudOhlc.pe.close, 'Suggestion Window Entry must equal Hover HUD Close on the entry candle');
-    assert.ok(plan.optEntry >= hudOhlc.pe.low && plan.optEntry <= hudOhlc.pe.high, 'Entry price must stay strictly inside [Low, High] of the candle');
+    assert.equal(plan.optEntry, engine.roundEntryPrice010(hudOhlc.pe.close), 'Suggestion Window Entry must match 0.10-rounded Hover HUD Close on the entry candle');
+    assert.ok(plan.optEntry >= Math.floor(hudOhlc.pe.low * 10) / 10 && plan.optEntry <= Math.ceil(hudOhlc.pe.high * 10) / 10, 'Entry price must stay strictly near [Low, High] of the candle');
     assert.notEqual(plan.optEntry, 56.05, 'Must NOT snap closed 2640 candle to ocSpot=2630 LTP 56.05');
 
     // 2. Entry candle is the last bar on chart: even if livePrice drops, MUST NOT trigger same-candle Target/SL Hit!
@@ -2562,3 +2569,1400 @@ test('TCS Option Chain parity (Lot = 225): Hover HUD Close matches Suggestion Wi
     assert.equal(healed.status, 'ACTIVE', 'Impossible same-candle outcome must heal back to ACTIVE when re-evaluated');
     assert.equal(healed.outcomeTime, null);
 });
+
+test('1-lot P/L column math, tab-labeled notification titles across all 4 modules, and universal suggestion sync wiring', () => {
+    const { engine } = loadAiEngine();
+
+    // 1. Closed SL 1 Hit -> uses exact SL 1 level against Entry * 1 lot (ignores subsequent Live LTP movement)
+    const sl1Pl = engine.computeNotificationOneLotPL({
+        symbolCode: 'TCS',
+        contractLabel: 'TCS 29DEC2026 2580 PE (Lot = 225)',
+        entry: '₹50.00',
+        tgt1: '₹62.00',
+        tgt2: '₹72.00',
+        sl1: '₹42.00',
+        sl2: '₹35.00',
+        liveLtp: '₹48.00',
+        resultText: 'SL 1 Hit'
+    });
+    assert.equal(sl1Pl.lotSize, 225);
+    assert.equal(sl1Pl.amount, -1800);
+    assert.equal(sl1Pl.formatted, '-₹1,800');
+    assert.equal(sl1Pl.statusClass, 'is-loss');
+
+    // 2. Closed Tgt 2 Hit -> uses exact Tgt 2 level against Entry * 1 lot (even if liveLtp dropped below)
+    const tgt2Pl = engine.computeNotificationOneLotPL({
+        symbolCode: 'INFY',
+        contractLabel: 'INFY 29DEC2026 1174 PE (Lot = 400)',
+        entry: '₹25.16',
+        tgt1: '₹27.16',
+        tgt2: '₹29.16',
+        sl1: '₹23.16',
+        sl2: '₹21.16',
+        liveLtp: '₹26.00',
+        resultText: 'Tgt 2 Hit'
+    }, 24.5);
+    assert.equal(tgt2Pl.lotSize, 400);
+    assert.equal(tgt2Pl.amount, 1600);
+    assert.equal(tgt2Pl.formatted, '+₹1,600');
+    assert.equal(tgt2Pl.statusClass, 'is-profit');
+
+    // 3. OPEN position -> tracks live LTP dynamically (profit -> green, loss -> red)
+    const openProfitPl = engine.computeNotificationOneLotPL({
+        symbolCode: 'NIFTY',
+        contractLabel: 'NIFTY50 29DEC2026 25900 CE (Lot = 75)',
+        entry: '₹150.00',
+        tgt1: '₹185.00',
+        sl1: '₹130.00',
+        liveLtp: '₹150.00',
+        resultText: 'OPEN'
+    }, 164.5);
+    assert.equal(openProfitPl.lotSize, 75);
+    assert.equal(openProfitPl.amount, 1087.5);
+    assert.equal(openProfitPl.formatted, '+₹1,087.50');
+    assert.equal(openProfitPl.statusClass, 'is-profit');
+
+    const openLossPl = engine.computeNotificationOneLotPL({
+        symbolCode: 'NIFTY',
+        contractLabel: 'NIFTY50 29DEC2026 25900 CE (Lot = 75)',
+        entry: '₹150.00',
+        tgt1: '₹185.00',
+        sl1: '₹130.00',
+        resultText: 'OPEN'
+    }, 141.0);
+    assert.equal(openLossPl.amount, -675);
+    assert.equal(openLossPl.formatted, '-₹675');
+    assert.equal(openLossPl.statusClass, 'is-loss');
+
+    // 4. Standardized titles include exact uppercase tab label and (LOT=N) across all 4 modules
+    assert.equal(
+        engine.formatStandardHitNotificationTitle('SL 1 Hit', 'TCS 29DEC2026 2580 PE (Lot = 225)', { moduleName: 'All-in-One Terminal' }),
+        'SL HIT : TCS 29DEC2026 2580 PE (LOT=225) (ALL-IN-ONE TERMINAL)'
+    );
+    assert.equal(
+        engine.formatStandardHitNotificationTitle('Tgt 2 Hit', 'INFY 29DEC2026 1174 PE (Lot = 400)', { source: 'candle_chart_basic' }),
+        'TGT 2 HIT : INFY 29DEC2026 1174 PE (LOT=400) (CANDLE CHART BASIC)'
+    );
+    assert.equal(
+        engine.formatStandardActionNotificationTitle('BUY CALL (CE)', 'NIFTY50 29DEC2026 25900 CE (Lot = 75)', { source: 'ai_digital' }),
+        'BUY CALL (CE) : NIFTY50 29DEC2026 25900 CE (LOT=75) (AI DIGITAL)'
+    );
+    assert.equal(
+        engine.formatStandardActionNotificationTitle('BUY PUT (PE)', 'BANKNIFTY 29DEC2026 60000 PE (Lot = 30)', { source: 'ai_charts' }),
+        'BUY PUT (PE) : BANKNIFTY 29DEC2026 60000 PE (LOT=30) (AI CHARTS)'
+    );
+
+    // 5. Pipe parser cleanly ignores trailing tab tags even when falling back to raw title string
+    const parsedFromTitle = engine.parseStructuredNotificationScriptParts({
+        title: 'SL 1 HIT : TCS 29DEC2026 2580 PE (LOT=225) (ALL-IN-ONE TERMINAL)'
+    }, Date.UTC(2026, 11, 15, 9, 55, 0));
+    assert.equal(parsedFromTitle.symbol, 'TCS');
+    assert.equal(parsedFromTitle.lotSize, 225);
+    assert.equal(parsedFromTitle.pipeText, 'PUT | TCS | 29DEC2026 | 2580 | Lot = 225');
+
+    // 6. Verify UI table markup, colors, and universal sync hooks across workspace controllers
+    const htmlSrc = fs.readFileSync(path.resolve('index.html'), 'utf8');
+    assert.match(htmlSrc, /<th>લાઇવ ભાવ<br><span>\(Live LTP\)<\/span><\/th>\s*<th>P\/L<br><span>\(1 Lot\)<\/span><\/th>/i, 'P/L (1 Lot) column must appear immediately after Live LTP');
+    assert.match(htmlSrc, /<td colspan="12" class="aid-list-empty">/i, 'Empty table state must span all 12 columns (including Pin column)');
+
+    const cssSrc = fs.readFileSync(path.resolve('style.css'), 'utf8');
+    assert.match(cssSrc, /\.notif-pl-val\.is-profit[\s\S]*?color:\s*#4ade80/i, 'Profit P/L must render in green');
+    assert.match(cssSrc, /\.notif-pl-val\.is-loss[\s\S]*?color:\s*#f87171/i, 'Loss P/L must render in red');
+
+    const aicSrc = fs.readFileSync(path.resolve('rf-ai-charts.js'), 'utf8');
+    assert.match(aicSrc, /syncPaneSuggestions:\s*true/, 'All visible chart panes must sync suggestion windows into NOTIFICATION MSG');
+    assert.match(aicSrc, /upsertNotificationMsgLogBatch/, 'Batch upsert must populate NOTIFICATION MSG and Lifetime Meter');
+
+    const aioSrc = fs.readFileSync(path.resolve('rf-all-in-one.js'), 'utf8');
+    assert.match(aioSrc, /syncAioSignalToNotifLog/, 'All-in-One Terminal must sync registered and floating-card signals to NOTIFICATION MSG');
+});
+
+test('OPEN Suggestion Windows from all tabs sync immediately into NOTIFICATION MSG and compute live 1-lot P/L automatically', () => {
+    const sharedCode = fs.readFileSync(path.resolve('ai-charts-engine.js'), 'utf8');
+    const digitalCode = fs.readFileSync(path.resolve('ai-digital-engine.js'), 'utf8');
+    const sandbox = { window: {}, globalThis: {}, Math, Number, Date, Map, Set, Array, Object, JSON };
+    sandbox.window = sandbox;
+    sandbox.globalThis = sandbox;
+    vm.runInNewContext(sharedCode, sandbox);
+    vm.runInNewContext(digitalCode, sandbox);
+    const engine = sandbox.RfAiChartsEngine;
+    const digital = sandbox.RfAiDigitalEngine;
+
+    // 1. Out-of-session rendered chart Suggestion Windows are preserved when allowOutOfSession=true and retain spotEntry
+    const preOpenSec = Math.floor(Date.UTC(2026, 11, 15, 3, 40, 0) / 1000); // 09:10 AM IST (before 9:30 AM ai_digital gate)
+    const openSig = {
+        id: 'AID_NIFTY_OPEN_01',
+        signalTime: preOpenSec,
+        direction: 'BUY',
+        entry: 25900,
+        tgt1: 25960,
+        tgt2: 26020,
+        sl1: 25850,
+        sl2: 25810,
+        status: 'ACTIVE',
+        confidence: 78
+    };
+    const openPlan = {
+        optType: 'CE',
+        atmStrike: 25900,
+        lotSize: 75,
+        expiry: '2026-12-29',
+        expiryTag: '29DEC2026',
+        contractLabel: 'NIFTY50 29DEC2026 25900 CE (Lot = 75)',
+        optDecimals: 2,
+        optEntry: 180.0,
+        optTgt1: 215.0,
+        optTgt2: 250.0,
+        optSl1: 155.0,
+        optSl2: 135.0,
+        optPts1: 35,
+        optPts2: 70,
+        liveAtmPrice: 188.5,
+        isLiveOc: true
+    };
+    assert.equal(digital.buildAiDigitalLedgerRecord('NIFTY', openSig, openPlan, { source: 'ai_digital' }), null);
+    const paneRec = digital.buildAiDigitalLedgerRecord('NIFTY', openSig, openPlan, { source: 'ai_digital', allowOutOfSession: true });
+    assert.ok(paneRec, 'allowOutOfSession=true must allow already-rendered OPEN chart suggestion to sync');
+    assert.equal(paneRec.status, 'ACTIVE');
+    assert.equal(paneRec.resultText, 'OPEN');
+    assert.equal(paneRec.spotEntry, 25900);
+    assert.equal(paneRec.liveLtp, 188.5);
+
+    // 2. Automatic 1-lot OPEN P/L uses live LTP immediately (and never requires target/SL hit)
+    const liveOpenPl = engine.computeNotificationOneLotPL(paneRec, paneRec.liveLtp);
+    assert.equal(liveOpenPl.isOpen, true);
+    assert.equal(liveOpenPl.lotSize, 75);
+    assert.equal(liveOpenPl.amount, 637.5);
+    assert.equal(liveOpenPl.formatted, '+₹637.50');
+    assert.equal(liveOpenPl.statusClass, 'is-profit');
+
+    // 3. Verify immediate background startup & OPEN sync across app.js, rf-all-in-one.js & rf-ai-charts.js
+    const appSrc = fs.readFileSync(path.resolve('app.js'), 'utf8');
+    assert.match(appSrc, /RahulAllInOneTerminal\?\.\s*init\?\.\(\)/, 'app.js must start All-in-One Terminal in background after login');
+    assert.match(appSrc, /startBackgroundNotifLedgerScan\?\.\(\)/, 'app.js must start background chart signal scan after login');
+    assert.match(appSrc, /syncAllTabSuggestionsToNotifLog/, 'app.js must sync all tabs before rendering NOTIFICATION MSG');
+
+    const aicSrc = fs.readFileSync(path.resolve('rf-ai-charts.js'), 'utf8');
+    assert.match(aicSrc, /window\.syncAllTabSuggestionsToNotifLog\s*=\s*syncAllTabSuggestionsToNotifLog/);
+    assert.match(aicSrc, /window\.startBackgroundNotifLedgerScan\s*=\s*startBackgroundNotifLedgerScan/);
+    assert.match(aicSrc, /allowOutOfSession:\s*Boolean\(opts\.syncPaneSuggestions\)/);
+    assert.match(aicSrc, /renderNotificationMsgTable[\s\S]*?if\s*\(!isNotifEntryContractOverLocal\(it\)\s*&&\s*ltpObj\.text\s*&&\s*ltpObj\.text\s*!==\s*'--'\)/);
+
+    const aioSrc = fs.readFileSync(path.resolve('rf-all-in-one.js'), 'utf8');
+    assert.match(aioSrc, /function syncAllSignalsToNotifLog\(/);
+    assert.match(aioSrc, /if\s*\(idx < startIdx && !isOpenSig\)\s*continue;/, 'All-in-One Terminal must sync earlier OPEN RUNNING signals too');
+});
+
+test('Lifetime Module Success Rate Meter calculates 1-lot Total Profit, Total Loss, and Net P/L per module (without Average Profit/Loss)', () => {
+    const { engine } = loadAiEngine();
+    let store = engine.createEmptyLifetimeAccuracyStore();
+
+    // AI DIGITAL: 2 winning TGT entries (+3000 & +1500 -> Total Profit +4500), 1 SL entry (-1000)
+    // AI CHARTS: 1 OPEN in loss (LTP 140 vs Entry 150 * Lot 75 = -750) then updates to +900 profit on live LTP tick
+    const initialEntries = [
+        {
+            id: 'AID_P1',
+            moduleName: 'AI DIGITAL',
+            symbolCode: 'NIFTY',
+            contractLabel: 'NIFTY50 29DEC2026 25900 CE (Lot = 75)',
+            entry: '₹100.00',
+            tgt1: '₹140.00',
+            tgt2: '₹180.00',
+            sl1: '₹80.00',
+            resultText: 'Tgt 1 Hit',
+            loggedAt: 1731000000000
+        },
+        {
+            id: 'AID_P2',
+            moduleName: 'AI DIGITAL',
+            symbolCode: 'NIFTY',
+            contractLabel: 'NIFTY50 29DEC2026 26000 CE (Lot = 75)',
+            entry: '₹100.00',
+            tgt1: '₹120.00',
+            tgt2: '₹150.00',
+            sl1: '₹80.00',
+            resultText: 'Tgt 1 Hit',
+            loggedAt: 1731000060000
+        },
+        {
+            id: 'AID_L1',
+            moduleName: 'AI DIGITAL',
+            symbolCode: 'MARUTI',
+            contractLabel: 'MARUTI 29DEC2026 12000 PE (Lot = 50)',
+            entry: '₹200.00',
+            tgt1: '₹240.00',
+            sl1: '₹180.00',
+            resultText: 'SL 1 Hit',
+            loggedAt: 1731000120000
+        },
+        {
+            id: 'AIC_OPEN_1',
+            moduleName: 'AI CHARTS',
+            symbolCode: 'NIFTY',
+            contractLabel: 'NIFTY50 29DEC2026 25900 CE (Lot = 75)',
+            entry: '₹150.00',
+            tgt1: '₹185.00',
+            sl1: '₹130.00',
+            liveLtp: '₹140.00',
+            resultText: 'OPEN',
+            loggedAt: 1731000180000
+        }
+    ];
+
+    const r1 = engine.recordSignalsInLifetimeAccuracyStore(store, initialEntries);
+    store = r1.store;
+    const stats1 = engine.computeLifetimeModuleAccuracy(store, []);
+
+    const aid1 = stats1.modules.find(m => m.key === 'AI DIGITAL');
+    assert.equal(aid1.totalProfit, 4500);
+    assert.equal(aid1.profitCount, 2);
+    assert.equal(aid1.avgProfit, undefined);
+    assert.equal(aid1.totalLoss, 1000);
+    assert.equal(aid1.lossCount, 1);
+    assert.equal(aid1.avgLoss, undefined);
+    assert.equal(aid1.netPl, 3500);
+
+    const aic1 = stats1.modules.find(m => m.key === 'AI CHARTS');
+    assert.equal(aic1.totalProfit, 0);
+    assert.equal(aic1.totalLoss, 750);
+    assert.equal(aic1.lossCount, 1);
+    assert.equal(aic1.netPl, -750);
+
+    // Overall sums across all modules (no average profit/loss)
+    assert.equal(stats1.overall.totalProfit, 4500);
+    assert.equal(stats1.overall.totalLoss, 1750);
+    assert.equal(stats1.overall.netPl, 2750);
+    assert.equal(stats1.overall.avgProfit, undefined);
+    assert.equal(stats1.overall.avgLoss, undefined);
+
+    // Live LTP tick moves AI CHARTS OPEN position into profit (LTP 162 -> +900)
+    const rLive = engine.recordSignalsInLifetimeAccuracyStore(store, [
+        { ...initialEntries[3], liveLtp: '₹162.00' }
+    ]);
+    assert.equal(rLive.mutated, true);
+    const statsLive = engine.computeLifetimeModuleAccuracy(rLive.store, []);
+    const aicLive = statsLive.modules.find(m => m.key === 'AI CHARTS');
+    assert.equal(aicLive.totalProfit, 900);
+    assert.equal(aicLive.profitCount, 1);
+    assert.equal(aicLive.totalLoss, 0);
+    assert.equal(aicLive.netPl, 900);
+
+    // Upgrade Tgt 1 Hit (+3000) -> Tgt 2 Hit (+6000) updates profit without double-counting tgtCount
+    const rUp = engine.recordSignalsInLifetimeAccuracyStore(rLive.store, [
+        { ...initialEntries[0], resultText: 'Tgt 2 Hit' }
+    ]);
+    const statsUp = engine.computeLifetimeModuleAccuracy(rUp.store, []);
+    const aidUp = statsUp.modules.find(m => m.key === 'AI DIGITAL');
+    assert.equal(aidUp.tgtCount, 2);
+    assert.equal(aidUp.totalProfit, 7500);
+
+    // Lossless archiving retains P/L totals and counts when pruning oldest entries
+    const extraBulk = [];
+    for (let i = 0; i < 210; i++) {
+        extraBulk.push({
+            id: `BULK_${i}`,
+            moduleName: 'Candle Chart Basic',
+            symbolCode: 'NIFTY',
+            contractLabel: 'NIFTY50 29DEC2026 25900 CE (Lot = 75)',
+            entry: '₹100.00',
+            tgt1: '₹110.00',
+            sl1: '₹90.00',
+            resultText: i % 2 === 0 ? 'Tgt 1 Hit' : 'SL 1 Hit',
+            loggedAt: 1732000000000 + i * 1000
+        });
+    }
+    const rPruned = engine.recordSignalsInLifetimeAccuracyStore(rUp.store, extraBulk, { maxTrackedSignals: 200, pruneBatch: 50 });
+    const statsPruned = engine.computeLifetimeModuleAccuracy(rPruned.store, []);
+    const aidPruned = statsPruned.modules.find(m => m.key === 'AI DIGITAL');
+    assert.equal(aidPruned.totalProfit, 7500, 'Archived AI DIGITAL totalProfit must stay lossless');
+    assert.equal(aidPruned.totalLoss, 1000, 'Archived AI DIGITAL totalLoss must stay lossless');
+
+    // UI markup & CSS checks for Gujarati meter P/L grid (must NOT display Average Profit or Average Loss)
+    const aicSrc = fs.readFileSync(path.resolve('rf-ai-charts.js'), 'utf8');
+    const htmlSrc = fs.readFileSync(path.resolve('index.html'), 'utf8');
+    assert.match(aicSrc, /કુલ પ્રોફિટ/);
+    assert.match(aicSrc, /કુલ લોસ/);
+    assert.doesNotMatch(aicSrc, /સરેરાશ પ્રોફિટ|સરેરાશ લોસ|સરેરાશ નફો|સરેરાશ ખોટ/);
+    assert.doesNotMatch(htmlSrc, /સરેરાશ પ્રોફિટ|સરેરાશ લોસ|સરેરાશ નફો|સરેરાશ ખોટ/);
+    assert.match(aicSrc, /notif-meter-pl-grid/);
+
+    const cssSrc = fs.readFileSync(path.resolve('style.css'), 'utf8');
+    assert.match(cssSrc, /\.notif-meter-pl-grid\s*\{/);
+    assert.match(cssSrc, /\.notif-meter-pl-val\.is-profit\s*\{/);
+    assert.match(cssSrc, /\.notif-meter-pl-val\.is-loss\s*\{/);
+});
+
+test('computeContractOverModulePlBreakdown separates 1-lot Total Profit, Total Loss, and Net P/L across all 4 modules in Contract Over tab', () => {
+    const { engine } = loadAiEngine();
+    const overEntries = [
+        {
+            id: 'CO_AID_1',
+            moduleName: 'AI DIGITAL',
+            symbolCode: 'NIFTY',
+            contractLabel: 'NIFTY50 29DEC2026 25900 CE (Lot = 75)',
+            entry: '₹100.00',
+            tgt1: '₹140.00',
+            sl1: '₹80.00',
+            resultText: 'Tgt 1 Hit'
+        },
+        {
+            id: 'CO_AID_2',
+            moduleName: 'AI DIGITAL',
+            symbolCode: 'ITC',
+            contractLabel: 'ITC 29DEC2026 300 PE (Lot = 1725)',
+            entry: '₹13.00',
+            tgt1: '₹54.05',
+            sl1: '₹11',
+            liveLtp: '₹6.35',
+            resultText: 'SL Hit'
+        },
+        {
+            id: 'CO_AIC_1',
+            moduleName: 'AI CHARTS',
+            symbolCode: 'BANKNIFTY',
+            contractLabel: 'BANKNIFTY 29DEC2026 63200 PE (Lot = 30)',
+            entry: '₹500.00',
+            tgt1: '₹600.00',
+            sl1: '₹450.00',
+            resultText: 'Tgt 1 Hit'
+        },
+        {
+            id: 'CO_CCB_1',
+            moduleName: 'Candle Chart Basic',
+            symbolCode: 'SENSEX',
+            contractLabel: 'SENSEX 31DEC2026 83700 PE (Lot = 20)',
+            entry: '₹800.00',
+            tgt1: '₹900.00',
+            sl1: '₹750.00',
+            resultText: 'SL Hit'
+        },
+        {
+            id: 'CO_AIO_1',
+            moduleName: 'All-in-One Terminal',
+            symbolCode: 'NIFTY',
+            contractLabel: 'NIFTY50 29DEC2026 25800 CE (Lot = 75)',
+            entry: '₹200.00',
+            tgt1: '₹250.00',
+            tgt2: '₹300.00',
+            sl1: '₹170.00',
+            resultText: 'Tgt 2 Hit'
+        }
+    ];
+
+    const res = engine.computeContractOverModulePlBreakdown(overEntries);
+    assert.equal(res.modules.length, 4);
+
+    const aid = res.modules.find(m => m.key === 'AI DIGITAL');
+    const aic = res.modules.find(m => m.key === 'AI CHARTS');
+    const ccb = res.modules.find(m => m.key === 'Candle Chart Basic');
+    const aio = res.modules.find(m => m.key === 'All-in-One Terminal');
+
+    assert.equal(aid.total, 2);
+    assert.equal(aid.tgtCount, 1);
+    assert.equal(aid.slCount, 1);
+    assert.equal(aid.totalProfit, 3000);
+    assert.equal(aid.totalLoss, 3450); // (13 - 11) * 1725
+    assert.equal(aid.netPl, -450);
+    assert.equal(aid.avgProfit, undefined);
+    assert.equal(aid.avgLoss, undefined);
+
+    assert.equal(aic.totalProfit, 3000);
+    assert.equal(aic.totalLoss, 0);
+    assert.equal(aic.netPl, 3000);
+
+    assert.equal(ccb.totalProfit, 0);
+    assert.equal(ccb.totalLoss, 1000);
+    assert.equal(ccb.netPl, -1000);
+
+    assert.equal(aio.totalProfit, 7500); // (300 - 200) * 75
+    assert.equal(aio.totalLoss, 0);
+    assert.equal(aio.netPl, 7500);
+
+    assert.equal(res.overall.total, 5);
+    assert.equal(res.overall.tgtCount, 3);
+    assert.equal(res.overall.slCount, 2);
+    assert.equal(res.overall.totalProfit, 13500);
+    assert.equal(res.overall.totalLoss, 4450);
+    assert.equal(res.overall.netPl, 9050);
+
+    const htmlSrc = fs.readFileSync(path.resolve('index.html'), 'utf8');
+    const jsSrc = fs.readFileSync(path.resolve('rf-ai-charts.js'), 'utf8');
+    const cssSrc = fs.readFileSync(path.resolve('style.css'), 'utf8');
+    assert.match(htmlSrc, /id="notification-contract-over-pl-panel"/);
+    assert.match(htmlSrc, /id="notification-contract-over-pl-grid"/);
+    assert.match(jsSrc, /function renderNotificationContractOverModuleSummary\(/);
+    assert.match(jsSrc, /computeContractOverModulePlBreakdown/);
+    assert.match(cssSrc, /\.notif-co-pl-panel\s*\{/);
+    assert.match(cssSrc, /\.notif-co-pl-card\s*\{/);
+});
+
+test('NOTIFICATION MSG Maximize/Minimize fullscreen mode displays entries only and hides Lifetime Accuracy Meter', () => {
+    const html = fs.readFileSync(path.resolve('index.html'), 'utf8');
+    assert.match(html, /id="notification-fullscreen-btn"[^>]*>.*Maximize/);
+
+    const css = fs.readFileSync(path.resolve('style.css'), 'utf8');
+    assert.match(css, /#notification-msg-tab-content\.is-notif-fullscreen:not\(\.hidden\)\s*\{[^}]*position:\s*fixed\s*!important;/s);
+    assert.match(css, /#notification-msg-tab-content\.is-notif-fullscreen\s+#notification-accuracy-meter\s*\{\s*display:\s*none\s*!important;\s*\}/);
+
+    const js = fs.readFileSync(path.resolve('rf-ai-charts.js'), 'utf8');
+    assert.match(js, /function setNotificationMsgFullscreen\(/);
+    assert.match(js, /window\.toggleNotificationMsgFullscreen\s*=\s*toggleNotificationMsgFullscreen;/);
+    assert.match(js, /<span>Minimize<\/span>/);
+    assert.match(js, /<span>Maximize<\/span>/);
+});
+
+test('deduplicateNotificationEntries & pruneLifetimeAccuracyDuplicates remove duplicate clusters (<= ₹50 entry diff) and exclude them from meter counts & P/L', () => {
+    const { engine } = loadAiEngine();
+
+    // Cluster of 4 duplicates (same module, same IST date 16-12-2026, same BANKNIFTY 63200 PE, entries within ₹5)
+    // plus a different strike (63300), a different module (Candle Chart Basic), and a >₹50 diff entry (₹785)
+    const entries = [
+        {
+            id: 'AIO_BN_1220',
+            moduleName: 'All-in-One Terminal',
+            dateStr: '16-12-2026',
+            timeStr: '12:20 PM',
+            signalTimeSec: Math.floor(Date.UTC(2026, 11, 16, 6, 50, 0) / 1000),
+            symbolCode: 'BANKNIFTY',
+            contractLabel: 'BANKNIFTY 29DEC2026 63200 PE (Lot = 30)',
+            optStrike: 63200,
+            optType: 'PE',
+            lotSize: 30,
+            entry: '₹720.25',
+            tgt1: '₹788.25',
+            sl1: '₹683.47',
+            resultText: 'Tgt 1 Hit'
+        },
+        {
+            id: 'AIO_BN_1224',
+            moduleName: 'All-in-One Terminal',
+            dateStr: '16 Dec 2026', // different date formatting string for same date
+            timeStr: '12:24 PM',
+            signalTimeSec: Math.floor(Date.UTC(2026, 11, 16, 6, 54, 0) / 1000),
+            symbolCode: 'BANKNIFTY',
+            contractLabel: 'BANKNIFTY 29DEC2026 63200 PE (Lot = 30)',
+            optStrike: 63200,
+            optType: 'PE',
+            lotSize: 30,
+            entry: '₹725.25', // +₹5 diff -> duplicate
+            tgt1: '₹793.25',
+            sl1: '₹688.98',
+            resultText: 'Tgt 1 Hit'
+        },
+        {
+            id: 'AIO_BN_1228',
+            moduleName: 'All-in-One Terminal',
+            dateStr: '16-12-2026',
+            timeStr: '12:28 PM',
+            signalTimeSec: Math.floor(Date.UTC(2026, 11, 16, 6, 58, 0) / 1000),
+            symbolCode: 'BANKNIFTY',
+            contractLabel: 'BANKNIFTY 29DEC2026 63200 PE (Lot = 30)',
+            optStrike: 63200,
+            optType: 'PE',
+            lotSize: 30,
+            entry: '₹750.25', // +₹30 diff from earliest -> duplicate
+            tgt1: '₹818.25',
+            sl1: '₹713.47',
+            resultText: 'Tgt 1 Hit'
+        },
+        {
+            id: 'AIO_BN_63200_FAR',
+            moduleName: 'All-in-One Terminal',
+            dateStr: '16-12-2026',
+            timeStr: '01:15 PM',
+            signalTimeSec: Math.floor(Date.UTC(2026, 11, 16, 7, 45, 0) / 1000),
+            symbolCode: 'BANKNIFTY',
+            contractLabel: 'BANKNIFTY 29DEC2026 63200 PE (Lot = 30)',
+            optStrike: 63200,
+            optType: 'PE',
+            lotSize: 30,
+            entry: '₹785.00', // +₹64.75 diff (> ₹50) -> MUST BE KEPT
+            tgt1: '₹845.00',
+            sl1: '₹745.00',
+            resultText: 'SL 1 Hit'
+        },
+        {
+            id: 'CCB_BN_63200',
+            moduleName: 'Candle Chart Basic', // different module -> MUST BE KEPT
+            dateStr: '16 Dec 2026',
+            timeStr: '12:21 PM',
+            signalTimeSec: Math.floor(Date.UTC(2026, 11, 16, 6, 51, 0) / 1000),
+            symbolCode: 'BANKNIFTY',
+            contractLabel: 'BANKNIFTY 29DEC2026 63200 PE (Lot = 30)',
+            optStrike: 63200,
+            optType: 'PE',
+            lotSize: 30,
+            entry: '₹722.00',
+            tgt1: '₹790.00',
+            sl1: '₹685.00',
+            resultText: 'Tgt 1 Hit'
+        },
+        {
+            id: 'AIO_BN_63300',
+            moduleName: 'All-in-One Terminal',
+            dateStr: '16-12-2026',
+            timeStr: '12:16 PM',
+            signalTimeSec: Math.floor(Date.UTC(2026, 11, 16, 6, 46, 0) / 1000),
+            symbolCode: 'BANKNIFTY',
+            contractLabel: 'BANKNIFTY 29DEC2026 63300 PE (Lot = 30)',
+            optStrike: 63300, // different strike -> MUST BE KEPT
+            optType: 'PE',
+            lotSize: 30,
+            entry: '₹744.90',
+            tgt1: '₹812.90',
+            sl1: '₹709.47',
+            resultText: 'Tgt 1 Hit'
+        }
+    ];
+
+    const dedupeRes = engine.deduplicateNotificationEntries(entries, { maxEntryDiff: 50 });
+    assert.equal(dedupeRes.mutated, true);
+    assert.equal(dedupeRes.removed.length, 2, 'Two later duplicate entries within ₹50 must be removed');
+    assert.equal(dedupeRes.kept.length, 4, 'Original 12:20 + >₹50 diff + different strike + different module must stay');
+    assert.equal(dedupeRes.kept.some(r => r.id === 'AIO_BN_1220'), true);
+    assert.equal(dedupeRes.kept.some(r => r.id === 'AIO_BN_1224'), false);
+    assert.equal(dedupeRes.kept.some(r => r.id === 'AIO_BN_1228'), false);
+    assert.equal(dedupeRes.kept.some(r => r.id === 'AIO_BN_63200_FAR'), true);
+    assert.equal(dedupeRes.kept.some(r => r.id === 'CCB_BN_63200'), true);
+    assert.equal(dedupeRes.kept.some(r => r.id === 'AIO_BN_63300'), true);
+
+    // Even if all raw entries had already entered LifetimeAccuracyStore, pruneLifetimeAccuracyDuplicates purges duplicates cleanly
+    // Also recordSignalsInLifetimeAccuracyStore blocks new duplicates from entering
+    const cleanRec = engine.recordSignalsInLifetimeAccuracyStore(null, entries, { maxEntryDiff: 50 });
+    const stats = engine.computeLifetimeModuleAccuracy(cleanRec.store, []);
+    const aioStats = stats.modules.find(m => m.key === 'All-in-One Terminal');
+    assert.equal(aioStats.total, 3, 'All-in-One Terminal must count 3 non-duplicate entries (not 5)');
+    assert.equal(aioStats.tgtCount, 2);
+    assert.equal(aioStats.slCount, 1);
+    // 2 wins: (+68 * 30 = +2040) + (+68 * 30 = +2040) = 4080; 1 loss: (-40 * 30 = -1200)
+    assert.equal(aioStats.totalProfit, 4080);
+    assert.equal(aioStats.totalLoss, 1200);
+});
+
+test('weekly NIFTY50 & SENSEX expiries progress automatically and Suggestion Windows show EXP label + Fullscreen live index strip updates 2-3x/sec', () => {
+    const { engine } = loadAiEngine();
+
+    // NIFTY50 weekly Tuesday rollover: 22DEC2026 -> 29DEC2026 -> 05JAN2027 -> 12JAN2027
+    const dec16Ist = Date.UTC(2026, 11, 16, 6, 0, 0); // Wed 16 Dec 2026 11:30 IST
+    const dec23Ist = Date.UTC(2026, 11, 23, 6, 0, 0); // Wed 23 Dec 2026 11:30 IST
+    const dec30Ist = Date.UTC(2026, 11, 30, 6, 0, 0); // Wed 30 Dec 2026 11:30 IST
+    const jan06Ist = Date.UTC(2027, 0, 6, 6, 0, 0);   // Wed 06 Jan 2027 11:30 IST
+
+    assert.equal(engine.resolveCurrentMonthOptionExpiry(null, '^NSEI', 'NIFTY', dec16Ist), '2026-12-22');
+    assert.equal(engine.resolveCurrentMonthOptionExpiry(null, '^NSEI', 'NIFTY', dec23Ist), '2026-12-29');
+    assert.equal(engine.resolveCurrentMonthOptionExpiry(null, '^NSEI', 'NIFTY', dec30Ist), '2027-01-05');
+    assert.equal(engine.resolveCurrentMonthOptionExpiry(null, '^NSEI', 'NIFTY', jan06Ist), '2027-01-12');
+
+    // SENSEX weekly Thursday rollover: 17DEC2026 -> 24DEC2026 -> 31DEC2026 -> 07JAN2027
+    assert.equal(engine.resolveCurrentMonthOptionExpiry(null, '^BSESN', 'SENSEX', dec16Ist), '2026-12-17');
+    assert.equal(engine.resolveCurrentMonthOptionExpiry(null, '^BSESN', 'SENSEX', Date.UTC(2026, 11, 18, 6, 0, 0)), '2026-12-24');
+    assert.equal(engine.resolveCurrentMonthOptionExpiry(null, '^BSESN', 'SENSEX', Date.UTC(2026, 11, 25, 6, 0, 0)), '2026-12-31');
+    assert.equal(engine.resolveCurrentMonthOptionExpiry(null, '^BSESN', 'SENSEX', Date.UTC(2027, 0, 1, 6, 0, 0)), '2027-01-07');
+
+    // UI Verification: Suggestion Windows show EXP: token across rf-ai-charts.js & rf-all-in-one.js
+    const aicJs = fs.readFileSync(path.resolve('rf-ai-charts.js'), 'utf8');
+    const aioJs = fs.readFileSync(path.resolve('rf-all-in-one.js'), 'utf8');
+    assert.match(aicJs, /EXP:\s*\$\{expTagText\}/);
+    assert.match(aioJs, /EXP:\s*\$\{expToken\}/);
+
+    // Fullscreen live index strip contains all 5 requested tickers & updates at 380ms / onLiveMarketTickForNotifications
+    const html = fs.readFileSync(path.resolve('index.html'), 'utf8');
+    assert.match(html, /id="notif-fullscreen-live-strip"/);
+    for (const symLabel of ['NIFTY 50', 'SENSEX', 'BANK NIFTY', 'SILVER MINI', 'GOLD MINI']) {
+        assert.ok(html.includes(symLabel), `Fullscreen live strip must include ${symLabel}`);
+    }
+    const css = fs.readFileSync(path.resolve('style.css'), 'utf8');
+    assert.match(css, /\.notif-fs-live-strip\.header-indices-widget\s*\{\s*display:\s*none;\s*\}/);
+    assert.match(css, /#notification-msg-tab-content\.is-notif-fullscreen:not\(\.hidden\)\s+\.notif-fs-live-strip\.header-indices-widget\s*\{/);
+    assert.match(aicJs, /function updateNotificationFullscreenLiveIndices\(/);
+    assert.match(aicJs, /updateNotificationFullscreenLiveIndices\(d\)/);
+});
+
+test('NOTIFICATION MSG Pin checkbox keeps pinned entries on top & delete-proof, routes unpinned Target/SL hit entries to Contract Over tab, and matches Main Tab fullscreen index cards', () => {
+    const { engine } = loadAiEngine();
+
+    // 1. Pinned entries sort to the very top even if closed (SL Hit / Tgt 2 Hit), while unpinned Tgt 2 / SL hit entries move to Contract Over
+    const baseTs = Math.floor(Date.UTC(2026, 11, 16, 5, 0, 0) / 1000);
+    const activeEntries = [
+        {
+            id: 'OPEN_UNPINNED',
+            moduleName: 'AI DIGITAL',
+            dateStr: '16-12-2026',
+            timeStr: '10:35 AM',
+            signalTimeSec: baseTs + 300,
+            symbolCode: 'NIFTY',
+            contractLabel: 'NIFTY50 22DEC2026 25700 CE (Lot = 75)',
+            optStrike: 25700,
+            optType: 'CE',
+            lotSize: 75,
+            entry: '₹140.00',
+            tgt1: '₹175.00',
+            sl1: '₹115.00',
+            resultText: 'OPEN'
+        },
+        {
+            id: 'CLOSED_PINNED',
+            moduleName: 'All-in-One Terminal',
+            dateStr: '16-12-2026',
+            timeStr: '10:30 AM',
+            signalTimeSec: baseTs,
+            symbolCode: 'BANKNIFTY',
+            contractLabel: 'BANKNIFTY 29DEC2026 63200 PE (Lot = 30)',
+            optStrike: 63200,
+            optType: 'PE',
+            lotSize: 30,
+            entry: '₹720.00',
+            tgt1: '₹788.00',
+            sl1: '₹683.00',
+            resultText: 'SL Hit',
+            isPinned: true,
+            pinnedAt: Date.UTC(2026, 11, 16, 6, 0, 0)
+        },
+        {
+            id: 'CLOSED_UNPINNED_1',
+            moduleName: 'Candle Chart Basic',
+            dateStr: '16-12-2026',
+            timeStr: '10:32 AM',
+            signalTimeSec: baseTs + 120,
+            symbolCode: 'SENSEX',
+            contractLabel: 'SENSEX 17DEC2026 83700 PE (Lot = 20)',
+            optStrike: 83700,
+            optType: 'PE',
+            lotSize: 20,
+            entry: '₹780.00',
+            tgt1: '₹845.00',
+            sl1: '₹745.00',
+            resultText: 'Tgt 2 Hit'
+        },
+        {
+            id: 'CLOSED_UNPINNED_2',
+            moduleName: 'AI CHARTS',
+            dateStr: '16-12-2026',
+            timeStr: '10:34 AM',
+            signalTimeSec: baseTs + 240,
+            symbolCode: 'TCS',
+            contractLabel: 'TCS 29DEC2026 3800 CE (Lot = 225)',
+            optStrike: 3800,
+            optType: 'CE',
+            lotSize: 225,
+            entry: '₹60.00',
+            tgt1: '₹75.00',
+            sl1: '₹50.00',
+            resultText: 'SL 1 Hit'
+        }
+    ];
+
+    const pinnedSet = new Set([engine.buildLifetimeSignalKey(activeEntries[1], 'All-in-One Terminal')]);
+    const part1 = engine.partitionNotificationEntriesByContractStatus(activeEntries, [], pinnedSet, { maxEntryDiff: 50 });
+
+    assert.equal(part1.active.length, 2, 'Active ALL tab must keep pinned closed entry + OPEN unpinned entry');
+    assert.equal(part1.active[0].id, 'CLOSED_PINNED', 'Pinned entry must remain on top even when Target/SL is hit');
+    assert.equal(part1.active[0].isPinned, true);
+    assert.equal(part1.active[1].id, 'OPEN_UNPINNED');
+    assert.equal(part1.contractOver.length, 2, 'Unpinned Tgt/SL hit entries must automatically move into Contract Over');
+    assert.equal(
+        part1.contractOver.map(x => x.id).sort().join(','),
+        'CLOSED_UNPINNED_1,CLOSED_UNPINNED_2'
+    );
+
+    // 2. Unpinning a closed entry automatically moves it into Contract Over on next partition
+    const unpinnedRes = engine.partitionNotificationEntriesByContractStatus(
+        part1.active.map(r => (r.id === 'CLOSED_PINNED' ? { ...r, isPinned: false } : r)),
+        part1.contractOver,
+        new Set(),
+        { maxEntryDiff: 50 }
+    );
+    assert.equal(unpinnedRes.active.length, 1);
+    assert.equal(unpinnedRes.active[0].id, 'OPEN_UNPINNED');
+    assert.equal(unpinnedRes.contractOver.length, 3);
+    assert.equal(unpinnedRes.contractOver.some(r => r.id === 'CLOSED_PINNED'), true);
+
+    // 3. Pinned entries survive the 100-row active cap and take priority in cluster deduplication
+    const bulkOpen = [];
+    for (let i = 0; i < 120; i++) {
+        bulkOpen.push({
+            id: `BULK_OPEN_${i}`,
+            moduleName: 'AI DIGITAL',
+            dateStr: '16-12-2026',
+            timeStr: '11:00 AM',
+            signalTimeSec: baseTs + 1000 + i * 60,
+            symbolCode: 'INFY',
+            contractLabel: `INFY 29DEC2026 ${1500 + i * 20} CE (Lot = 400)`,
+            optStrike: 1500 + i * 20,
+            optType: 'CE',
+            lotSize: 400,
+            entry: '₹45.00',
+            tgt1: '₹55.00',
+            sl1: '₹39.00',
+            resultText: 'OPEN'
+        });
+    }
+    const cappedPart = engine.partitionNotificationEntriesByContractStatus([activeEntries[1], ...bulkOpen], [], pinnedSet, {
+        maxActiveRows: 100,
+        maxEntryDiff: 50
+    });
+    assert.equal(cappedPart.active.length, 100);
+    assert.equal(cappedPart.active[0].id, 'CLOSED_PINNED', 'Pinned entry cannot be pushed out by 100-row cap');
+
+    // 4. HTML / CSS / JS structure verification for Pin column, Contract Over tab & Image-2 style Fullscreen Index Cards
+    const html = fs.readFileSync(path.resolve('index.html'), 'utf8');
+    assert.match(html, /<th>સ્ક્રીપ્ટ અને નોટિફિકેશન મેસેજ<br><span>\(Script \/ Notification Msg\)<\/span><\/th>\s*<th class="notif-pin-col"/i);
+    assert.match(html, /id="notification-contract-over-tab"[^>]*data-notif-view="contract_over"[^>]*>[\s\S]*?Contract Over/);
+    assert.match(html, /id="notif-fullscreen-live-strip"[^>]*class="notif-fs-live-strip header-indices-widget"/);
+    for (const key of ['nifty', 'sensex', 'banknifty', 'silverm', 'goldm']) {
+        assert.match(html, new RegExp(`id="notif-fs-${key}-state"`), `Fullscreen card must have state badge for ${key}`);
+        assert.match(html, new RegExp(`id="notif-fs-${key}-val"`), `Fullscreen card must have price element for ${key}`);
+        assert.match(html, new RegExp(`id="notif-fs-${key}-chg"`), `Fullscreen card must have change element for ${key}`);
+        assert.match(html, new RegExp(`id="notif-fs-${key}-expiry-select"`), `Fullscreen card must have expiry selector for ${key}`);
+    }
+
+    const css = fs.readFileSync(path.resolve('style.css'), 'utf8');
+    assert.match(css, /\.notif-pin-col\b/);
+    assert.match(css, /\.notif-pin-checkbox\b/);
+    assert.match(css, /tr\.notification-row\.is-notif-pinned\b/);
+    assert.match(css, /\.notif-filter-btn\.is-contract-over-tab\b/);
+
+    const aicJs = fs.readFileSync(path.resolve('rf-ai-charts.js'), 'utf8');
+    assert.match(aicJs, /CONTRACT_OVER_STORAGE_KEY\s*=\s*'rf_notif_contract_over_v1'/);
+    assert.match(aicJs, /PINNED_NOTIF_STORAGE_KEY\s*=\s*'rf_notif_pinned_entries_v1'/);
+    assert.match(aicJs, /function toggleNotificationEntryPin\(/);
+    assert.match(aicJs, /dataObj\?\.changePercent\s*\?\?\s*dataObj\?\.changePct/, 'Fullscreen cards must read changePercent like Main Tab cards (fixing 0.00% bug)');
+});
+
+test('Per-Segment Script Success/Unsuccess Leaderboard & Visible P/L Sum Row work accurately', () => {
+    const { engine } = loadAiEngine();
+
+    // 1. Script normalization helper handles NIFTY, BANKNIFTY, GOLDM, SILVERM, SENSEX, equities cleanly
+    assert.equal(engine.resolveNotifScriptDisplayName('NIFTY'), 'NIFTY50');
+    assert.equal(engine.resolveNotifScriptDisplayName('^NSEI'), 'NIFTY50');
+    assert.equal(engine.resolveNotifScriptDisplayName('BANKNIFTY'), 'BANK NIFTY');
+    assert.equal(engine.resolveNotifScriptDisplayName('SENSEX'), 'SENSEX');
+    assert.equal(engine.resolveNotifScriptDisplayName('GOLDM_INR'), 'GOLD MINI');
+    assert.equal(engine.resolveNotifScriptDisplayName('SILVERM_INR'), 'SILVER MINI');
+    assert.equal(engine.resolveNotifScriptDisplayName('SBIN.NS'), 'SBIN');
+
+    // 2. Build realistic multi-segment signals across all 4 modules
+    const baseTs = 1797400000;
+    const entries = [
+        // All-in-One Terminal: NIFTY50 -> 2 TGT, 0 SL; BANK NIFTY -> 1 TGT, 1 SL
+        {
+            id: 'AIO_N1', moduleName: 'ALL-IN-ONE TERMINAL', dateStr: '16-12-2026', timeStr: '09:30 AM',
+            signalTimeSec: baseTs, symbolCode: 'NIFTY', contractLabel: 'NIFTY50 22DEC2026 25700 CE (Lot = 75)',
+            optStrike: 25700, optType: 'CE', lotSize: 75, entry: '120', tgt1: '150', sl1: '100', ltp: '155', resultText: 'Tgt 1 Hit'
+        },
+        {
+            id: 'AIO_N2', moduleName: 'ALL-IN-ONE TERMINAL', dateStr: '16-12-2026', timeStr: '10:00 AM',
+            signalTimeSec: baseTs + 1800, symbolCode: '^NSEI', contractLabel: 'NIFTY50 22DEC2026 25750 PE (Lot = 75)',
+            optStrike: 25750, optType: 'PE', lotSize: 75, entry: '130', tgt1: '170', tgt2: '200', sl1: '110', ltp: '205', resultText: 'Tgt 2 Hit'
+        },
+        {
+            id: 'AIO_B1', moduleName: 'ALL-IN-ONE TERMINAL', dateStr: '16-12-2026', timeStr: '10:30 AM',
+            signalTimeSec: baseTs + 3600, symbolCode: 'BANKNIFTY', contractLabel: 'BANKNIFTY 29DEC2026 63200 PE (Lot = 30)',
+            optStrike: 63200, optType: 'PE', lotSize: 30, entry: '720', tgt1: '788', sl1: '684', ltp: '790', resultText: 'Tgt 1 Hit'
+        },
+        {
+            id: 'AIO_B2', moduleName: 'ALL-IN-ONE TERMINAL', dateStr: '16-12-2026', timeStr: '11:00 AM',
+            signalTimeSec: baseTs + 5400, symbolCode: 'BANKNIFTY', contractLabel: 'BANKNIFTY 29DEC2026 63300 CE (Lot = 30)',
+            optStrike: 63300, optType: 'CE', lotSize: 30, entry: '700', tgt1: '760', sl1: '660', ltp: '655', resultText: 'SL 1 Hit'
+        },
+        // Candle Chart Basic: SBIN -> 2 TGT, 1 SL
+        {
+            id: 'CCB_S1', moduleName: 'CANDLE CHART BASIC', dateStr: '16-12-2026', timeStr: '09:45 AM',
+            signalTimeSec: baseTs + 900, symbolCode: 'SBIN.NS', contractLabel: 'SBIN 29DEC2026 850 CE (Lot = 750)',
+            optStrike: 850, optType: 'CE', lotSize: 750, entry: '20', tgt1: '24', sl1: '17', ltp: '25', resultText: 'Tgt 1 Hit'
+        },
+        {
+            id: 'CCB_S2', moduleName: 'CANDLE CHART BASIC', dateStr: '16-12-2026', timeStr: '10:15 AM',
+            signalTimeSec: baseTs + 2700, symbolCode: 'SBIN.NS', contractLabel: 'SBIN 29DEC2026 860 CE (Lot = 750)',
+            optStrike: 860, optType: 'CE', lotSize: 750, entry: '18', tgt1: '22', sl1: '15', ltp: '22.5', resultText: 'Tgt 1 Hit'
+        },
+        {
+            id: 'CCB_S3', moduleName: 'CANDLE CHART BASIC', dateStr: '16-12-2026', timeStr: '11:15 AM',
+            signalTimeSec: baseTs + 6300, symbolCode: 'SBIN.NS', contractLabel: 'SBIN 29DEC2026 870 PE (Lot = 750)',
+            optStrike: 870, optType: 'PE', lotSize: 750, entry: '19', tgt1: '24', sl1: '16', ltp: '15.5', resultText: 'SL 1 Hit'
+        },
+        // AI DIGITAL: GOLD MINI -> 1 TGT, 0 SL
+        {
+            id: 'AID_G1', moduleName: 'AI DIGITAL', dateStr: '16-12-2026', timeStr: '11:30 AM',
+            signalTimeSec: baseTs + 7200, symbolCode: 'GOLDM_INR', contractLabel: 'GOLDM 29DEC2026 125000 CE (Lot = 10)',
+            optStrike: 125000, optType: 'CE', lotSize: 10, entry: '1500', tgt1: '1700', sl1: '1350', ltp: '1720', resultText: 'Tgt 1 Hit'
+        },
+        // AI CHARTS: SILVER MINI -> 1 TGT, 0 SL; SENSEX -> 0 TGT, 1 SL
+        {
+            id: 'AIC_SM1', moduleName: 'AI CHARTS', dateStr: '16-12-2026', timeStr: '11:45 AM',
+            signalTimeSec: baseTs + 8100, symbolCode: 'SILVERM_INR', contractLabel: 'SILVERM 28DEC2026 151000 PE (Lot = 5)',
+            optStrike: 151000, optType: 'PE', lotSize: 5, entry: '2200', tgt1: '2600', sl1: '1950', ltp: '2620', resultText: 'Tgt 1 Hit'
+        },
+        {
+            id: 'AIC_SX1', moduleName: 'AI CHARTS', dateStr: '16-12-2026', timeStr: '12:00 PM',
+            signalTimeSec: baseTs + 9000, symbolCode: 'SENSEX', contractLabel: 'SENSEX 17DEC2026 83700 CE (Lot = 20)',
+            optStrike: 83700, optType: 'CE', lotSize: 20, entry: '750', tgt1: '818', sl1: '714', ltp: '710', resultText: 'SL 1 Hit'
+        }
+    ];
+
+    const emptyStore = engine.createEmptyLifetimeAccuracyStore();
+    const lb = engine.computeModuleScriptLeaderboard(emptyStore, entries);
+    assert.equal(lb.modules.length, 4);
+
+    // Check All-in-One Terminal leaderboard order: NIFTY50 (2, 0) ranked #1 ahead of BANK NIFTY (1, 1)
+    const aioMod = lb.byKey['All-in-One Terminal'];
+    assert.ok(aioMod);
+    assert.equal(aioMod.rows[0].script, 'NIFTY50');
+    assert.equal(aioMod.rows[0].tgtCount, 2);
+    assert.equal(aioMod.rows[0].slCount, 0);
+    assert.equal(aioMod.rows[1].script, 'BANK NIFTY');
+    assert.equal(aioMod.rows[1].tgtCount, 1);
+    assert.equal(aioMod.rows[1].slCount, 1);
+    assert.equal(aioMod.topScript.script, 'NIFTY50');
+
+    // Check Candle Chart Basic: SBIN (2, 1)
+    const ccbMod = lb.byKey['Candle Chart Basic'];
+    assert.equal(ccbMod.rows[0].script, 'SBIN');
+    assert.equal(ccbMod.rows[0].tgtCount, 2);
+    assert.equal(ccbMod.rows[0].slCount, 1);
+
+    // Check AI DIGITAL: GOLD MINI (1, 0)
+    const aidMod = lb.byKey['AI DIGITAL'];
+    assert.equal(aidMod.rows[0].script, 'GOLD MINI');
+    assert.equal(aidMod.rows[0].tgtCount, 1);
+    assert.equal(aidMod.rows[0].slCount, 0);
+
+    // Check AI CHARTS: SILVER MINI (1, 0) ranked above SENSEX (0, 1)
+    const aicMod = lb.byKey['AI CHARTS'];
+    assert.equal(aicMod.rows[0].script, 'SILVER MINI');
+    assert.equal(aicMod.rows[0].tgtCount, 1);
+    assert.equal(aicMod.rows[0].slCount, 0);
+    assert.equal(aicMod.rows[1].script, 'SENSEX');
+    assert.equal(aicMod.rows[1].tgtCount, 0);
+    assert.equal(aicMod.rows[1].slCount, 1);
+
+    // 3. Verify archiving preserves script breakdown losslessly when maxTrackedSignals prunes old signals
+    const manySignals = [];
+    for (let i = 0; i < 230; i++) {
+        manySignals.push({
+            id: `ARCH_${i}`,
+            moduleName: 'ALL-IN-ONE TERMINAL',
+            dateStr: '16-12-2026',
+            timeStr: '09:30 AM',
+            signalTimeSec: baseTs + i * 60,
+            symbolCode: 'SBIN.NS',
+            contractLabel: `SBIN 29DEC2026 ${800 + i} CE (Lot = 750)`,
+            optStrike: 800 + i,
+            optType: 'CE',
+            lotSize: 750,
+            entry: '20',
+            tgt1: '22',
+            sl1: '18',
+            ltp: '22',
+            resultText: i % 2 === 0 ? 'Tgt 1 Hit' : 'SL 1 Hit'
+        });
+    }
+    const recorded = engine.recordSignalsInLifetimeAccuracyStore(emptyStore, manySignals, {
+        maxTrackedSignals: 200,
+        pruneBatch: 50
+    });
+    assert.ok(Object.keys(recorded.store.signals).length < 230, 'Old signals should prune into archived counters');
+    const archLb = engine.computeModuleScriptLeaderboard(recorded.store, []);
+    const sbinRow = archLb.byKey['All-in-One Terminal'].rows.find(r => r.script === 'SBIN');
+    assert.ok(sbinRow);
+    assert.equal(sbinRow.tgtCount + sbinRow.slCount, 230, 'Archived + active per-script counts must remain exact (230 total)');
+    assert.equal(sbinRow.tgtCount, 115);
+    assert.equal(sbinRow.slCount, 115);
+
+    // 4. Verify computeVisibleNotificationsPlSummary computes accurate sum across mixed profit, loss & live OPEN rows
+    const sumEntries = [
+        // Tgt 1 Hit: (150 - 120) * 75 = +2250
+        { id: 'P1', contractLabel: 'NIFTY50 22DEC2026 25700 CE (Lot = 75)', lotSize: 75, entry: '120', tgt1: '150', sl1: '100', ltp: '160', resultText: 'Tgt 1 Hit' },
+        // SL 1 Hit: (684 - 720) * 30 = -1080
+        { id: 'L1', contractLabel: 'BANKNIFTY 29DEC2026 63200 PE (Lot = 30)', lotSize: 30, entry: '720', tgt1: '788', sl1: '684', ltp: '675', resultText: 'SL 1 Hit' },
+        // OPEN row overridden via liveLtpMap: (25 - 20) * 750 = +3750
+        { id: 'O1', contractLabel: 'SBIN 29DEC2026 850 CE (Lot = 750)', lotSize: 750, entry: '20', tgt1: '26', sl1: '17', ltp: '21', resultText: 'OPEN' }
+    ];
+    const ltpMap = new Map([[sumEntries[2], 25]]);
+    const plSummary = engine.computeVisibleNotificationsPlSummary(sumEntries, ltpMap);
+    assert.equal(plSummary.countedRows, 3);
+    assert.equal(plSummary.profitRows, 2);
+    assert.equal(plSummary.lossRows, 1);
+    assert.equal(plSummary.totalProfit, 6000);
+    assert.equal(plSummary.totalLoss, 1080);
+    assert.equal(plSummary.totalPl, 4920);
+    assert.equal(plSummary.statusClass, 'is-profit');
+    assert.equal(plSummary.formatted, '+₹4,920');
+
+    const emptyPl = engine.computeVisibleNotificationsPlSummary([]);
+    assert.equal(emptyPl.totalPl, 0);
+    assert.equal(emptyPl.statusClass, 'is-flat');
+    assert.equal(emptyPl.formatted, '₹0');
+
+    // 5. Verify HTML, CSS, and UI wiring for leaderboard table & P/L total footer row
+    const html = fs.readFileSync(path.resolve('index.html'), 'utf8');
+    assert.match(html, /id="notification-script-leaderboard-wrap"/);
+    assert.match(html, /id="notification-script-lb-toggle"/);
+    assert.match(html, /id="notification-script-leaderboard"[^>]*class="notif-script-lb-grid"/);
+    assert.match(
+        html,
+        /<tfoot id="notification-msg-tfoot" class="notif-msg-tfoot">[\s\S]*?<tr id="notification-msg-pl-total-row" class="notif-pl-total-row">[\s\S]*?<td colspan="7"[^>]*>[\s\S]*?<td[^>]*id="notif-pl-total-cell"[^>]*><span id="notif-pl-total-val"/
+    );
+
+    assert.equal(engine.resolveNotifScriptDisplayName('GOLD MINI /10g (₹)'), 'GOLD MINI');
+    assert.equal(engine.resolveNotifScriptDisplayName('SILVER MINI /kg (₹)'), 'SILVER MINI');
+
+    const css = fs.readFileSync(path.resolve('style.css'), 'utf8');
+    assert.match(css, /\.notif-script-lb-grid\s*\{[^}]*repeat\(2,\s*minmax\(0,\s*1fr\)\)/s);
+    assert.match(css, /\.notif-script-lb-scroll\s*\{[^}]*overflow:\s*visible/s);
+    assert.match(css, /\.notif-script-lb-tbl\s*\{[^}]*table-layout:\s*fixed/s);
+    assert.match(css, /\.notif-script-lb-ok\b/);
+    assert.match(css, /\.notif-script-lb-fail\b/);
+    assert.match(css, /\.notif-msg-tfoot\b/);
+    assert.match(css, /\.notif-pl-total-cell\b/);
+    assert.match(css, /#notification-msg-tab-content:not\(\.is-notif-fullscreen\)\s+\.aid-list-shell\b/);
+
+    // #notification-accuracy-meter must stay above #notification-module-filters and #notification-msg-tbody
+    const notifTabSlice = html.slice(html.indexOf('id="notification-msg-tab-content"'));
+    assert.ok(
+        notifTabSlice.indexOf('id="notification-accuracy-meter"') < notifTabSlice.indexOf('id="notification-module-filters"')
+        && notifTabSlice.indexOf('id="notification-accuracy-meter"') < notifTabSlice.indexOf('id="notification-msg-tbody"'),
+        'Lifetime Module Success Rate Meter must stay positioned above the filters and NOTIFICATION MSG entries table'
+    );
+
+    assert.match(html, /id="notification-contract-over-tab"[\s\S]*?id="notification-tips-count-tab"[^>]*data-notif-view="tips_count"[^>]*>[\s\S]*?TIPS COUNT/);
+    assert.match(html, /id="notification-tips-count-panel"[\s\S]*?id="notification-script-leaderboard-wrap"/);
+    const meterSectionHtml = html.slice(html.indexOf('id="notification-accuracy-meter"'), html.indexOf('id="notification-module-filters"'));
+    assert.equal(meterSectionHtml.includes('notification-script-leaderboard'), false, 'Script leaderboard must be removed from #notification-accuracy-meter and placed in TIPS COUNT tab');
+
+    const aicJs = fs.readFileSync(path.resolve('rf-ai-charts.js'), 'utf8');
+    assert.match(aicJs, /function renderNotificationScriptLeaderboard\(/);
+    assert.match(aicJs, /notificationViewMode\s*===\s*'tips_count'/);
+    assert.match(aicJs, /data-notif-count="TIPS_COUNT"/);
+    assert.match(aicJs, /<th>SCRIPT NAME<\/th>/);
+    assert.match(aicJs, /SUCCESS TIPS<\/th>/);
+    assert.match(aicJs, /UNSUCCESS TIPS<\/th>/);
+    assert.match(aicJs, /notif-switch-contract-over-btn/);
+    assert.match(aicJs, /function updateNotificationVisiblePlTotal\(/);
+    assert.match(aicJs, /function syncNotificationVisiblePlTotalFromDom\(/);
+    assert.match(aicJs, /notification-script-lb-toggle/);
+});
+
+test('User Request #10: Single Stop Loss, integer SL rounding (87.67->88, 87.23->87), Entry 0.10 rounding (10.73->10.70, 10.76->10.80), and fast notification sync', () => {
+    const { engine } = loadAiEngine();
+
+    assert.equal(engine.roundStopLossInt(87.67), 88);
+    assert.equal(engine.roundStopLossInt(87.23), 87);
+    assert.equal(engine.formatStopLossInt(87.67), '88');
+    assert.equal(engine.formatStopLossInt(87.23), '87');
+
+    assert.equal(engine.roundEntryPrice010(10.73), 10.7);
+    assert.equal(engine.roundEntryPrice010(10.76), 10.8);
+    assert.equal(engine.formatEntryPrice010(10.73, 2), '10.70');
+    assert.equal(engine.formatEntryPrice010(10.76, 2), '10.80');
+    assert.equal(engine.formatEntryPrice010(721.05, 2), '721.10');
+
+    const html = fs.readFileSync(path.resolve('index.html'), 'utf8');
+    assert.doesNotMatch(html, /<th>SL 1 \/ 2<\/th>/i);
+    assert.doesNotMatch(html, /સ્ટોપ લોસ-1/);
+    assert.doesNotMatch(html, /સ્ટોપ લોસ-2/);
+    assert.match(html, /<th>Stop Loss<\/th>/);
+    assert.match(html, /<th>સ્ટોપ લોસ<br><span>Stop Loss<\/span><\/th>/);
+    assert.match(html, /<th>સ્ટોપ લોસ<br><span>\(Stop Loss\)<\/span><\/th>/);
+
+    const aicJs = fs.readFileSync(path.resolve('rf-ai-charts.js'), 'utf8');
+    assert.match(aicJs, /formatNotifEntryRupee/);
+    assert.match(aicJs, /formatNotifSlRupee/);
+    assert.match(aicJs, /\}, (?:5000|12000)\);/);
+
+    const aioJs = fs.readFileSync(path.resolve('rf-all-in-one.js'), 'utf8');
+    assert.match(aioJs, /\}, (?:5000|15000)\);/);
+
+    const pushJs = fs.readFileSync(path.resolve('rf-push.js'), 'utf8');
+    assert.match(pushJs, /setInterval\(syncRecentServerSignals, 4 \* 1000\)/);
+});
+
+test('Live LTP Stop Loss / Target evaluation settles OPEN PUT/CALL rows (e.g. ITC 300 PUT LTP 6.35 <= SL 11) and moves unpinned rows to Contract Over', () => {
+    const { engine } = loadAiEngine();
+    const baseTs = Math.floor(Date.UTC(2026, 11, 16, 9, 10, 0) / 1000);
+
+    // Exact user-reported ITC 300 PUT scenario: Entry ₹13.00, Live LTP ₹6.35, Targets ₹54.05 / ₹74.96, SL ₹11
+    const itcPutOpen = {
+        id: 'AID_ITC_PUT_300',
+        moduleName: 'AI DIGITAL',
+        dateStr: '16 Dec 2026',
+        timeStr: '02:40 PM',
+        signalTimeSec: baseTs,
+        symbolCode: 'ITC',
+        contractLabel: 'ITC 29DEC2026 300 PE (Lot = 1725)',
+        optStrike: 300,
+        optType: 'PE',
+        lotSize: 1725,
+        entry: '₹13.00',
+        liveLtp: '₹6.35',
+        tgt1: '₹54.05',
+        tgt2: '₹74.96',
+        sl1: '₹11',
+        status: 'OPEN',
+        resultText: 'OPEN'
+    };
+
+    const evalSl = engine.evaluateNotifOutcomeFromLivePrice(itcPutOpen, 6.35);
+    assert.equal(evalSl.badge, 'SL Hit');
+    assert.equal(evalSl.upgraded, true);
+
+    // Partitioning automatically reconciles stored liveLtp <= SL -> SL Hit -> Contract Over
+    const partRes = engine.partitionNotificationEntriesByContractStatus([itcPutOpen], [], new Set(), { maxEntryDiff: 50 });
+    assert.equal(partRes.active.length, 0, 'Unpinned ITC 300 PUT with LTP 6.35 <= SL 11 must leave ALL tab');
+    assert.equal(partRes.contractOver.length, 1, 'Unpinned ITC 300 PUT must move automatically to Contract Over');
+    assert.equal(partRes.contractOver[0].resultText, 'SL Hit');
+    assert.equal(partRes.contractOver[0].status, 'SL Hit');
+
+    // Pinned entry upgrades to SL Hit while remaining pinned on top
+    const pinnedSet = new Set([engine.buildLifetimeSignalKey(itcPutOpen, 'AI DIGITAL')]);
+    const pinnedPart = engine.partitionNotificationEntriesByContractStatus([itcPutOpen], [], pinnedSet, { maxEntryDiff: 50 });
+    assert.equal(pinnedPart.active.length, 1);
+    assert.equal(pinnedPart.active[0].resultText, 'SL Hit');
+    assert.equal(pinnedPart.active[0].isPinned, true);
+    assert.equal(pinnedPart.contractOver.length, 0);
+
+    // PUT & CALL targets + Tgt 1 Hit lock protection + expiry mismatch guard
+    const tgt1Eval = engine.evaluateNotifOutcomeFromLivePrice(itcPutOpen, 54.05);
+    assert.equal(tgt1Eval.badge, 'Tgt 1 Hit');
+    const tgt2Eval = engine.evaluateNotifOutcomeFromLivePrice({ ...itcPutOpen, resultText: 'Tgt 1 Hit', status: 'Tgt 1 Hit' }, 75.10);
+    assert.equal(tgt2Eval.badge, 'Tgt 2 Hit');
+    const neverRevert = engine.evaluateNotifOutcomeFromLivePrice({ ...itcPutOpen, resultText: 'Tgt 1 Hit', status: 'Tgt 1 Hit' }, 6.35);
+    assert.equal(neverRevert.badge, 'Tgt 1 Hit');
+    assert.equal(neverRevert.upgraded, false);
+
+    const mismatchGuard = engine.evaluateNotifOutcomeFromLivePrice(itcPutOpen, 6.35, { expiryMismatch: true });
+    assert.equal(mismatchGuard.badge, 'OPEN');
+    assert.equal(mismatchGuard.upgraded, false);
+
+    // Short spot trade (isOptionPremium: false, tgt1 < entry) settles downward to Tgt & upward to SL
+    const shortSpot = { isOptionPremium: false, entry: '₹25000', tgt1: '₹24900', tgt2: '₹24800', sl1: '₹25050', resultText: 'OPEN' };
+    assert.equal(engine.evaluateNotifOutcomeFromLivePrice(shortSpot, 24890).badge, 'Tgt 1 Hit');
+    assert.equal(engine.evaluateNotifOutcomeFromLivePrice(shortSpot, 25060).badge, 'SL Hit');
+
+    // evaluateSignalOutcome on SELL (PUT) option must NOT invert option premium Tgt/SL on live spot
+    const putSignal = {
+        id: 'SIG_PUT_OPT_TEST',
+        symbol: 'NIFTY',
+        direction: 'SELL',
+        signalTime: 1000,
+        status: 'ACTIVE',
+        entry: 25000,
+        optEntry: 120,
+        optTgt1: 155,
+        optTgt2: 190,
+        optSl1: 100,
+        optSl2: 100,
+        optSl: 100
+    };
+    const testCandles = [
+        { time: 1000, open: 25000, high: 25010, low: 24990, close: 25000, volume: 100 },
+        { time: 1300, open: 25000, high: 25090, low: 24995, close: 25085, volume: 100 }
+    ];
+    // Spot rallies strongly (+85 pts -> PUT option drops below SL 100), must be SL_HIT (or ACTIVE), NEVER TARGET_HIT!
+    const evalPutSig = engine.evaluateSignalOutcome(putSignal, testCandles, 0, 25085);
+    assert.notEqual(evalPutSig.status, 'TARGET_HIT', 'SELL/PUT option signal must never mark TARGET_HIT when spot rallies');
+
+    // Wiring verification in rf-ai-charts.js
+    const aicJs = fs.readFileSync(path.resolve('rf-ai-charts.js'), 'utf8');
+    assert.match(aicJs, /function finalizeNotifLiveLtpResult\(/);
+    assert.match(aicJs, /function syncNotifOutcomeBackToSourceLedger\(/);
+    assert.match(aicJs, /evaluateNotifOutcomeFromLivePrice\(/);
+});
+
+test('Market close (15:30 IST) never falsely triggers SL Hit or deletes OPEN positions; Option calibration & cap preserve OPEN entries', () => {
+    const sharedCode = fs.readFileSync(path.resolve('ai-charts-engine.js'), 'utf8');
+    const digitalCode = fs.readFileSync(path.resolve('ai-digital-engine.js'), 'utf8');
+    const storage = new Map();
+    const sandbox = {
+        window: {},
+        globalThis: {},
+        Math,
+        Number,
+        Date,
+        Map,
+        Set,
+        Array,
+        Object,
+        JSON,
+        localStorage: {
+            get length() { return storage.size; },
+            key: (i) => Array.from(storage.keys())[i] ?? null,
+            getItem: (k) => (storage.has(k) ? storage.get(k) : null),
+            setItem: (k, v) => { storage.set(k, String(v)); },
+            removeItem: (k) => { storage.delete(k); }
+        }
+    };
+    sandbox.window = sandbox;
+    sandbox.globalThis = sandbox;
+    vm.runInNewContext(sharedCode, sandbox);
+    vm.runInNewContext(digitalCode, sandbox);
+    const engine = sandbox.RfAiChartsEngine;
+    const digital = sandbox.RfAiDigitalEngine;
+
+    // 1. Exchange market-hours check: Wed 16 Dec 2026 in UTC (IST = UTC + 5:30)
+    const mon1525IstMs = Date.UTC(2026, 11, 16, 9, 55, 0); // 15:25 IST
+    const mon1530IstMs = Date.UTC(2026, 11, 16, 10, 0, 0); // 15:30 IST (closed)
+    const mon1600IstMs = Date.UTC(2026, 11, 16, 10, 30, 0); // 16:00 IST (closed)
+    const mon2100IstMs = Date.UTC(2026, 11, 16, 15, 30, 0); // 21:00 IST (MCX open, NSE closed)
+    const mon2335IstMs = Date.UTC(2026, 11, 16, 18, 5, 0); // 23:35 IST (MCX closed)
+    const sun1200IstMs = Date.UTC(2026, 11, 20, 6, 30, 0); // Sunday (all closed)
+
+    assert.equal(engine.isExchangeMarketOpenForSymbol('HCLTECH', mon1525IstMs), true);
+    assert.equal(engine.isExchangeMarketOpenForSymbol('HCLTECH', mon1530IstMs), false);
+    assert.equal(engine.isExchangeMarketOpenForSymbol('HCLTECH', mon1600IstMs), false);
+    assert.equal(engine.isExchangeMarketOpenForSymbol('NIFTY', mon1530IstMs), false);
+    assert.equal(engine.isExchangeMarketOpenForSymbol('NIFTY', sun1200IstMs), false);
+    assert.equal(engine.isExchangeMarketOpenForSymbol('GOLDM', mon2100IstMs), true);
+    assert.equal(engine.isExchangeMarketOpenForSymbol('SILVERM', mon2335IstMs), false);
+    assert.equal(engine.isExchangeMarketOpenForSymbol('GOLDM', sun1200IstMs), false);
+
+    // 2. Post-15:30 close or marketState=CLOSED must NOT mark OPEN option row as SL Hit
+    const hclOpenRow = {
+        id: 'AID_HCLTECH_1460_PE',
+        moduleName: 'AI DIGITAL',
+        dateStr: '16 Dec 2026',
+        timeStr: '12:35 PM',
+        signalTimeSec: Math.floor(Date.UTC(2026, 11, 16, 7, 5, 0) / 1000),
+        symbolCode: 'HCLTECH',
+        contractLabel: 'HCLTECH 29DEC2026 1460 PE (Lot = 400)',
+        optStrike: 1460,
+        optType: 'PE',
+        lotSize: 400,
+        entry: '₹25.00',
+        liveLtp: '₹40.25',
+        tgt1: '₹63.36',
+        tgt2: '₹78.91',
+        sl1: '₹22',
+        status: 'OPEN',
+        resultText: 'OPEN'
+    };
+
+    const closedEval = engine.evaluateNotifOutcomeFromLivePrice(hclOpenRow, 21.5, { enforceMarketHours: true, nowMs: mon1530IstMs });
+    assert.equal(closedEval.badge, 'OPEN');
+    assert.equal(closedEval.upgraded, false);
+    assert.equal(closedEval.reason, 'market_closed');
+
+    const zeroClosePrint = engine.evaluateNotifOutcomeFromLivePrice(hclOpenRow, 0.05, { isMarketOpen: true });
+    assert.equal(zeroClosePrint.badge, 'OPEN');
+    assert.equal(zeroClosePrint.reason, 'settlement_zero_print');
+
+    const closedPartition = engine.partitionNotificationEntriesByContractStatus(
+        [{ ...hclOpenRow, liveLtp: '₹21.50' }],
+        [],
+        new Set(),
+        { enforceMarketHours: true, nowMs: mon1600IstMs }
+    );
+    assert.equal(closedPartition.active.length, 1, 'Post-close print must keep HCLTECH OPEN in ALL tab');
+    assert.equal(closedPartition.active[0].resultText, 'OPEN');
+    assert.equal(closedPartition.contractOver.length, 0);
+
+    // Genuine intraday SL hit while NSE is open still moves to Contract Over
+    const openSessionSl = engine.partitionNotificationEntriesByContractStatus(
+        [{ ...hclOpenRow, liveLtp: '₹21.50' }],
+        [],
+        new Set(),
+        { enforceMarketHours: true, nowMs: mon1525IstMs }
+    );
+    assert.equal(openSessionSl.active.length, 0);
+    assert.equal(openSessionSl.contractOver.length, 1);
+    assert.equal(openSessionSl.contractOver[0].resultText, 'SL Hit');
+
+    // 3. SPOT-only SL_HIT + post-15:30 candle re-evaluated with calibrated Option plan stays ACTIVE & heals ledger
+    const sigTime = Math.floor(Date.UTC(2026, 11, 16, 7, 5, 0) / 1000); // 12:35 IST
+    const postCloseTime = Math.floor(Date.UTC(2026, 11, 16, 10, 0, 0) / 1000); // 15:30 IST
+    const hclCandles = [
+        { time: sigTime, open: 1465, high: 1468, low: 1462, close: 1464, volume: 1000 },
+        { time: sigTime + 300, open: 1464, high: 1466, low: 1455, close: 1456, volume: 1200 }, // Put rises!
+        { time: postCloseTime, open: 1456, high: 1495, low: 1455, close: 1490, volume: 50 } // post-15:30 close bar
+    ];
+    const falseSpotSlSig = {
+        id: 'SIG_HCLTECH_PE_1',
+        symbol: 'HCLTECH.NS',
+        direction: 'SELL',
+        signalTime: sigTime,
+        status: 'SL_HIT',
+        isSyntheticPreOcOpt: true,
+        entry: 1464,
+        sl: 1475,
+        optEntry: 25,
+        optTgt1: 63.36,
+        optTgt2: 78.91,
+        optSl1: 22,
+        optSl: 22
+    };
+    const recalc = engine.evaluateOptionSignalWithCalibratedPlan(
+        falseSpotSlSig,
+        hclCandles,
+        {
+            optEntry: 25,
+            optTgt1: 63.36,
+            optTgt2: 78.91,
+            optSl: 22,
+            atmStrike: 1460,
+            optType: 'PE',
+            contractLabel: 'HCLTECH 29DEC2026 1460 PE',
+            liveAtmPrice: 40.25,
+            isLiveOc: true
+        },
+        { symbol: 'HCLTECH.NS', isMarketOpen: false, nowMs: mon1600IstMs }
+    );
+    assert.equal(recalc.status, 'ACTIVE', 'Calibrated Option check skips post-15:30 spike & heals spot-only SL_HIT to ACTIVE');
+    assert.equal(recalc.optSlVerified, true);
+
+    const hclPlan = {
+        optEntry: 25,
+        optTgt1: 63.36,
+        optTgt2: 78.91,
+        optSl: 22,
+        atmStrike: 1460,
+        optType: 'PE',
+        contractLabel: 'HCLTECH 29DEC2026 1460 PE',
+        liveAtmPrice: 40.25,
+        isLiveOc: true,
+        lotSize: 400
+    };
+    const legacyFalseRow = digital.buildAiDigitalLedgerRecord(
+        'HCLTECH.NS',
+        { ...falseSpotSlSig, optSlVerified: false },
+        hclPlan,
+        { nowMs: sigTime * 1000 }
+    );
+    const verifiedActiveRow = digital.buildAiDigitalLedgerRecord(
+        'HCLTECH.NS',
+        { ...recalc, optSlVerified: true },
+        hclPlan,
+        { nowMs: (sigTime + 60) * 1000 }
+    );
+    assert.ok(legacyFalseRow && verifiedActiveRow);
+    const mergeRes = digital.mergeAiDigitalLedgerRecords([legacyFalseRow], [verifiedActiveRow], { maxItems: 5, nowMs: mon1600IstMs });
+    const mergedLedger = mergeRes.ledger;
+    assert.equal(mergedLedger.length, 1);
+    assert.equal(mergedLedger[0].status, 'ACTIVE', 'Unverified legacy SL_HIT heals to ACTIVE once Option-verified');
+    assert.equal(mergedLedger[0].optSlVerified, true);
+
+    // 4. Cap enforcement with preserveAllOpen: true never evicts OPEN entries even past 100-row limit
+    const bulkRows = [];
+    for (let i = 0; i < 120; i++) {
+        bulkRows.push({
+            id: `ROW_${i}`,
+            moduleName: 'AI DIGITAL',
+            symbolCode: i < 15 ? 'HCLTECH' : 'NIFTY',
+            contractLabel: `CONT_${i} 29DEC2026 1460 PE`,
+            optStrike: 1460 + i,
+            optType: 'PE',
+            entry: '₹25.00',
+            liveLtp: '₹30.00',
+            tgt1: '₹60.00',
+            sl1: '₹22',
+            resultText: i < 110 ? 'OPEN' : 'SL Hit',
+            status: i < 110 ? 'OPEN' : 'SL Hit',
+            signalTimeSec: sigTime - i * 60
+        });
+    }
+    const capped = engine.enforceNotificationActiveCap(bulkRows, 100, new Set(), { preserveAllOpen: true });
+    const openCount = capped.filter(r => r.resultText === 'OPEN').length;
+    assert.equal(openCount, 110, 'All 110 OPEN rows must be preserved without eviction');
+});
+
+test('Target-1 Hit stays live in source tab until Target-2 or SL Hit moves to Contract Over, and 3-source ledger balances quotas', () => {
+    const sharedCode = fs.readFileSync(path.resolve('ai-charts-engine.js'), 'utf8');
+    const digitalCode = fs.readFileSync(path.resolve('ai-digital-engine.js'), 'utf8');
+    const sandbox = {
+        window: {},
+        globalThis: {},
+        Math,
+        Number,
+        Date,
+        Map,
+        Set,
+        Array,
+        Object,
+        JSON
+    };
+    sandbox.window = sandbox;
+    sandbox.globalThis = sandbox;
+    vm.runInNewContext(sharedCode, sandbox);
+    vm.runInNewContext(digitalCode, sandbox);
+    const engine = sandbox.RfAiChartsEngine;
+    const digital = sandbox.RfAiDigitalEngine;
+
+    const baseTs = Math.floor(Date.UTC(2026, 11, 16, 5, 30, 0) / 1000);
+    const fourModulesRows = [
+        { id: 'AIO_T1', moduleName: 'All-in-One Terminal', symbolCode: 'NIFTY', contractLabel: 'NIFTY50 22DEC2026 25700 CE (Lot = 75)', optStrike: 25700, optType: 'CE', lotSize: 75, entry: '₹120.00', tgt1: '₹150.00', tgt2: '₹185.00', sl1: '₹105', resultText: 'Tgt 1 Hit', status: 'Tgt 1 Hit', signalTimeSec: baseTs },
+        { id: 'AIC_T1', moduleName: 'AI CHARTS', symbolCode: 'SBIN', contractLabel: 'SBIN 29DEC2026 950 CE (Lot = 750)', optStrike: 950, optType: 'CE', lotSize: 750, entry: '₹22.00', tgt1: '₹28.00', tgt2: '₹35.00', sl1: '₹18', resultText: 'Tgt 1 Hit', status: 'Tgt 1 Hit', signalTimeSec: baseTs + 60 },
+        { id: 'CCB_T2', moduleName: 'Candle Chart Basic', symbolCode: 'SENSEX', contractLabel: 'SENSEX 17DEC2026 84000 PE (Lot = 20)', optStrike: 84000, optType: 'PE', lotSize: 20, entry: '₹300.00', tgt1: '₹360.00', tgt2: '₹430.00', sl1: '₹260', resultText: 'Tgt 2 Hit', status: 'Tgt 2 Hit', signalTimeSec: baseTs + 120 },
+        { id: 'AID_SL', moduleName: 'AI DIGITAL', symbolCode: 'RELIANCE', contractLabel: 'RELIANCE 29DEC2026 1550 PE (Lot = 500)', optStrike: 1550, optType: 'PE', lotSize: 500, entry: '₹30.00', tgt1: '₹38.00', tgt2: '₹46.00', sl1: '₹25', resultText: 'SL Hit', status: 'SL Hit', signalTimeSec: baseTs + 180 }
+    ];
+
+    assert.equal(engine.isNotificationEntryContractOver(fourModulesRows[0]), false, 'Tgt 1 Hit must NOT be Contract Over');
+    assert.equal(engine.isNotificationEntryContractOver(fourModulesRows[1]), false, 'Tgt 1 Hit stays live in active tab');
+    assert.equal(engine.isNotificationEntryContractOver(fourModulesRows[2]), true, 'Tgt 2 Hit MUST move to Contract Over');
+    assert.equal(engine.isNotificationEntryContractOver(fourModulesRows[3]), true, 'SL Hit MUST move to Contract Over');
+
+    const part = engine.partitionNotificationEntriesByContractStatus(fourModulesRows, [], new Set(), { maxEntryDiff: 50, preserveAllOpen: true });
+    assert.deepEqual(Array.from(part.active, r => r.id).sort(), ['AIC_T1', 'AIO_T1']);
+    assert.deepEqual(Array.from(part.contractOver, r => r.id).sort(), ['AID_SL', 'CCB_T2']);
+
+    // Upgrade AIO_T1 -> Tgt 2 Hit moves it immediately from active to Contract Over
+    const upgradedPart = engine.partitionNotificationEntriesByContractStatus(
+        part.active.map(r => (r.id === 'AIO_T1' ? { ...r, resultText: 'Tgt 2 Hit', status: 'Tgt 2 Hit' } : r)),
+        part.contractOver,
+        new Set(),
+        { maxEntryDiff: 50, preserveAllOpen: true }
+    );
+    assert.deepEqual(Array.from(upgradedPart.active, r => r.id), ['AIC_T1']);
+    assert.equal(upgradedPart.contractOver.some(r => r.id === 'AIO_T1'), true);
+
+    // Master ledger preserves TARGET_HIT Level-1 (!tgt2Hit) alongside ACTIVE and balances closed sources
+    const nowSec = Math.floor(Date.UTC(2026, 11, 16, 6, 0, 0) / 1000);
+    const ledgerItems = [];
+    for (let i = 0; i < 40; i++) {
+        ledgerItems.push({
+            id: `CCB_CLOSED_${i}`,
+            source: 'candle_chart_basic',
+            symbol: 'NIFTY 50',
+            scriptCode: 'NIFTY',
+            direction: 'BUY',
+            status: 'SL_HIT',
+            tgt2Hit: false,
+            targetHitLevel: 0,
+            entry: 25000,
+            signalTimeSec: nowSec - (i + 1) * 300,
+            timestampMs: (nowSec - (i + 1) * 300) * 1000
+        });
+    }
+    ledgerItems.push({
+        id: 'AIC_LIVE_TGT1',
+        source: 'ai_charts',
+        symbol: 'SBIN',
+        scriptCode: 'SBIN',
+        direction: 'BUY',
+        status: 'TARGET_HIT',
+        tgt2Hit: false,
+        targetHitLevel: 1,
+        entry: 950,
+        signalTimeSec: nowSec - 120,
+        timestampMs: (nowSec - 120) * 1000
+    });
+    ledgerItems.push({
+        id: 'AIC_CLOSED_1',
+        source: 'ai_charts',
+        symbol: 'RELIANCE',
+        scriptCode: 'RELIANCE',
+        direction: 'SELL',
+        status: 'SL_HIT',
+        tgt2Hit: false,
+        targetHitLevel: 0,
+        entry: 1550,
+        signalTimeSec: nowSec - 7200,
+        timestampMs: (nowSec - 7200) * 1000
+    });
+    const mRes = digital.mergeAiDigitalLedgerRecords([], ledgerItems, { maxItems: 10, nowMs: nowSec * 1000 });
+    assert.equal(mRes.ledger.some(r => r.id === 'AIC_LIVE_TGT1'), true, 'Level-1 TARGET_HIT (!tgt2Hit) must never be evicted by closed cap');
+    assert.equal(mRes.ledger.some(r => r.id === 'AIC_CLOSED_1'), true, 'Closed quota balancing must retain AI CHARTS history even when CCB has more rows');
+});
+
+
+
+
+

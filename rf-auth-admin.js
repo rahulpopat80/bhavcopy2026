@@ -418,6 +418,7 @@
     }
 
     function unlockTerminal(options = {}) {
+        document.documentElement.classList.add('rf-pre-authed');
         const loginOverlay = document.getElementById('login-screen');
         const mainApp = document.getElementById('main-app');
         if (loginOverlay) loginOverlay.classList.add('hidden');
@@ -611,6 +612,7 @@
             try { await auth.signOut(); } catch (_) {}
         }
         persistSession(null);
+        document.documentElement.classList.remove('rf-pre-authed');
         leaveAdminUrlIfActive();
         const mainApp = document.getElementById('main-app');
         const loginOverlay = document.getElementById('login-screen');
@@ -1184,6 +1186,8 @@
 
         if (!isFullscreenChart && currentSession && currentSession.loggedIn) {
             unlockTerminal({ openAdminIfRequested: true });
+        } else if (!isFullscreenChart) {
+            document.documentElement.classList.remove('rf-pre-authed');
         }
 
         // Background sync with Firestore & Firebase Auth state verification

@@ -1171,11 +1171,29 @@ function decorateWithExchange(item, exchangeCode, fallbackSource = '') {
     };
 }
 
+let snapshotInFlight = null;
+
+function isAnyExchangeOpenFromPayload(payload) {
+    const states = payload?.exchangeStates;
+    if (!states || typeof states !== 'object') return true;
+    return Object.values(states).some(st => st === 'OPEN' || st === 'PRE' || st === 'POST');
+}
+
 export async function getLiveMarketSnapshot() {
-    if (cachedPayload && (Date.now() - cachedAt) < 120) {
+    const ttlMs = cachedPayload && !isAnyExchangeOpenFromPayload(cachedPayload) ? 4000 : 400;
+    if (cachedPayload && (Date.now() - cachedAt) < ttlMs) {
         return cachedPayload;
     }
+    if (snapshotInFlight) {
+        return snapshotInFlight;
+    }
+    snapshotInFlight = computeLiveMarketSnapshot().finally(() => {
+        snapshotInFlight = null;
+    });
+    return snapshotInFlight;
+}
 
+async function computeLiveMarketSnapshot() {
     triggerBackgroundNseBreadth();
     triggerBackgroundExtraGlobal();
 

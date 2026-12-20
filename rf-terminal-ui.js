@@ -183,9 +183,15 @@
         wsConn.onmessage = (evt) => {
             try {
                 const msg = JSON.parse(evt.data);
+                if (msg && msg.type === 'pong') {
+                    lastWsMessageAt = Date.now();
+                    window.RfNetHealth?.reportWsPong?.(msg);
+                    return;
+                }
                 if (msg && msg.type === 'market_tick' && msg.data) {
                     lastWsMessageAt = Date.now();
                     lastLiveSnapshot = msg.data;
+                    window.RfNetHealth?.reportWsTick?.(lastWsMessageAt);
                     if (typeof window.applyLiveMarketPayload === 'function') {
                         window.applyLiveMarketPayload(msg.data);
                     }
@@ -211,6 +217,16 @@
                 }, 4000);
             }
         };
+    }
+
+    function pingMarketStream() {
+        if (!wsConn || wsConn.readyState !== WebSocket.OPEN) return false;
+        try {
+            wsConn.send(JSON.stringify({ type: 'ping', ts: Date.now() }));
+            return true;
+        } catch (_) {
+            return false;
+        }
     }
 
     function isMarketStreamWsActive() {
@@ -550,6 +566,7 @@
 
     window.RfTerminalUI = {
         connectMarketStream,
+        pingMarketStream,
         isMarketStreamWsActive,
         renderMarketOverview,
         refreshOverviewWidgets,

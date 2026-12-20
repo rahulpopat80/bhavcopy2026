@@ -966,7 +966,7 @@
                 syncRecentServerSignals();
             }
         });
-        window.setInterval(syncRecentServerSignals, 15 * 1000);
+        window.setInterval(syncRecentServerSignals, 4 * 1000);
 
         applyInitialDeepLinkFromUrl();
     }

@@ -88,9 +88,9 @@ test('Module 1 MCX Intraday: fires strict 100% confluence ATM CALL (CE) & comput
     assert.equal(sig.isOptionPremium, true);
     assert.equal(sig.optType, 'CE');
     assert.match(sig.scriptName, /^GOLDM \d{2}[A-Z]{3}\d{4} \d+ CE \(Lot = 10\)$/);
-    assert.ok(sig.sl2 < sig.sl1 && sig.sl1 < sig.entry, 'SL2 < SL1 < Entry for ATM option');
+    assert.ok(sig.sl1 === sig.sl2 && sig.sl1 < sig.entry, 'Single SL < Entry for ATM option');
     assert.ok(sig.entry < sig.tgt1 && sig.tgt1 < sig.tgt2, 'Entry < Tgt1 < Tgt2 for ATM option');
-    assert.ok(sig.sl2 >= eng.roundTo(sig.entry * 0.80, 2) - 0.02, 'SL2 must respect 20% option premium cap');
+    assert.ok(sig.sl1 >= Math.round(sig.entry * 0.80) - 1, 'SL must respect 20% option premium cap');
     assert.ok(sig.possibilityPct >= 65 && sig.possibilityPct <= 95, 'Possibility clamped 65-95%');
 });
 
@@ -126,8 +126,8 @@ test('Module 2 Index CE-PE: auto-selects ATM Option Contract, uses Option Premiu
     assert.equal(sig.optType, 'PE');
     assert.equal(sig.isOptionPremium, true);
     assert.match(sig.scriptName, /^SENSEX \d{2}[A-Z]{3}\d{4} \d+ PE \(Lot = 20\)$/);
-    // Max 20% premium SL floor on SL2
-    assert.ok(sig.sl2 >= eng.roundTo(sig.entry * 0.80, 2) - 0.02, 'SL2 must not exceed 20% option premium risk');
+    // Max 20% premium SL floor on single integer SL
+    assert.ok(sig.sl1 >= Math.round(sig.entry * 0.80) - 1, 'SL must not exceed 20% option premium risk');
     assert.ok(sig.tgt1 > sig.entry && sig.tgt2 > sig.tgt1, 'Option buyer targets must be above entry premium');
 });
 
@@ -199,9 +199,9 @@ test('Module 3 NSE Stock Intraday: enforces RVOL >= 2.0, 15m ORB breakout, outpu
     assert.equal(sig.isOptionPremium, true);
     assert.equal(sig.optType, 'CE');
     assert.match(sig.scriptName, /^TATAMOTORS \d{2}[A-Z]{3}\d{4} \d+ CE \(Lot = \d+\)$/);
-    assert.ok(sig.sl2 < sig.sl1 && sig.sl1 < sig.entry);
+    assert.ok(sig.sl1 === sig.sl2 && sig.sl1 < sig.entry);
     assert.ok(sig.tgt1 > sig.entry && sig.tgt2 > sig.tgt1);
-    assert.ok(sig.sl2 >= eng.roundTo(sig.entry * 0.80, 2) - 0.02, 'NSE option SL2 must respect 20% cap');
+    assert.ok(sig.sl1 >= Math.round(sig.entry * 0.80) - 1, 'NSE option SL must respect 20% cap');
 
     // Same candles with near-circuit stock MUST produce 0 signals
     const blockedRes = eng.analyzeNseStockIntraday({
@@ -261,19 +261,19 @@ test('Immutable One-Way Result Locking: SL HIT can NEVER flip to Target, TGT 1 c
     assert.equal(eng.evaluateLiveTickStatus(baseSig, 145, false), 'RUNNING');
     assert.equal(eng.evaluateLiveTickStatus(baseSig, 70, false), 'RUNNING');
 
-    // 2) Once SL 1 HIT triggers, a subsequent spike to 160 (above TGT 2) MUST stay SL 1 HIT forever!
-    const sl1HitSig = { ...baseSig, status: eng.evaluateLiveTickStatus(baseSig, 89, true) };
-    assert.equal(sl1HitSig.status, 'SL 1 HIT');
-    assert.equal(eng.isTerminalLockedStatus(sl1HitSig.status), true);
-    assert.equal(eng.evaluateLiveTickStatus(sl1HitSig, 160, true), 'SL 1 HIT');
-    assert.equal(eng.evaluateLiveTickStatus(sl1HitSig, 120, true), 'SL 1 HIT');
+    // 2) Once SL HIT triggers, a subsequent spike to 160 (above TGT 2) MUST stay SL HIT forever!
+    const slHitSig = { ...baseSig, status: eng.evaluateLiveTickStatus(baseSig, 89, true) };
+    assert.equal(slHitSig.status, 'SL HIT');
+    assert.equal(eng.isTerminalLockedStatus(slHitSig.status), true);
+    assert.equal(eng.evaluateLiveTickStatus(slHitSig, 160, true), 'SL HIT');
+    assert.equal(eng.evaluateLiveTickStatus(slHitSig, 120, true), 'SL HIT');
 
-    // 3) Once SL 2 HIT triggers, spike above TGT 2 MUST stay SL 2 HIT forever!
-    const sl2HitSig = { ...baseSig, status: eng.evaluateLiveTickStatus(baseSig, 80, true) };
-    assert.equal(sl2HitSig.status, 'SL 2 HIT');
-    assert.equal(eng.evaluateLiveTickStatus(sl2HitSig, 160, true), 'SL 2 HIT');
+    // 3) Dropping deeper to 80 MUST also lock at SL HIT forever!
+    const slDeepHitSig = { ...baseSig, status: eng.evaluateLiveTickStatus(baseSig, 80, true) };
+    assert.equal(slDeepHitSig.status, 'SL HIT');
+    assert.equal(eng.evaluateLiveTickStatus(slDeepHitSig, 160, true), 'SL HIT');
 
-    // 4) Once TGT 1 HIT triggers, drop below SL 2 MUST stay TGT 1 HIT (never flip to SL), while rally to 132 upgrades to TGT 2 HIT & locks!
+    // 4) Once TGT 1 HIT triggers, drop below SL MUST stay TGT 1 HIT (never flip to SL), while rally to 132 upgrades to TGT 2 HIT & locks!
     const tgt1HitSig = { ...baseSig, status: eng.evaluateLiveTickStatus(baseSig, 118, true) };
     assert.equal(tgt1HitSig.status, 'TGT 1 HIT');
     assert.equal(eng.evaluateLiveTickStatus(tgt1HitSig, 75, true), 'TGT 1 HIT');
@@ -281,14 +281,14 @@ test('Immutable One-Way Result Locking: SL HIT can NEVER flip to Target, TGT 1 c
     assert.equal(tgt2HitSig.status, 'TGT 2 HIT');
     assert.equal(eng.evaluateLiveTickStatus(tgt2HitSig, 70, true), 'TGT 2 HIT');
 
-    // 5) Candle sequence: bar 1 triggers SL 1, bar 2 moons above TGT 2 -> outcome MUST lock at SL 1 HIT!
+    // 5) Candle sequence: bar 1 triggers SL, bar 2 moons above TGT 2 -> outcome MUST lock at SL HIT!
     const whipCandles = [
         { time: 1000, open: 1000, high: 1005, low: 998, close: 1000, volume: 1000 }, // signal bar
-        { time: 1300, open: 1000, high: 1002, low: 975, close: 980, volume: 1000 },  // drops ~25 spot -> -13 prem -> lo ~87 <= SL1 (90)
+        { time: 1300, open: 1000, high: 1002, low: 975, close: 980, volume: 1000 },  // drops ~25 spot -> -13 prem -> lo ~87 <= SL (90)
         { time: 1600, open: 980, high: 1090, low: 980, close: 1085, volume: 1000 }   // rallies huge -> above TGT 2
     ];
     const evalOut = eng.evaluateSignalOutcomeFromCandles({ ...baseSig }, whipCandles, 0);
-    assert.equal(evalOut.status, 'SL 1 HIT');
+    assert.equal(evalOut.status, 'SL HIT');
     assert.equal(evalOut.resultLocked, true);
 });
 
@@ -472,18 +472,20 @@ test('rf-all-in-one.js contains zero synthetic candle generator fallbacks (100% 
 test('resolveCurrentApplicableExpiry & chart-guard automatically select active expiry and roll over after exchange close IST', async () => {
     const { isExpiryStillActive, resolveAutoRolloverContract } = await import('../api/chart-guard.js');
 
-    // Monday 2026-12-14 14:00 IST (08:30 UTC) -> Current month monthly expiries across ALL segments
+    // Monday 2026-12-14 14:00 IST (08:30 UTC) -> Weekly Tuesday/Thursday for NIFTY & SENSEX; monthly for BANKNIFTY & NSE stocks
     const monAfternoon = Date.UTC(2026, 11, 14, 8, 30, 0);
-    assert.equal(eng.resolveCurrentApplicableExpiry('INDEX', 'NIFTY', '', null, monAfternoon), '2026-12-29');
-    assert.equal(eng.resolveCurrentApplicableExpiry('INDEX', 'SENSEX', '', null, monAfternoon), '2026-12-31');
+    assert.equal(eng.resolveCurrentApplicableExpiry('INDEX', 'NIFTY', '', null, monAfternoon), '2026-12-15');
+    assert.equal(eng.resolveCurrentApplicableExpiry('INDEX', 'SENSEX', '', null, monAfternoon), '2026-12-17');
     assert.equal(eng.resolveCurrentApplicableExpiry('INDEX', 'BANKNIFTY', '', null, monAfternoon), '2026-12-29');
     assert.equal(eng.resolveCurrentApplicableExpiry('NSE', 'BAJFINANCE', '', null, monAfternoon), '2026-12-29');
 
-    // Tuesday 2026-12-29 15:40 IST (10:10 UTC) -> NIFTY monthly 2026-12-29 closed at 15:30 IST, MUST auto-roll to next month's last Tuesday (2027-01-26)
+    // Weekly NIFTY automatically progresses 2026-12-15 -> 2026-12-22 -> 2026-12-29 -> 2027-01-05 -> 2027-01-12 after 15:30 IST
     const tuePostClose = Date.UTC(2026, 11, 15, 10, 10, 0);
     const decMonthlyPostClose = Date.UTC(2026, 11, 29, 10, 10, 0);
     assert.equal(isExpiryStillActive('2026-12-15', 'NSE_BSE', tuePostClose), false);
-    assert.equal(eng.resolveCurrentApplicableExpiry('INDEX', 'NIFTY', '2026-12-29', null, decMonthlyPostClose), '2027-01-26');
+    assert.equal(eng.resolveCurrentApplicableExpiry('INDEX', 'NIFTY', '2026-12-15', null, tuePostClose), '2026-12-22');
+    assert.equal(eng.resolveCurrentApplicableExpiry('INDEX', 'NIFTY', '2026-12-29', null, decMonthlyPostClose), '2027-01-05');
+    assert.equal(eng.resolveCurrentApplicableExpiry('INDEX', 'BANKNIFTY', '2026-12-29', null, decMonthlyPostClose), '2027-01-26');
 
     // Legacy 'SPOT'/'FRONT' saved tokens MUST automatically resolve to active contract[0]
     const contracts = [
@@ -633,9 +635,10 @@ test('Calibrated Sure-Call Option Levels: 50-100pt targets, positive Risk:Reward
         ['NSE', 22, 2.4]
     ]) {
         const lvl = eng.computeCalibratedOptionLevels({ moduleType: mod, entry, rawOptAtr: atr, decimals: 2 });
-        assert.ok(lvl.sl2 < lvl.sl1 && lvl.sl1 < entry, `${mod} ₹${entry}: SL2 < SL1 < Entry`);
+        assert.ok(lvl.sl === lvl.sl1 && lvl.sl1 === lvl.sl2 && lvl.sl1 < entry, `${mod} ₹${entry}: single SL < Entry`);
+        assert.equal(lvl.sl1, Math.round(lvl.sl1), `${mod} ₹${entry}: Stop Loss must be rounded integer`);
         assert.ok(entry < lvl.tgt1 && lvl.tgt1 < lvl.tgt2, `${mod} ₹${entry}: Entry < TGT1 < TGT2`);
-        assert.ok(lvl.sl2 >= eng.roundTo(entry * 0.80, 2) - 0.02, `${mod} ₹${entry}: SL2 >= 80% of entry`);
+        assert.ok(lvl.sl1 >= Math.round(entry * 0.80) - 1, `${mod} ₹${entry}: SL >= 80% of entry`);
         const reward1 = lvl.tgt1 - entry;
         const risk1 = entry - lvl.sl1;
         assert.ok(reward1 > risk1, `${mod} ₹${entry}: expected positive R:R (${reward1} > ${risk1})`);
@@ -643,6 +646,39 @@ test('Calibrated Sure-Call Option Levels: 50-100pt targets, positive Risk:Reward
             assert.ok(lvl.pointsTargeted >= 48 && lvl.pointsTargeted <= 70, `TGT1 expected 50-68 pts, got ${lvl.pointsTargeted}`);
             assert.ok(lvl.pointsTgt2 >= 75 && lvl.pointsTgt2 <= 100, `TGT2 expected 76-100 pts, got ${lvl.pointsTgt2}`);
         }
+    }
+});
+
+test('Rahul Index/MCX compact option levels enforce >= 30 TGT points and suppress sub-30-pt index signals', () => {
+    for (const [mod, entry, atr] of [
+        ['INDEX', 80, 3],
+        ['INDEX', 82, 4],
+        ['MCX', 80, 3.5],
+        ['INDEX', 120, 6]
+    ]) {
+        const lvl = eng.computeCalibratedOptionLevels({ moduleType: mod, entry, rawOptAtr: atr, decimals: 2 });
+        assert.ok(lvl.pointsTargeted >= 30, `${mod} ₹${entry}: expected TGT1 >= 30 pts, got ${lvl.pointsTargeted}`);
+        assert.ok(lvl.tgt1 - entry >= 30, `${mod} ₹${entry}: expected reward1 >= 30 pts, got ${lvl.tgt1 - entry}`);
+        assert.ok(lvl.sl < entry && lvl.tgt1 > entry && lvl.tgt2 > lvl.tgt1, `${mod} ₹${entry}: ordering SL < Entry < TGT1 < TGT2`);
+        assert.ok((lvl.tgt1 - entry) > (entry - lvl.sl), `${mod} ₹${entry}: positive R:R required`);
+    }
+
+    // Low-premium weekly Index CE/PE (< ₹80) cannot yield 30 TGT points -> must emit 0 signals
+    const bullCandles = makeTrending2DayCandles({ basePrice: 24500, direction: 'BULL', rvolBurst: 2.2, stepPct: 0.0014 });
+    const lowPremOc = {
+        spot: 24500,
+        expiry: '2026-12-22',
+        rows: [
+            { strike: 24500, ceLtp: 42, peLtp: 40 },
+            { strike: 24550, ceLtp: 30, peLtp: 55 }
+        ]
+    };
+    const lowRes = eng.analyzeIndexIntradayCePe('NIFTY', bullCandles, {
+        ocData: lowPremOc,
+        nowMs: makeIstTime(2026, 12, 14, 10, 30) * 1000
+    });
+    for (const sig of lowRes.signals) {
+        assert.ok(sig.pointsTargeted >= 30, `Sub-30-pt index signal leaked: ${sig.pointsTargeted}`);
     }
 });
 

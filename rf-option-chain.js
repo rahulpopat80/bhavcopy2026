@@ -416,13 +416,14 @@
 
     function startOcPolling() {
         if (ocPollingTimer) clearInterval(ocPollingTimer);
-        // 2x per 1 second = every 500ms
+        // Live 1-second updates while tab is visible
         ocPollingTimer = setInterval(() => {
             if (!isOcAutoRefresh) return;
+            if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
             const tabContent = document.getElementById('option-chain-tab-content');
             if (!tabContent || tabContent.classList.contains('hidden')) return;
             fetchOptionChainData();
-        }, 500);
+        }, 1000);
     }
 
     window.initOptionChainTab = function() {

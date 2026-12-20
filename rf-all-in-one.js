@@ -13,7 +13,7 @@
     const STORAGE_SOUND_KEY = 'rf_aio_sound_enabled_v1';
     const STORAGE_LOCKED_SIGNALS_PREFIX = 'rf_aio_locked_signals_v8_';
     const TICK_INTERVAL_MS = 330; // ~3 ticks/sec (ONLY when exchange is OPEN)
-    const OC_LIVE_POLL_MS = 1500; // Fast Option Chain anchor refresh for open segments
+    const OC_LIVE_POLL_MS = 2000; // Paced Option Chain anchor refresh (leaves connection slots free)
     const LIVE_POLL_MS = 15000;   // Periodic fallback live market anchor refresh
 
     const MCX_INSTRUMENTS = {
@@ -207,38 +207,97 @@
     }
 
     function loadLockedSignalsStore() {
-        const todayKey = STORAGE_LOCKED_SIGNALS_PREFIX + getTodayIstKey();
+        const todayIso = getTodayIstKey();
+        const todayKey = STORAGE_LOCKED_SIGNALS_PREFIX + todayIso;
         state.lockedSignalsStore = Object.create(null);
         try {
-            // Prune stale previous-day & older-version (v3/v4/v5/v6) locked signal keys
+            const eng = getEngine();
+            const keysToRemove = [];
+            const carriedOpenEntries = {};
+            // Collect stale/previous keys, rescuing any still-OPEN (non-terminal & non-expired) v8 trades across days
             for (let i = localStorage.length - 1; i >= 0; i--) {
                 const k = localStorage.key(i);
-                if (k && (
+                if (!k) continue;
+                if (
                     k.startsWith('rf_aio_locked_signals_v3_') ||
                     k.startsWith('rf_aio_locked_signals_v4_') ||
                     k.startsWith('rf_aio_locked_signals_v5_') ||
                     k.startsWith('rf_aio_locked_signals_v6_') ||
-                    k.startsWith('rf_aio_locked_signals_v7_') ||
-                    (k.startsWith(STORAGE_LOCKED_SIGNALS_PREFIX) && k !== todayKey)
-                )) {
-                    localStorage.removeItem(k);
+                    k.startsWith('rf_aio_locked_signals_v7_')
+                ) {
+                    keysToRemove.push(k);
+                } else if (k.startsWith(STORAGE_LOCKED_SIGNALS_PREFIX) && k !== todayKey) {
+                    try {
+                        const prevRaw = localStorage.getItem(k);
+                        const prevParsed = prevRaw ? JSON.parse(prevRaw) : null;
+                        if (prevParsed && typeof prevParsed === 'object') {
+                            for (const [sigId, prevSig] of Object.entries(prevParsed)) {
+                                if (!prevSig || typeof prevSig !== 'object' || !prevSig.id || !prevSig.isOptionPremium) continue;
+                                const isTerminal = Boolean(
+                                    prevSig.resultLocked === true ||
+                                    (eng && typeof eng.isTerminalLockedStatus === 'function'
+                                        ? eng.isTerminalLockedStatus(prevSig.status)
+                                        : /^(?:SL|TGT\s*2)\b/i.test(String(prevSig.status || '').trim()))
+                                );
+                                if (isTerminal) continue;
+                                const expIso = (eng && typeof eng.parseAnyExpiryToIso === 'function' && prevSig.expiryToken)
+                                    ? eng.parseAnyExpiryToIso(prevSig.expiryToken)
+                                    : '';
+                                if (expIso && expIso < todayIso) continue;
+                                carriedOpenEntries[sigId] = prevSig;
+                            }
+                        }
+                    } catch (_) {}
+                    keysToRemove.push(k);
                 }
             }
+            for (const oldKey of keysToRemove) {
+                localStorage.removeItem(oldKey);
+            }
             const raw = localStorage.getItem(todayKey);
-            if (raw) {
-                const parsed = JSON.parse(raw);
-                const eng = getEngine();
-                const curMonthPrefix = getTodayIstKey().slice(0, 7);
+            const parsedToday = raw ? JSON.parse(raw) : {};
+            const parsed = {
+                ...carriedOpenEntries,
+                ...(parsedToday && typeof parsedToday === 'object' ? parsedToday : {})
+            };
+            if (Object.keys(carriedOpenEntries).length > 0) {
+                try {
+                    localStorage.setItem(todayKey, JSON.stringify(parsed));
+                } catch (_) {}
+            }
+            if (raw || Object.keys(carriedOpenEntries).length > 0) {
+                const curMonthPrefix = todayIso.slice(0, 7);
                 if (parsed && typeof parsed === 'object') {
                     for (const [k, v] of Object.entries(parsed)) {
                         if (!v || typeof v !== 'object' || !v.id || !v.isOptionPremium) continue;
-                        // Reject any stale entry whose expiryToken belongs to a far future month while current month is active
+                        // Reject any stale entry whose expiryToken belongs to a far future month/week while nearer active expiry applies
                         if (eng && typeof eng.parseAnyExpiryToIso === 'function' && typeof eng.computeScheduledNearestActiveOptionExpiry === 'function' && v.expiryToken) {
                             const persistedIso = eng.parseAnyExpiryToIso(v.expiryToken);
-                            const schedIso = eng.computeScheduledNearestActiveOptionExpiry(v.module || 'INDEX', v.symbolCode || '');
-                            if (persistedIso && schedIso && schedIso.slice(0, 7) === curMonthPrefix && persistedIso.slice(0, 7) > schedIso.slice(0, 7)) {
-                                continue;
+                            const vMod = v.module || 'INDEX';
+                            const schedIso = eng.computeScheduledNearestActiveOptionExpiry(vMod, v.symbolCode || '');
+                            if (persistedIso && schedIso) {
+                                const isIdx = vMod === 'INDEX';
+                                const isFarStale = isIdx
+                                    ? (persistedIso > schedIso)
+                                    : (schedIso.slice(0, 7) === curMonthPrefix && persistedIso.slice(0, 7) > schedIso.slice(0, 7));
+                                if (isFarStale) continue;
                             }
+                        }
+                        if (eng && typeof eng.roundEntryPrice010 === 'function') {
+                            v.entry = Number(v.decimals) === 0 ? Math.round(Number(v.entry)) : eng.roundEntryPrice010(v.entry);
+                        }
+                        if (eng && typeof eng.roundStopLossInt === 'function') {
+                            const rSl = eng.roundStopLossInt(v.sl ?? v.sl1 ?? v.sl2);
+                            if (Number.isFinite(rSl) && rSl > 0) {
+                                v.sl = rSl;
+                                v.sl1 = rSl;
+                                v.sl2 = rSl;
+                            }
+                        }
+                        const rawSt = String(v.status || 'RUNNING').toUpperCase();
+                        if (rawSt.includes('SL')) {
+                            v.status = 'SL HIT';
+                            v.outcomeLabel = 'SL HIT';
                         }
                         state.lockedSignalsStore[k] = v;
                     }
@@ -343,6 +402,7 @@
     }
 
     async function refreshOpenOptionChainsFast() {
+        if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
         if (state.ocRefreshInFlight || state.masterSignals.length === 0) return;
         const symsToFetch = new Set();
         for (const sig of state.masterSignals) {
@@ -358,7 +418,12 @@
         if (symsToFetch.size === 0) return;
         state.ocRefreshInFlight = true;
         try {
-            await Promise.allSettled(Array.from(symsToFetch).map(s => fetchOptionChainSnapshot(s)));
+            const symList = Array.from(symsToFetch);
+            for (let i = 0; i < symList.length; i += 2) {
+                const chunk = symList.slice(i, i + 2);
+                await Promise.allSettled(chunk.map(s => fetchOptionChainSnapshot(s)));
+            }
+            syncAllSignalsToNotifLog();
         } finally {
             state.ocRefreshInFlight = false;
         }
@@ -449,6 +514,28 @@
         }
         const n = Number(val);
         return Number.isFinite(n) ? `${Math.round(n).toLocaleString('en-IN')}.00` : '--';
+    }
+
+    function fmtEntry010(val, decimals = 2) {
+        const eng = getEngine();
+        if (eng && typeof eng.formatEntryPrice010 === 'function') {
+            return eng.formatEntryPrice010(val, decimals);
+        }
+        const n = Number(val);
+        if (!Number.isFinite(n)) return '--';
+        if (decimals === 0) return Math.round(n).toLocaleString('en-IN');
+        const r = Math.round((n + 1e-9) * 10) / 10;
+        return r.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    }
+
+    function fmtSlInt(val) {
+        const eng = getEngine();
+        if (eng && typeof eng.formatStopLossInt === 'function') {
+            return eng.formatStopLossInt(val);
+        }
+        const n = Number(val);
+        if (!Number.isFinite(n)) return '--';
+        return Math.round(n + 1e-9).toLocaleString('en-IN', { minimumFractionDigits: 0, maximumFractionDigits: 0 });
     }
 
     function fmtVol(vol) {
@@ -542,10 +629,19 @@
             if (data && Array.isArray(data.rows) && data.rows.length > 0) {
                 const gotExp = String(data.expiry || '').trim();
                 const isUsd = String(data.currency || '').toUpperCase() === 'USD';
+                const isIndexSym = /^(NIFTY|NIFTY50|SENSEX|BANKNIFTY|FINNIFTY|MIDCPNIFTY|BANKEX)$/i.test(clean);
                 if (!isUsd && targetExp && gotExp !== targetExp && Array.isArray(data.expiries)) {
-                    const targetMo = targetExp.slice(0, 7);
-                    const sameMo = data.expiries.filter(e => String(e).slice(0, 7) === targetMo).sort();
-                    const retryExp = data.expiries.includes(targetExp) ? targetExp : (sameMo[sameMo.length - 1] || '');
+                    const activeExps = data.expiries.map(e => String(e || '').trim()).filter(Boolean).sort();
+                    let retryExp = activeExps.includes(targetExp) ? targetExp : '';
+                    if (!retryExp) {
+                        if (isIndexSym) {
+                            retryExp = activeExps[0] || '';
+                        } else {
+                            const targetMo = targetExp.slice(0, 7);
+                            const sameMo = activeExps.filter(e => e.slice(0, 7) === targetMo);
+                            retryExp = sameMo[sameMo.length - 1] || '';
+                        }
+                    }
                     if (retryExp && retryExp !== gotExp) {
                         const r2 = await fetch(`/api/option-chain?symbol=${encodeURIComponent(clean)}&expiry=${encodeURIComponent(retryExp)}&full=1`, { cache: 'no-store' });
                         if (r2.ok) {
@@ -830,6 +926,90 @@
         }
     }
 
+    function buildAioNotificationTitle(sig, eventType = 'NEW', statusOverride = null) {
+        const engCharts = window.RfAiChartsEngine;
+        const contract = String(sig?.scriptName || sig?.contractLabel || sig?.symbolCode || '').trim();
+        const meta = {
+            ...sig,
+            moduleName: 'All-in-One Terminal',
+            aioModule: sig?.module || ''
+        };
+        const evUp = String(eventType || 'NEW').toUpperCase();
+        if (evUp === 'STATUS' || statusOverride) {
+            const st = statusOverride || sig?.status;
+            if (engCharts && typeof engCharts.formatStandardHitNotificationTitle === 'function') {
+                const hit = engCharts.formatStandardHitNotificationTitle(st, contract, meta);
+                if (hit) return hit;
+            }
+        }
+        if (engCharts && typeof engCharts.formatStandardActionNotificationTitle === 'function') {
+            return engCharts.formatStandardActionNotificationTitle(
+                sig?.optType === 'PE' ? 'BUY PUT (PE)' : 'BUY CALL (CE)',
+                contract,
+                meta
+            );
+        }
+        const sideLbl = sig?.optType === 'PE' ? 'BUY PUT (PE)' : 'BUY CALL (CE)';
+        return `${sideLbl} : ${contract} (ALL-IN-ONE TERMINAL)`;
+    }
+
+    function syncAioSignalToNotifLog(sig, eventType = 'NEW', statusOverride = null) {
+        if (!sig || !sig.id || typeof window.appendNotificationMsgLog !== 'function') return;
+        const d = sig.decimals ?? 2;
+        const effStatus = statusOverride || sig.status || 'RUNNING';
+        const engCharts = window.RfAiChartsEngine;
+        const lotSize = Number(sig.lotSize) > 0
+            ? Math.round(Number(sig.lotSize))
+            : (engCharts?.resolveOptionLotSize?.(sig.symbolCode || sig.scriptName, state.ocByIndex?.[sig.symbolCode]) || 0);
+        const title = buildAioNotificationTitle(sig, eventType, effStatus);
+        const entryStr = fmtEntry010(sig.entry, d);
+        const slStr = fmtSlInt(sig.sl ?? sig.sl1 ?? sig.sl2);
+        const body = String(eventType || '').toUpperCase() === 'STATUS'
+            ? `LTP ₹${fmtNum(sig.liveLtp ?? sig.entry, d)} · Entry ₹${entryStr} · Tgt1 ₹${fmtNum(sig.tgt1, d)} · Tgt2 ₹${fmtNum(sig.tgt2, d)} · SL ₹${slStr}`
+            : `Entry ₹${entryStr} · Tgt1 ₹${fmtNum(sig.tgt1, d)} · Tgt2 ₹${fmtNum(sig.tgt2, d)} · SL ₹${slStr} · AI ${sig.possibilityPct}%`;
+        sig._notifSyncedStatus = effStatus;
+        window.appendNotificationMsgLog({
+            ...sig,
+            sigId: sig.id,
+            lotSize,
+            spotEntry: Number.isFinite(Number(sig.spotEntry)) ? Number(sig.spotEntry) : null,
+            liveLtp: sig.liveLtp ?? sig.entry,
+            aioModule: sig.module,
+            moduleName: 'All-in-One Terminal',
+            signalTimeSec: sig.candleTime,
+            title,
+            body,
+            status: effStatus,
+            resultText: effStatus
+        });
+    }
+
+    function syncAllSignalsToNotifLog(forceAll = false) {
+        if (typeof window.appendNotificationMsgLog !== 'function') return;
+        const eng = getEngine();
+        const isTerminal = (st) => Boolean(eng && typeof eng.isTerminalLockedStatus === 'function' && eng.isTerminalLockedStatus(st));
+        const candidateById = new Map();
+        if (state.lockedSignalsStore && typeof state.lockedSignalsStore === 'object') {
+            for (const sig of Object.values(state.lockedSignalsStore)) {
+                if (sig && sig.id) candidateById.set(sig.id, sig);
+            }
+        }
+        for (const sig of state.signalsById.values()) {
+            if (sig && sig.id) candidateById.set(sig.id, sig);
+        }
+        for (const tabKey of ['mcx', 'index', 'nse']) {
+            const act = state.activeSignalByTab?.[tabKey];
+            if (act && act.id) candidateById.set(act.id, state.signalsById.get(act.id) || act);
+        }
+        for (const sig of candidateById.values()) {
+            const liveRef = state.signalsById.get(sig.id) || sig;
+            const effStatus = liveRef.status || 'RUNNING';
+            if (forceAll || !liveRef._notifSyncedStatus || liveRef._notifSyncedStatus !== effStatus || !isTerminal(effStatus)) {
+                syncAioSignalToNotifLog(liveRef, effStatus !== 'RUNNING' ? 'STATUS' : 'NEW', effStatus);
+            }
+        }
+    }
+
     function registerSignals(newSignals, candles = null) {
         const eng = getEngine();
         if (!Array.isArray(newSignals) || newSignals.length === 0) return;
@@ -838,11 +1018,13 @@
             ? Number(candles[candles.length - 1].close)
             : Number(newSignals[newSignals.length - 1]?.liveLtp || newSignals[newSignals.length - 1]?.entry);
 
-        // Register up to the latest 2 high-conviction AI Confluence signals per instrument
+        // Register latest 2 high-conviction AI Confluence signals per instrument PLUS any earlier OPEN (RUNNING) signal
         const startIdx = Math.max(0, newSignals.length - 2);
-        for (let idx = startIdx; idx < newSignals.length; idx++) {
+        for (let idx = 0; idx < newSignals.length; idx++) {
             const sig = newSignals[idx];
             if (!sig || !sig.id) continue;
+            const isOpenSig = !(eng && typeof eng.isTerminalLockedStatus === 'function' && eng.isTerminalLockedStatus(sig.status));
+            if (idx < startIdx && !isOpenSig) continue;
 
             const existing = state.signalsById.get(sig.id);
             let persisted = !existing ? state.lockedSignalsStore[sig.id] : null;
@@ -858,6 +1040,10 @@
                 // STRICT IMMUTABLE LOCK: Once issued, Entry, Targets, Stop Losses, Contract, Time & Locked Result NEVER mutate!
                 if (Number.isFinite(lastBarClose) && lastBarClose > 0) {
                     existing.anchorClose = lastBarClose;
+                }
+                if (!existing._notifSyncedStatus || existing._notifSyncedStatus !== existing.status) {
+                    const isTerm = Boolean(eng && typeof eng.isTerminalLockedStatus === 'function' && eng.isTerminalLockedStatus(existing.status));
+                    syncAioSignalToNotifLog(existing, isTerm ? 'STATUS' : 'NEW');
                 }
                 newSignals[idx] = existing;
                 continue;
@@ -876,6 +1062,7 @@
                 state.signalsById.set(sig.id, restored);
                 newSignals[idx] = restored;
                 addedAny = true;
+                syncAioSignalToNotifLog(restored, (restored.status && restored.status !== 'RUNNING') ? 'STATUS' : 'NEW');
             } else {
                 const lockedNew = {
                     ...sig,
@@ -889,21 +1076,8 @@
                 state.signalsById.set(sig.id, lockedNew);
                 newSignals[idx] = lockedNew;
                 addedAny = true;
+                syncAioSignalToNotifLog(lockedNew, (lockedNew.status && lockedNew.status !== 'RUNNING') ? 'STATUS' : 'NEW');
                 if (idx === newSignals.length - 1) {
-                    if (typeof window.appendNotificationMsgLog === 'function') {
-                        const sideLbl = lockedNew.optType === 'PE' ? 'BUY PUT (PE)' : 'BUY CALL (CE)';
-                        const d = lockedNew.decimals ?? 2;
-                        window.appendNotificationMsgLog({
-                            ...lockedNew,
-                            sigId: lockedNew.id,
-                            aioModule: lockedNew.module,
-                            moduleName: 'All-in-One Terminal',
-                            signalTimeSec: lockedNew.candleTime,
-                            title: `${sideLbl}: ${lockedNew.scriptName}`,
-                            body: `Entry ₹${fmtNum(lockedNew.entry, d)} · Tgt1 ₹${fmtNum(lockedNew.tgt1, d)} · Tgt2 ₹${fmtNum(lockedNew.tgt2, d)} · SL1 ₹${fmtNum(lockedNew.sl1, d)} · SL2 ₹${fmtNum(lockedNew.sl2, d)} · AI ${lockedNew.possibilityPct}%`,
-                            resultText: lockedNew.status || 'RUNNING'
-                        });
-                    }
                     if (window.RfPush && typeof window.RfPush.relayLiveSignal === 'function') {
                         window.RfPush.relayLiveSignal(lockedNew, 'NEW');
                     }
@@ -979,17 +1153,22 @@
 
         const symCode = String(rawSignal.symbolCode || rawSignal.symbol || '').toUpperCase().trim();
         const tabId = String(rawSignal.tabId || (mod === 'MCX' ? 'mcx' : (mod === 'INDEX' ? 'index' : 'nse'))).toLowerCase();
-        const entry = parseExternalAioNumber(rawSignal.entry);
-        if (!Number.isFinite(entry) || entry <= 0) return false;
+        const rawEntry = parseExternalAioNumber(rawSignal.entry);
+        if (!Number.isFinite(rawEntry) || rawEntry <= 0) return false;
 
         const tgt1 = parseExternalAioNumber(rawSignal.tgt1 ?? rawSignal.target1);
         const tgt2 = parseExternalAioNumber(rawSignal.tgt2 ?? rawSignal.target2);
-        const sl1 = parseExternalAioNumber(rawSignal.sl1);
-        const sl2 = parseExternalAioNumber(rawSignal.sl2);
+        const rawSl = parseExternalAioNumber(rawSignal.sl ?? rawSignal.sl1 ?? rawSignal.sl2);
         const ptsRaw = parseExternalAioNumber(rawSignal.pointsTargeted);
         const decimals = Number.isFinite(Number(rawSignal.decimals))
             ? Number(rawSignal.decimals)
-            : (mod === 'MCX' && Math.abs(entry - Math.round(entry)) < 0.001 ? 0 : 2);
+            : (mod === 'MCX' && Math.abs(rawEntry - Math.round(rawEntry)) < 0.001 ? 0 : 2);
+        const entry = decimals === 0
+            ? Math.round(rawEntry)
+            : (eng && typeof eng.roundEntryPrice010 === 'function' ? eng.roundEntryPrice010(rawEntry) : Math.round((rawEntry + 1e-9) * 10) / 10);
+        const slRounded = Number.isFinite(rawSl)
+            ? (eng && typeof eng.roundStopLossInt === 'function' ? eng.roundStopLossInt(rawSl) : Math.round(rawSl + 1e-9))
+            : Math.round(entry + 1e-9);
         const tsMs = Number(rawSignal.timestampMs) > 1e11
             ? Number(rawSignal.timestampMs)
             : (Number(rawSignal.candleTime) > 1e8 ? Number(rawSignal.candleTime) * 1000 : Date.now());
@@ -1003,7 +1182,18 @@
         let expiryToken = String(rawSignal.expiryToken || '').trim();
         if (eng && typeof eng.computeScheduledNearestActiveOptionExpiry === 'function' && typeof eng.parseAnyExpiryToIso === 'function') {
             const schedIso = eng.computeScheduledNearestActiveOptionExpiry(mod, symCode, tsMs);
-            if (schedIso) {
+            const rawIso = expiryToken ? eng.parseAnyExpiryToIso(expiryToken) : '';
+            const rawDiffDays = (rawIso && schedIso)
+                ? Math.round((new Date(`${rawIso}T00:00:00Z`).getTime() - new Date(`${schedIso}T00:00:00Z`).getTime()) / 86400000)
+                : 999;
+            const keepRawIndexExp = Boolean(
+                mod === 'INDEX' &&
+                rawIso &&
+                typeof eng.isExpiryDateActiveIst === 'function' &&
+                eng.isExpiryDateActiveIst(rawIso, mod, tsMs) &&
+                rawDiffDays >= 0 && rawDiffDays <= 7
+            );
+            if (schedIso && !keepRawIndexExp) {
                 const d = new Date(`${schedIso}T00:00:00Z`);
                 const mons = ['JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN', 'JUL', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC'];
                 expiryToken = `${String(d.getUTCDate()).padStart(2, '0')}${mons[d.getUTCMonth()]}${d.getUTCFullYear()}`;
@@ -1043,8 +1233,9 @@
             tickDir: 0,
             tgt1: Number.isFinite(tgt1) ? tgt1 : entry,
             tgt2: Number.isFinite(tgt2) ? tgt2 : (Number.isFinite(tgt1) ? tgt1 : entry),
-            sl1: Number.isFinite(sl1) ? sl1 : entry,
-            sl2: Number.isFinite(sl2) ? sl2 : (Number.isFinite(sl1) ? sl1 : entry),
+            sl: slRounded,
+            sl1: slRounded,
+            sl2: slRounded,
             pointsTargeted: Number.isFinite(ptsRaw) ? ptsRaw : (Number.isFinite(tgt1) ? Math.abs(tgt1 - entry) : 0),
             possibilityPct: Number.isFinite(Number(rawSignal.possibilityPct)) ? Math.round(Number(rawSignal.possibilityPct)) : 75,
             decimals,
@@ -1571,8 +1762,7 @@
         const lockTag = locked ? ' (Locked)' : '';
         if (s.includes('TGT 2')) return `Target 2 Achieved${lockTag}`;
         if (s.includes('TGT 1')) return `Target 1 Achieved${lockTag}`;
-        if (s.includes('SL 2')) return `SL 2 Hit${lockTag}`;
-        if (s.includes('SL 1')) return `SL 1 Hit${lockTag}`;
+        if (s.includes('SL')) return `SL Hit${lockTag}`;
         return 'Running (Live)';
     }
 
@@ -1605,7 +1795,12 @@
             return;
         }
 
+        const eng = getEngine();
         const liveSig = state.signalsById.get(signal.id) || signal;
+        if (!liveSig._notifSyncedStatus || liveSig._notifSyncedStatus !== liveSig.status) {
+            liveSig._notifSyncedStatus = liveSig.status;
+            syncAioSignalToNotifLog(liveSig, (liveSig.status && liveSig.status !== 'RUNNING') ? 'STATUS' : 'NEW');
+        }
         const isCallSide = liveSig.optType ? liveSig.optType === 'CE' : (liveSig.direction === 'BUY');
         const d = liveSig.decimals ?? 2;
         const minimized = Boolean(state.cardMinimized[tabKey]);
@@ -1634,6 +1829,7 @@
         const ltpLabel = marketOpen ? 'Live LTP (ATM):' : 'Live LTP (CLOSED):';
 
         const badgeDate = liveSig.dateStr || (liveSig.signalTimeSec ? new Date(liveSig.signalTimeSec * 1000).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric', timeZone: 'Asia/Kolkata' }) : '');
+        const expPillText = expToken ? `EXP: ${expToken}` : badgeDate;
         card.innerHTML = `
             <div class="rf-ai-win-inner" data-aio-drag-handle="${tabKey}" title="Drag anywhere to move suggestion window">
                 <div class="rf-ai-win-head">
@@ -1649,11 +1845,11 @@
                     </span>
                 </div>
                 <div class="rf-ai-win-optbar">
-                    <span class="rf-ai-opt-tag ${isCallSide ? 'is-ce' : 'is-pe'}">${escapeHtml(badge)}${badgeDate ? `<em class="rf-ai-opt-exp" id="aio-card-exp-${tabKey}">${escapeHtml(badgeDate)}</em>` : ''}</span>
+                    <span class="rf-ai-opt-tag ${isCallSide ? 'is-ce' : 'is-pe'}">${escapeHtml(badge)}${expPillText ? `<em class="rf-ai-opt-exp" id="aio-card-exp-${tabKey}" title="Target Expiry &amp; Signal Date">${escapeHtml(expPillText)}</em>` : ''}</span>
                     <strong class="rf-ai-opt-contract" id="aio-card-contract-${tabKey}">${escapeHtml(contractLabel)}</strong>
                 </div>
                 <div class="rf-ai-win-sec is-entry-sec rf-ai-win-pair-flex">
-                    <div class="rf-ai-win-row is-entry"><span>ATM Entry:</span><strong>${pfx}${fmtRounded(liveSig.entry)}</strong></div>
+                    <div class="rf-ai-win-row is-entry"><span>ATM Entry:</span><strong>${pfx}${fmtEntry010(liveSig.entry, d)}</strong></div>
                     <div class="rf-ai-win-row is-pts"><span>Points Targeted:</span><strong>${escapeHtml(ptsText)}</strong></div>
                 </div>
                 <div class="rf-ai-win-sec is-ltp-sec">
@@ -1668,8 +1864,7 @@
                         <div class="rf-ai-win-row is-target"><span>Target 2:</span><strong>${pfx}${fmtRounded(liveSig.tgt2)}</strong></div>
                     </div>
                     <div class="rf-ai-win-col is-sl-col">
-                        <div class="rf-ai-win-row is-sl"><span>SL 1:</span><strong>${pfx}${fmtRounded(liveSig.sl1)}</strong></div>
-                        <div class="rf-ai-win-row is-sl"><span>SL 2:</span><strong>${pfx}${fmtRounded(liveSig.sl2)}</strong></div>
+                        <div class="rf-ai-win-row is-sl"><span>Stop Loss:</span><strong>${pfx}${fmtSlInt(liveSig.sl ?? liveSig.sl1 ?? liveSig.sl2)}</strong></div>
                     </div>
                 </div>
                 <div class="rf-ai-win-sec is-result-sec">
@@ -1867,7 +2062,7 @@
             const originClose = Number(originBar?.close ?? sig.spotEntry ?? 0);
             const entryPrem = Number(sig.entry);
             const tgtTargetVal = statusStr.includes('2') && Number.isFinite(Number(sig.tgt2)) ? Number(sig.tgt2) : Number(sig.tgt1);
-            const slTargetVal = statusStr.includes('2') && Number.isFinite(Number(sig.sl2)) ? Number(sig.sl2) : Number(sig.sl1);
+            const slTargetVal = Number(sig.sl ?? sig.sl1 ?? sig.sl2);
             const deltaApprox = 0.52;
             let matchedBar = null;
             for (let i = startIdx; i < candles.length; i++) {
@@ -2172,9 +2367,9 @@
                     ? '<span class="aio-txt-green" aria-hidden="true">▲</span>'
                     : '<span class="aio-txt-red" aria-hidden="true">▼</span>';
                 optCellHtml = `<span class="aio-nse-opt-cell">${arrow} ${escapeHtml(liveSig.scriptName)}</span>`;
-                entryHtml = `<strong>₹${fmtRounded(liveSig.entry)}</strong>`;
+                entryHtml = `<strong>₹${fmtEntry010(liveSig.entry, liveSig.decimals ?? 2)}</strong>`;
                 tgtHtml = `<span class="aio-txt-green">₹${fmtRounded(liveSig.tgt1)} / ₹${fmtRounded(liveSig.tgt2)}</span>`;
-                slHtml = `<span class="aio-txt-red">₹${fmtRounded(liveSig.sl1)} / ₹${fmtRounded(liveSig.sl2)}</span>`;
+                slHtml = `<span class="aio-txt-red">₹${fmtSlInt(liveSig.sl ?? liveSig.sl1 ?? liveSig.sl2)}</span>`;
             }
 
             if (!ps.passCircuit) {
@@ -2368,7 +2563,7 @@
         const visible = eng.filterMasterSignals(state.masterSignals, state.logFilter, state.pinnedIds);
 
         if (visible.length === 0) {
-            tbody.innerHTML = '<tr><td colspan="13" class="aio-empty-row">No signals match the active filter.</td></tr>';
+            tbody.innerHTML = '<tr><td colspan="12" class="aio-empty-row">No signals match the active filter.</td></tr>';
             return;
         }
 
@@ -2393,12 +2588,11 @@
                     <td>${escapeHtml(sig.timeStr)}</td>
                     <td class="aio-col-script">${dirTag} ${escapeHtml(sig.scriptName)}</td>
                     <td>${fmtNum(sig.pointsTargeted, d)} pts</td>
-                    <td>₹${fmtNum(sig.entry, d)}</td>
+                    <td>₹${fmtEntry010(sig.entry, d)}</td>
                     <td><span class="aio-ltp-tick${marketOpen ? '' : ' is-closed'}" data-aio-ltp-cell="${escapeHtml(sig.id)}">₹${fmtNum(sig.liveLtp, d)}</span>${marketOpen ? '' : '<span class="aio-closed-pill">CLOSED</span>'}</td>
                     <td class="aio-txt-green">₹${fmtNum(sig.tgt1, d)}</td>
                     <td class="aio-txt-green">₹${fmtNum(sig.tgt2, d)}</td>
-                    <td class="aio-txt-red">₹${fmtNum(sig.sl1, d)}</td>
-                    <td class="aio-txt-red">₹${fmtNum(sig.sl2, d)}</td>
+                    <td class="aio-txt-red">₹${fmtSlInt(sig.sl ?? sig.sl1 ?? sig.sl2)}</td>
                     <td><span class="aio-status-badge ${stCls}" data-aio-status-cell="${escapeHtml(sig.id)}">${escapeHtml(sig.status)}${isLocked ? ' 🔒' : ''}</span></td>
                     <td>
                         <span class="aio-tbl-poss">
@@ -2504,27 +2698,22 @@
                 sig.outcomePrice = sig.isOptionPremium ? lastBar.close : roundedLtp;
             }
             saveLockedSignalsStore();
-            if (typeof window.appendNotificationMsgLog === 'function') {
-                const engTitle = window.RfAiChartsEngine?.formatStandardHitNotificationTitle?.(newStatus, sig.scriptName, sig);
-                const statusUp = String(newStatus || '').toUpperCase();
-                const fallbackTitle = statusUp.includes('TGT')
-                    ? `${statusUp.includes('2') ? 'TGT 2 HIT' : 'TGT 1 HIT'} : ${sig.scriptName}`
-                    : (statusUp.includes('SL') ? `${statusUp.includes('2') ? 'SL 2 HIT' : 'SL 1 HIT'} : ${sig.scriptName}` : `${sig.scriptName}`);
-                const statusTitle = engTitle || fallbackTitle;
-                window.appendNotificationMsgLog({
-                    ...sig,
-                    sigId: sig.id,
-                    aioModule: sig.module,
-                    moduleName: 'All-in-One Terminal',
-                    signalTimeSec: sig.candleTime,
-                    possibilityPct: sig.possibilityPct,
-                    title: statusTitle,
-                    body: `LTP ₹${fmtNum(roundedLtp, d)} · Entry ₹${fmtNum(sig.entry, d)} · Tgt1 ₹${fmtNum(sig.tgt1, d)} · Tgt2 ₹${fmtNum(sig.tgt2, d)} · SL1 ₹${fmtNum(sig.sl1, d)}`,
-                    resultText: newStatus
-                });
-            }
+            sig._notifSyncedStatus = newStatus;
+            syncAioSignalToNotifLog(sig, 'STATUS', newStatus);
             if (window.RfPush && typeof window.RfPush.relayLiveSignal === 'function') {
                 window.RfPush.relayLiveSignal(sig, 'STATUS');
+            }
+            if (typeof window.showAidNotificationToast === 'function' && (newStatus.includes('TGT') || newStatus.includes('SL'))) {
+                const toastTitle = buildAioNotificationTitle(sig, 'STATUS', newStatus);
+                const toastBody = `LTP ₹${fmtNum(roundedLtp, d)} · Entry ₹${fmtEntry010(sig.entry, d)} · Tgt1 ₹${fmtNum(sig.tgt1, d)} · Tgt2 ₹${fmtNum(sig.tgt2, d)} · SL ₹${fmtSlInt(sig.sl ?? sig.sl1 ?? sig.sl2)}`;
+                window.showAidNotificationToast(toastTitle, toastBody, sig.symbolCode || sig.scriptName, {
+                    source: 'all_in_one_terminal',
+                    sigId: sig.id,
+                    signalTimeSec: sig.candleTime,
+                    status: newStatus,
+                    resultText: newStatus,
+                    alreadyLogged: true
+                });
             }
             if (newStatus.includes('TGT')) playChime('tgt');
             else if (newStatus.includes('SL')) playChime('sl');
@@ -2539,8 +2728,7 @@
             ltpSpan.classList.remove('is-closed');
             if (tickDir !== 0) {
                 ltpSpan.classList.remove('flash-up', 'flash-down');
-                void ltpSpan.offsetWidth;
-                ltpSpan.classList.add(tickDir > 0 ? 'flash-up' : 'flash-down');
+                requestAnimationFrame(() => ltpSpan.classList.add(tickDir > 0 ? 'flash-up' : 'flash-down'));
             }
         }
         if (statusChanged) {
@@ -3175,11 +3363,16 @@
         updateTabCounts();
         switchTab(state.activeTab);
 
-        // 2) Fetch 100% real 5m Yahoo Finance candles for all NSE universe stocks in parallel (zero synthetic candles!)
-        await Promise.allSettled(NSE_UNIVERSE.map(meta => loadNseStock(meta.symbol, false)));
+        // 2) Fetch 100% real 5m Yahoo Finance candles for all NSE universe stocks in small batches (never saturate browser 6-conn pool!)
+        for (let i = 0; i < NSE_UNIVERSE.length; i += 3) {
+            const batch = NSE_UNIVERSE.slice(i, i + 3);
+            await Promise.allSettled(batch.map(meta => loadNseStock(meta.symbol, false)));
+            await new Promise(r => setTimeout(r, 40));
+        }
         state.nseLoading = false;
 
         updateTabCounts();
+        syncAllSignalsToNotifLog();
         if (state.activeTab === 'nse') {
             renderNseScreenerTable();
             if (state.nseModalOpen) await renderNseFullscreenChartContent(false);
@@ -3188,23 +3381,38 @@
         }
     }
 
+    let bootstrapped = false;
+    function ensureBootstrapped() {
+        if (bootstrapped) return;
+        const appEl = document.getElementById('main-app') || document.getElementById('app-container');
+        const isLoggedIn = (() => { try { return sessionStorage.getItem('isLoggedIn') === 'true'; } catch (_) { return false; } })();
+        if (!isLoggedIn && appEl && appEl.classList.contains('hidden')) return;
+        bootstrapped = true;
+        bootstrapAllModules();
+    }
+
     function init() {
-        if (state.initialized) return;
+        if (state.initialized) {
+            ensureBootstrapped();
+            return;
+        }
         const shell = document.getElementById('all-in-one-tab-content');
         if (!shell) return;
         state.initialized = true;
 
         loadPersistedPrefs();
         loadLockedSignalsStore();
+        syncAllSignalsToNotifLog();
         bindGlobalDragListeners();
         bindUiControls();
-        bootstrapAllModules();
+        ensureBootstrapped();
 
-        // Re-measure chart & SVG connectors the moment #main-app is revealed after login
+        // Re-measure chart & SVG connectors (and start bootstrap) the moment #main-app is revealed after login
         const appContainer = document.getElementById('main-app') || document.getElementById('app-container');
         if (appContainer && typeof MutationObserver !== 'undefined') {
             const mo = new MutationObserver(() => {
                 if (!appContainer.classList.contains('hidden')) {
+                    ensureBootstrapped();
                     setTimeout(() => onTabShown(), 60);
                 }
             });
@@ -3225,11 +3433,12 @@
                 fetchLiveMarketAnchors();
             }, LIVE_POLL_MS);
         }
-        // Periodic 60s 5m candle scan across open segments so Master Signal Log stays 100% synced with server notifications
+        // Calm 15s 5m candle scan across open segments (batched) so Master Signal Log & NOTIFICATION MSG stay live without stalling UI/network
         if (!state.candleScanTimer) {
             state.candleScanTimer = window.setInterval(() => {
+                if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
                 refreshOpenMarketCandlesForSignals();
-            }, 60 * 1000);
+            }, 15000);
         }
     }
 
@@ -3240,21 +3449,26 @@
         if (!mcxOpen && !idxOpen) return;
         state.candleScanInFlight = true;
         try {
-            const tasks = [];
+            const taskFactories = [];
             if (mcxOpen) {
-                tasks.push(loadMcxInstrument('GOLDM', true));
-                tasks.push(loadMcxInstrument('SILVERM', true));
+                taskFactories.push(() => loadMcxInstrument('GOLDM', true));
+                taskFactories.push(() => loadMcxInstrument('SILVERM', true));
             }
             if (idxOpen) {
-                tasks.push(loadIndexInstrument('SENSEX', true));
-                tasks.push(loadIndexInstrument('NIFTY', true));
-                tasks.push(loadIndexInstrument('BANKNIFTY', true));
-                for (const meta of NSE_UNIVERSE.slice(0, 5)) {
-                    tasks.push(loadNseStock(meta.symbol, true));
+                taskFactories.push(() => loadIndexInstrument('SENSEX', true));
+                taskFactories.push(() => loadIndexInstrument('NIFTY', true));
+                taskFactories.push(() => loadIndexInstrument('BANKNIFTY', true));
+                for (const meta of NSE_UNIVERSE) {
+                    taskFactories.push(() => loadNseStock(meta.symbol, true));
                 }
             }
-            await Promise.allSettled(tasks);
+            for (let i = 0; i < taskFactories.length; i += 3) {
+                const batch = taskFactories.slice(i, i + 3);
+                await Promise.allSettled(batch.map(fn => fn()));
+                await new Promise(r => setTimeout(r, 25));
+            }
             updateTabCounts();
+            syncAllSignalsToNotifLog();
             if (state.activeTab === 'mcx') renderMcxTab(false);
             else if (state.activeTab === 'index') renderIndexTab(false);
             else if (state.activeTab === 'nse') renderNseScreenerTable();
@@ -3293,6 +3507,18 @@
         ingestExternalSignal,
         getMasterSignals: () => state.masterSignals,
         getOptionChainCache: () => state.ocByIndex,
+        getLiveSpot: (symCode) => {
+            const code = String(symCode || '').toUpperCase().trim();
+            if (!code) return null;
+            const mc = state.liveQuoteByKey?.[`MCX:${code}`]?.price;
+            if (Number.isFinite(Number(mc)) && Number(mc) > 0) return Number(mc);
+            const idx = state.liveQuoteByKey?.[`INDEX:${code}`]?.price;
+            if (Number.isFinite(Number(idx)) && Number(idx) > 0) return Number(idx);
+            const candles = state.candlesByKey?.[`NSE:${code}`] || state.candlesByKey?.[`INDEX:${code}`] || state.candlesByKey?.[`MCX:${code}`];
+            const lastClose = candles && candles.length > 0 ? Number(candles[candles.length - 1]?.close) : NaN;
+            return Number.isFinite(lastClose) && lastClose > 0 ? lastClose : null;
+        },
+        syncAllSignalsToNotifLog,
         exportCsv: exportMasterLogCsv,
         getActiveCandles: () => getActiveCandlesForTab(state.activeTab),
         getState: () => ({

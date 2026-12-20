@@ -124,16 +124,19 @@ async function prefetchMarketSnapshots() {
   try {
     const cache = await caches.open(API_CACHE);
     const savedAt = new Date().toISOString();
-    await Promise.allSettled(
-      BACKGROUND_SNAPSHOT_URLS.map(async (url) => {
-        try {
-          const resp = await fetch(url, { cache: 'no-store' });
-          if (resp && resp.ok) {
-            await cache.put(url, resp.clone());
-          }
-        } catch (_) {}
-      })
-    );
+    for (let i = 0; i < BACKGROUND_SNAPSHOT_URLS.length; i += 2) {
+      const chunk = BACKGROUND_SNAPSHOT_URLS.slice(i, i + 2);
+      await Promise.allSettled(
+        chunk.map(async (url) => {
+          try {
+            const resp = await fetch(url, { cache: 'no-store' });
+            if (resp && resp.ok) {
+              await cache.put(url, resp.clone());
+            }
+          } catch (_) {}
+        })
+      );
+    }
     // Notify open windows that fresh offline snapshots were saved
     const clients = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
     clients.forEach(c => {

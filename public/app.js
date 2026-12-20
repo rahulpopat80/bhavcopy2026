@@ -278,14 +278,24 @@ function startDashboardAfterLogin() {
     // Load Master File from Local Storage after painting UI, then refresh from Cloud in background
     loadMasterOnStartup();
 
+    // Boot background strategy modules immediately after login so Suggestion Windows (OPEN & Hit)
+    // from All-in-One Terminal, AI DIGITAL, AI CHARTS & Candle Chart Basic sync into NOTIFICATION MSG right away
+    setTimeout(() => {
+        try { window.RahulAllInOneTerminal?.init?.(); } catch (_) {}
+        try { window.startBackgroundNotifLedgerScan?.(); } catch (_) {}
+    }, 80);
+
     // Sync & render default NOTIFICATION MSG tab immediately on startup when active
     if (isTabActive('tab-notification-msg')) {
         window.RfTerminalUI?.updateActiveWorkspaceTitle();
         if (typeof window.RfPush?.syncRecentServerSignals === 'function') {
             window.RfPush.syncRecentServerSignals();
         }
+        if (typeof window.syncAllTabSuggestionsToNotifLog === 'function') {
+            window.syncAllTabSuggestionsToNotifLog();
+        }
         if (typeof window.renderNotificationMsgTable === 'function') {
-            window.renderNotificationMsgTable();
+            window.renderNotificationMsgTable({ skipTabSync: true });
         }
         if (typeof window.refreshVisibleNotificationLivePrices === 'function') {
             window.refreshVisibleNotificationLivePrices();
@@ -303,21 +313,26 @@ function startDashboardAfterLogin() {
     }
     if (!liveMarket1sTimer) {
         liveMarket1sTimer = setInterval(() => {
+            if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
             if (typeof fetchLiveMarket1s === 'function') {
                 fetchLiveMarket1s();
             }
         }, 330);
     }
 
-    // Fetch segment indices (Large/Mid/Small Cap leader) every 1s via live NSE/Groww
+    // Fetch segment indices (Large/Mid/Small Cap leader) every 15s via live NSE/Groww (was 1s, which crowded connection pool)
     fetchMarketIndices();
     if (!marketIndicesTimer) {
-        marketIndicesTimer = setInterval(fetchMarketIndices, 1000);
+        marketIndicesTimer = setInterval(() => {
+            if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+            fetchMarketIndices();
+        }, 15000);
     }
 
     // Central 2x/sec (500ms) live price updater for ALL active stock/index tabs (guarded by in-flight flag)
     if (!autoRefreshTimer) {
         autoRefreshTimer = setInterval(async () => {
+            if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
             if (isAutoRefreshInFlight) return;
             isAutoRefreshInFlight = true;
             try {
@@ -407,6 +422,7 @@ function startDashboardAfterLogin() {
     // 2x/sec (500ms) live updater for કોલ પુટ (Call Put) Option Chain & Tickertape Market Mood Index
     if (!callPutTimer) {
         callPutTimer = setInterval(() => {
+            if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
             if (!isTabActive('tab-call-put')) return;
             if (typeof fetchCallPutAndMmiData === 'function') {
                 fetchCallPutAndMmiData(false);
@@ -417,6 +433,7 @@ function startDashboardAfterLogin() {
     // 2x/sec (500ms) live updater for OPTION TIPS (Options CE/PE + Gold/Silver + All NSE + 12 Brokerages)
     if (!optionTipsTimer) {
         optionTipsTimer = setInterval(() => {
+            if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
             if (!isTabActive('tab-option-tips')) return;
             if (typeof window.fetchOptionTipsData === 'function') {
                 window.fetchOptionTipsData(false);
@@ -427,6 +444,7 @@ function startDashboardAfterLogin() {
     // Live 2x/sec (500ms) candle updater for active Candle Chart tab or open Research/Price modals
     if (!candle1sTimer) {
         candle1sTimer = setInterval(() => {
+            if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
             if (typeof refreshVisibleCandles1s === 'function') {
                 refreshVisibleCandles1s();
             }
@@ -1038,8 +1056,14 @@ function initEvents() {
             if (typeof window.RfPush?.syncRecentServerSignals === 'function') {
                 window.RfPush.syncRecentServerSignals();
             }
+            if (typeof window.syncAllTabSuggestionsToNotifLog === 'function') {
+                window.syncAllTabSuggestionsToNotifLog();
+            }
+            if (typeof window.startBackgroundNotifLedgerScan === 'function') {
+                window.startBackgroundNotifLedgerScan();
+            }
             if (typeof window.renderNotificationMsgTable === 'function') {
-                window.renderNotificationMsgTable();
+                window.renderNotificationMsgTable({ skipTabSync: true });
             }
             if (typeof window.refreshVisibleNotificationLivePrices === 'function') {
                 window.refreshVisibleNotificationLivePrices();
@@ -11135,10 +11159,24 @@ function applyCandleChartAnalysisUI(symbol, interval, candles, analysis) {
             }
             setText('cc-signal-score-pill', `Score: ${ts.score >= 0 ? '+' : ''}${ts.score.toFixed(2)} / 7.5`);
             setText('cc-signal-subhead', ts.subheadGu);
-            setText('cc-signal-entry', fmtCandlePrice(ts.entry, symbol));
+            const curInfo = getCandleCurrencyInfo(symbol);
+            const fmtEntryCard = (v) => {
+                if (!Number.isFinite(Number(v))) return '--';
+                if (curInfo.decimals > 2) return fmtCandlePrice(v, symbol);
+                const r = Math.round((Number(v) + 1e-9) * 10) / 10;
+                const d = curInfo.decimals === 0 ? 0 : 2;
+                return `${curInfo.prefix}${r.toLocaleString('en-IN', { minimumFractionDigits: d, maximumFractionDigits: d })}`;
+            };
+            const fmtSlCard = (v) => {
+                if (!Number.isFinite(Number(v))) return '--';
+                if (curInfo.decimals > 2) return fmtCandlePrice(v, symbol);
+                const r = Math.round(Number(v) + 1e-9);
+                return `${curInfo.prefix}${r.toLocaleString('en-IN', { minimumFractionDigits: 0, maximumFractionDigits: 0 })}`;
+            };
+            setText('cc-signal-entry', fmtEntryCard(ts.entry));
             setText('cc-signal-target', `${fmtCandlePrice(ts.target1, symbol)} (${ts.biasSide === 'SELL' ? '-' : '+'}${ts.t1Pct.toFixed(2)}%)`);
             setText('cc-signal-target2', `T2: ${fmtCandlePrice(ts.target2, symbol)}`);
-            setText('cc-signal-sl', `${fmtCandlePrice(ts.stopLoss, symbol)}`);
+            setText('cc-signal-sl', `${fmtSlCard(ts.stopLoss)}`);
             setText('cc-signal-sl-pct', `Risk: ${ts.slPct.toFixed(2)}%`);
             setText('cc-signal-rr', `1 : ${ts.rrRatio.toFixed(2)}`);
             setText('cc-signal-atr', `ATR(14): ${fmtCandlePrice(ts.atr, symbol)}`);

@@ -1,6 +1,10 @@
 // Global Error Logger for UI Debugging
 // FIX: Log errors to console and show a non-blocking toast instead of blocking alert()
 window.onerror = function(message, source, lineno, colno, error) {
+    if (String(message) === 'Script error.' && !source && !lineno && !colno && !error) {
+        console.warn('[App Warning] Ignored masked cross-origin Script error.');
+        return true;
+    }
     console.error('[App Error]', message, source, lineno, colno, error);
     const logConsole = document.getElementById('log-console');
     const processLogContainer = document.getElementById('process-log-container');
@@ -34,6 +38,9 @@ let auth = null;
 try {
     firebase.initializeApp(firebaseConfig);
     db = firebase.firestore();
+    try {
+        db.settings({ experimentalAutoDetectLongPolling: true, merge: true });
+    } catch (_) {}
     if (typeof firebase.auth === 'function') {
         auth = firebase.auth();
     }
@@ -278,14 +285,25 @@ function startDashboardAfterLogin() {
     // Load Master File from Local Storage after painting UI, then refresh from Cloud in background
     loadMasterOnStartup();
 
+    // Boot background strategy modules shortly after first paint so login transition and scrolling stay instant
+    setTimeout(() => {
+        try { window.RahulAllInOneTerminal?.init?.(); } catch (_) {}
+    }, 350);
+    setTimeout(() => {
+        try { window.startBackgroundNotifLedgerScan?.(); } catch (_) {}
+    }, 1100);
+
     // Sync & render default NOTIFICATION MSG tab immediately on startup when active
     if (isTabActive('tab-notification-msg')) {
         window.RfTerminalUI?.updateActiveWorkspaceTitle();
         if (typeof window.RfPush?.syncRecentServerSignals === 'function') {
             window.RfPush.syncRecentServerSignals();
         }
+        if (typeof window.syncAllTabSuggestionsToNotifLog === 'function') {
+            window.syncAllTabSuggestionsToNotifLog();
+        }
         if (typeof window.renderNotificationMsgTable === 'function') {
-            window.renderNotificationMsgTable();
+            window.renderNotificationMsgTable({ skipTabSync: true });
         }
         if (typeof window.refreshVisibleNotificationLivePrices === 'function') {
             window.refreshVisibleNotificationLivePrices();
@@ -303,21 +321,26 @@ function startDashboardAfterLogin() {
     }
     if (!liveMarket1sTimer) {
         liveMarket1sTimer = setInterval(() => {
+            if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
             if (typeof fetchLiveMarket1s === 'function') {
                 fetchLiveMarket1s();
             }
-        }, 330);
+        }, 1200);
     }
 
-    // Fetch segment indices (Large/Mid/Small Cap leader) every 1s via live NSE/Groww
+    // Fetch segment indices (Large/Mid/Small Cap leader) every 15s via live NSE/Groww (was 1s, which crowded connection pool)
     fetchMarketIndices();
     if (!marketIndicesTimer) {
-        marketIndicesTimer = setInterval(fetchMarketIndices, 1000);
+        marketIndicesTimer = setInterval(() => {
+            if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+            fetchMarketIndices();
+        }, 15000);
     }
 
     // Central 2x/sec (500ms) live price updater for ALL active stock/index tabs (guarded by in-flight flag)
     if (!autoRefreshTimer) {
         autoRefreshTimer = setInterval(async () => {
+            if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
             if (isAutoRefreshInFlight) return;
             isAutoRefreshInFlight = true;
             try {
@@ -401,36 +424,39 @@ function startDashboardAfterLogin() {
             } finally {
                 isAutoRefreshInFlight = false;
             }
-        }, 500);
+        }, 1500);
     }
 
-    // 2x/sec (500ms) live updater for કોલ પુટ (Call Put) Option Chain & Tickertape Market Mood Index
+    // 1-second live updater for કોલ પુટ (Call Put) Option Chain & Tickertape Market Mood Index
     if (!callPutTimer) {
         callPutTimer = setInterval(() => {
+            if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
             if (!isTabActive('tab-call-put')) return;
             if (typeof fetchCallPutAndMmiData === 'function') {
                 fetchCallPutAndMmiData(false);
             }
-        }, 500);
+        }, 1000);
     }
 
-    // 2x/sec (500ms) live updater for OPTION TIPS (Options CE/PE + Gold/Silver + All NSE + 12 Brokerages)
+    // 1-second live updater for OPTION TIPS (Options CE/PE + Gold/Silver + All NSE + 12 Brokerages)
     if (!optionTipsTimer) {
         optionTipsTimer = setInterval(() => {
+            if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
             if (!isTabActive('tab-option-tips')) return;
             if (typeof window.fetchOptionTipsData === 'function') {
                 window.fetchOptionTipsData(false);
             }
-        }, 500);
+        }, 1000);
     }
 
     // Live 2x/sec (500ms) candle updater for active Candle Chart tab or open Research/Price modals
     if (!candle1sTimer) {
         candle1sTimer = setInterval(() => {
+            if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
             if (typeof refreshVisibleCandles1s === 'function') {
                 refreshVisibleCandles1s();
             }
-        }, 500);
+        }, 750);
     }
 
     // Immediately hydrate last saved live market snapshot so offline/slow starts show latest prices instantly
@@ -497,13 +523,15 @@ function initEvents() {
             if (typeof fetchLiveMarket1s === 'function') fetchLiveMarket1s(true);
             if (!liveMarket1sTimer) {
                 liveMarket1sTimer = setInterval(() => {
+                    if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
                     if (typeof fetchLiveMarket1s === 'function') fetchLiveMarket1s();
-                }, 380);
+                }, 1000);
             }
             if (!candle1sTimer) {
                 candle1sTimer = setInterval(() => {
+                    if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
                     if (typeof refreshVisibleCandles1s === 'function') refreshVisibleCandles1s();
-                }, 380);
+                }, 750);
             }
         }, 0);
     } else if (isAiChartsDirectMode) {
@@ -530,8 +558,9 @@ function initEvents() {
             if (typeof fetchLiveMarket1s === 'function') fetchLiveMarket1s(true);
             if (!liveMarket1sTimer) {
                 liveMarket1sTimer = setInterval(() => {
+                    if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
                     if (typeof fetchLiveMarket1s === 'function') fetchLiveMarket1s();
-                }, 380);
+                }, 1000);
             }
         }, 0);
     } else if (isAiDigitalDirectMode) {
@@ -558,8 +587,9 @@ function initEvents() {
             if (typeof fetchLiveMarket1s === 'function') fetchLiveMarket1s(true);
             if (!liveMarket1sTimer) {
                 liveMarket1sTimer = setInterval(() => {
+                    if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
                     if (typeof fetchLiveMarket1s === 'function') fetchLiveMarket1s();
-                }, 380);
+                }, 1000);
             }
         }, 0);
     } else if (window.RfAuthAdmin && typeof window.RfAuthAdmin.init === 'function') {
@@ -1038,8 +1068,14 @@ function initEvents() {
             if (typeof window.RfPush?.syncRecentServerSignals === 'function') {
                 window.RfPush.syncRecentServerSignals();
             }
+            if (typeof window.syncAllTabSuggestionsToNotifLog === 'function') {
+                window.syncAllTabSuggestionsToNotifLog();
+            }
+            if (typeof window.startBackgroundNotifLedgerScan === 'function') {
+                window.startBackgroundNotifLedgerScan();
+            }
             if (typeof window.renderNotificationMsgTable === 'function') {
-                window.renderNotificationMsgTable();
+                window.renderNotificationMsgTable({ skipTabSync: true });
             }
             if (typeof window.refreshVisibleNotificationLivePrices === 'function') {
                 window.refreshVisibleNotificationLivePrices();
@@ -1948,14 +1984,20 @@ async function saveMasterToCloud() {
 // Load Master Excel Data from Firestore by assembling chunks in parallel with batched UI-yielding parsing
 // FIX: Download chunks with Promise.all, show progress, parse in batches with yieldToUI(), and support silent background refresh
 async function loadMasterFromCloud(options = {}) {
-    const { isBackgroundRefresh = false, hasLocalCache = false } = options;
+    const { isBackgroundRefresh = false, hasLocalCache = false, retryAttempt = 0 } = options;
 
     if (!db) {
-        console.error("Firestore not initialized");
-        updateCloudSyncUI('error', hasLocalCache ? 'Offline (Local Cache)' : 'Firebase Offline');
+        console.warn("Firestore not initialized");
+        updateCloudSyncUI(hasLocalCache ? 'success' : 'error', hasLocalCache ? 'Offline (Local Cache)' : 'Firebase Offline');
         if (!hasLocalCache) {
             showNotification('Firebase SDK failed to initialize. Check connection or blockers!', 'error');
         }
+        return false;
+    }
+
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        updateCloudSyncUI(hasLocalCache ? 'success' : 'connecting', hasLocalCache ? 'Using Local Cache' : 'Offline Mode');
+        log('Device is offline; using cached Master data until connection returns.', 'warning');
         return false;
     }
 
@@ -2021,23 +2063,42 @@ async function loadMasterFromCloud(options = {}) {
             throw new Error('Loaded empty dataset from cloud');
         }
 
-        // Update application state
+        // Update application state (use O(1) metadata signature instead of blocking the tablet UI thread comparing 5MB JSON strings)
         const filteredCloud = filterMasterForEQOnly(assembledRows);
-        const existingLocalJson = hasLocalCache ? getLocalStorageItem('master_excel_data') : null;
-        const newCloudJson = JSON.stringify(filteredCloud);
-        const isIdenticalToCache = Boolean(existingLocalJson && existingLocalJson === newCloudJson);
+        const cloudSig = `${filename}|${filesize}|${filteredCloud.length}|${filteredCloud[1]?.[0] || ''}|${filteredCloud[filteredCloud.length - 1]?.[0] || ''}`;
+        const existingSig = hasLocalCache ? getLocalStorageItem('master_excel_sig_v1') : null;
+        const isIdenticalToCache = Boolean(existingSig && existingSig === cloudSig);
 
         state.masterData = filteredCloud;
         state.masterSheetName = 'Sheet1';
         
-        // Save to local storage as backup/cache only if changed
+        // Save metadata signature + local backup asynchronously without throwing QuotaExceededError on large sheets
         if (!isIdenticalToCache) {
-            setLocalStorageItem('master_excel_data', newCloudJson);
+            setLocalStorageItem('master_excel_sig_v1', cloudSig);
             setLocalStorageItem('master_excel_sheet_name', state.masterSheetName || 'Sheet1');
             setLocalStorageItem('master_excel_filename', filename);
             setLocalStorageItem('master_excel_filesize', filesize);
-            if (state.latestVolumes) {
-                setLocalStorageItem('latest_volumes', JSON.stringify(Array.from(state.latestVolumes.entries())));
+            if (!window.__rfMasterQuotaExceeded) {
+                const saveSnapshot = () => {
+                    try {
+                        const serialized = JSON.stringify(filteredCloud);
+                        if (serialized.length <= 3500000) {
+                            localStorage.setItem('master_excel_data', serialized);
+                        } else {
+                            window.__rfMasterQuotaExceeded = true;
+                        }
+                        if (state.latestVolumes) {
+                            localStorage.setItem('latest_volumes', JSON.stringify(Array.from(state.latestVolumes.entries())));
+                        }
+                    } catch (_) {
+                        window.__rfMasterQuotaExceeded = true;
+                    }
+                };
+                if (typeof requestIdleCallback === 'function') {
+                    requestIdleCallback(saveSnapshot, { timeout: 2500 });
+                } else {
+                    setTimeout(saveSnapshot, 200);
+                }
             }
         }
 
@@ -2062,7 +2123,11 @@ async function loadMasterFromCloud(options = {}) {
             checkReadyState();
             await yieldToUI();
             autoRenderIfProcessed();
-            populateCompanyDatalist();
+            if (typeof requestIdleCallback === 'function') {
+                requestIdleCallback(() => populateCompanyDatalist(), { timeout: 1500 });
+            } else {
+                setTimeout(() => populateCompanyDatalist(), 150);
+            }
         }
         
         updateCloudSyncUI('success', 'Cloud Synced');
@@ -2071,13 +2136,26 @@ async function loadMasterFromCloud(options = {}) {
         }
         return true;
     } catch (err) {
+        const msg = String(err?.message || err || '');
+        const isOfflineErr = err?.code === 'unavailable' || /offline|could not reach|didn't respond|network/i.test(msg);
+        if (isOfflineErr) {
+            if (retryAttempt === 0 && (typeof navigator === 'undefined' || navigator.onLine !== false)) {
+                log('Firestore backend temporarily unreachable; retrying once...', 'warning');
+                await new Promise(r => setTimeout(r, 2500));
+                return loadMasterFromCloud({ isBackgroundRefresh, hasLocalCache, retryAttempt: 1 });
+            }
+            console.warn('[Firestore] Cloud temporarily offline; continuing with local state:', msg);
+            updateCloudSyncUI(hasLocalCache ? 'success' : 'connecting', hasLocalCache ? 'Using Local Cache' : 'Cloud Offline');
+            log(`Cloud temporarily unreachable: ${msg}`, 'warning');
+            return false;
+        }
         console.error('Error loading from Firestore:', err);
         updateCloudSyncUI(hasLocalCache ? 'success' : 'error', hasLocalCache ? 'Using Local Cache' : 'Load Failed');
         const logContainer = document.getElementById('process-log-container');
         if (logContainer && !hasLocalCache) logContainer.classList.remove('hidden');
-        log(`Cloud load failed: ${err.message}`, 'error');
+        log(`Cloud load failed: ${msg}`, 'error');
         if (!hasLocalCache) {
-            showNotification(`Cloud load failed: ${err.message}`, 'error');
+            showNotification(`Cloud load failed: ${msg}`, 'error');
         }
         return false;
     }
@@ -7199,8 +7277,7 @@ function renderGlobalIndicesRows(tbody, items, isCachedFallback = false, cachedT
                     if (Number.isFinite(prevPrice) && prevPrice !== priceNum) {
                         const cls = priceNum > prevPrice ? 'gi-tick-up' : 'gi-tick-down';
                         priceCell.classList.remove('gi-tick-up', 'gi-tick-down');
-                        void priceCell.offsetWidth;
-                        priceCell.classList.add(cls);
+                        requestAnimationFrame(() => priceCell.classList.add(cls));
                     }
                 }
                 if (chgCell) {
@@ -8463,24 +8540,32 @@ function updateTickerPair(valId, chgId, item, opts = {}) {
 
     if (valEl) {
         const prevP = Number(valEl.dataset.prevTickPrice);
-        valEl.textContent = `${prefix}${price.toLocaleString('en-IN', {
+        const nextText = `${prefix}${price.toLocaleString('en-IN', {
             minimumFractionDigits: decimals,
             maximumFractionDigits: decimals
         })}`;
-        valEl.dataset.prevTickPrice = String(price);
-        if (Number.isFinite(prevP) && Math.abs(price - prevP) > 1e-6) {
-            valEl.classList.remove('rf-ribbon-tick-up', 'rf-ribbon-tick-down');
-            void valEl.offsetWidth;
-            valEl.classList.add(price > prevP ? 'rf-ribbon-tick-up' : 'rf-ribbon-tick-down');
+        if (valEl.textContent !== nextText) {
+            valEl.textContent = nextText;
+            valEl.dataset.prevTickPrice = String(price);
+            if (Number.isFinite(prevP) && Math.abs(price - prevP) > 1e-6) {
+                valEl.classList.remove('rf-ribbon-tick-up', 'rf-ribbon-tick-down');
+                requestAnimationFrame(() => valEl.classList.add(price > prevP ? 'rf-ribbon-tick-up' : 'rf-ribbon-tick-down'));
+            }
         }
     }
     if (chgEl) {
         const sign = change >= 0 ? '+' : '';
-        chgEl.textContent = `${sign}${change.toLocaleString('en-IN', {
+        const nextChgText = `${sign}${change.toLocaleString('en-IN', {
             minimumFractionDigits: decimals,
             maximumFractionDigits: decimals
         })} (${sign}${pct.toFixed(2)}%)`;
-        chgEl.style.color = change >= 0 ? 'var(--success-color)' : 'var(--danger-color)';
+        if (chgEl.textContent !== nextChgText) {
+            chgEl.textContent = nextChgText;
+        }
+        const nextColor = change >= 0 ? 'var(--success-color)' : 'var(--danger-color)';
+        if (chgEl.style.color !== nextColor) {
+            chgEl.style.color = nextColor;
+        }
     }
 }
 
@@ -11135,10 +11220,24 @@ function applyCandleChartAnalysisUI(symbol, interval, candles, analysis) {
             }
             setText('cc-signal-score-pill', `Score: ${ts.score >= 0 ? '+' : ''}${ts.score.toFixed(2)} / 7.5`);
             setText('cc-signal-subhead', ts.subheadGu);
-            setText('cc-signal-entry', fmtCandlePrice(ts.entry, symbol));
+            const curInfo = getCandleCurrencyInfo(symbol);
+            const fmtEntryCard = (v) => {
+                if (!Number.isFinite(Number(v))) return '--';
+                if (curInfo.decimals > 2) return fmtCandlePrice(v, symbol);
+                const r = Math.round((Number(v) + 1e-9) * 10) / 10;
+                const d = curInfo.decimals === 0 ? 0 : 2;
+                return `${curInfo.prefix}${r.toLocaleString('en-IN', { minimumFractionDigits: d, maximumFractionDigits: d })}`;
+            };
+            const fmtSlCard = (v) => {
+                if (!Number.isFinite(Number(v))) return '--';
+                if (curInfo.decimals > 2) return fmtCandlePrice(v, symbol);
+                const r = Math.round(Number(v) + 1e-9);
+                return `${curInfo.prefix}${r.toLocaleString('en-IN', { minimumFractionDigits: 0, maximumFractionDigits: 0 })}`;
+            };
+            setText('cc-signal-entry', fmtEntryCard(ts.entry));
             setText('cc-signal-target', `${fmtCandlePrice(ts.target1, symbol)} (${ts.biasSide === 'SELL' ? '-' : '+'}${ts.t1Pct.toFixed(2)}%)`);
             setText('cc-signal-target2', `T2: ${fmtCandlePrice(ts.target2, symbol)}`);
-            setText('cc-signal-sl', `${fmtCandlePrice(ts.stopLoss, symbol)}`);
+            setText('cc-signal-sl', `${fmtSlCard(ts.stopLoss)}`);
             setText('cc-signal-sl-pct', `Risk: ${ts.slPct.toFixed(2)}%`);
             setText('cc-signal-rr', `1 : ${ts.rrRatio.toFixed(2)}`);
             setText('cc-signal-atr', `ATR(14): ${fmtCandlePrice(ts.atr, symbol)}`);

@@ -25,7 +25,7 @@ export const DEFAULT_MESSAGING_SENDER_ID = '251768362463';
 
 const PUSH_DEVICES_COLLECTION = 'push_devices';
 const PUSH_DISPATCHED_COLLECTION = 'push_dispatched_signals';
-const MONITOR_INTERVAL_MS = 60 * 1000; // Scan real 5m exchange candles every 60s
+const MONITOR_INTERVAL_MS = 10 * 1000; // Fast 10s scan for rapid live signal delivery
 const MAX_DISPATCH_MEMORY = 1500;
 
 const SEED_ADMIN_EMAILS = new Set([
@@ -169,6 +169,31 @@ function fmtPrice(val) {
   });
 }
 
+function fmtEntry010(val) {
+  if (val === null || val === undefined || val === '') return '--';
+  const cleaned = typeof val === 'string' ? val.replace(/[₹,\s]/g, '').trim() : val;
+  if (!cleaned && cleaned !== 0) return '--';
+  const n = Number(cleaned);
+  if (!Number.isFinite(n)) return '--';
+  const r = Math.round((n + 1e-9) * 10) / 10;
+  return r.toLocaleString('en-IN', {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2
+  });
+}
+
+function fmtSlInt(val) {
+  if (val === null || val === undefined || val === '') return '--';
+  const cleaned = typeof val === 'string' ? val.replace(/[₹,\s]/g, '').trim() : val;
+  if (!cleaned && cleaned !== 0) return '--';
+  const n = Number(cleaned);
+  if (!Number.isFinite(n)) return '--';
+  return Math.round(n + 1e-9).toLocaleString('en-IN', {
+    minimumFractionDigits: 0,
+    maximumFractionDigits: 0
+  });
+}
+
 function inferCallPutSide(s) {
   const explicit = String(s.optType || '').toUpperCase().trim();
   if (explicit === 'CE' || explicit === 'PE') return explicit;
@@ -202,14 +227,43 @@ function isExpiryTodayIstPush(rawStr, nowMs = Date.now()) {
   return expIso === todayIso;
 }
 
+function resolvePushTabLabel(s) {
+  const probe = String(s.moduleName || s.source || s.module || s.tabId || 'TERMINAL').toLowerCase().trim();
+  if (probe.includes('candle') || probe.includes('ccb') || probe.includes('basic')) return 'CANDLE CHART BASIC';
+  if (probe.includes('chart') || probe.includes('aic')) return 'AI CHARTS';
+  if (probe.includes('digital') || probe.includes('aid')) return 'AI DIGITAL';
+  return 'ALL-IN-ONE TERMINAL';
+}
+
 function buildDisplayScriptWithExpiry(s) {
-  const baseContract = String(s.contractLabel || s.scriptName || s.symbol || s.symbolCode || 'Signal').trim();
-  const expToken = String(s.expiryToken || s.expiryTag || '').trim();
+  let baseContract = String(s.contractLabel || s.scriptName || s.symbol || s.symbolCode || 'Signal').trim();
+  const expToken = String(s.expiryToken || s.expiryTag || '').trim().toUpperCase();
+  const hasExpToday = /\|\s*EXP\.?\s*TODAY\b/i.test(baseContract) || /\bEXP\.?\s*TODAY\b/i.test(baseContract);
+  baseContract = baseContract.replace(/\s*\|\s*EXP\.?\s*TODAY\b/gi, '').replace(/\s+\bEXP\.?\s*TODAY\b/gi, '').trim();
+
   let out = baseContract;
-  if (expToken && !baseContract.toUpperCase().includes(expToken.toUpperCase())) {
-    out = `${baseContract} (${expToken})`;
+  if (expToken && !out.toUpperCase().includes(expToken)) {
+    const lotM = out.match(/\s*\(\s*LOT\s*=\s*\d+\s*\)\s*$/i);
+    if (lotM) {
+      out = `${out.slice(0, lotM.index).trim()} ${expToken} ${lotM[0].trim()}`;
+    } else {
+      out = `${out} ${expToken}`.trim();
+    }
   }
-  if (isExpiryTodayIstPush(expToken || out) && !/EXP\.?\s*TODAY/i.test(out)) {
+  out = out.replace(/\(\s*LOT\s*=\s*(\d+)\s*\)/gi, (_, n) => `(LOT=${n})`);
+  if (!/\(LOT=\d+\)/.test(out)) {
+    const isSpotOnly = Boolean(s.isOptionPremium === false && !/\b(?:CE|PE)\b/i.test(out));
+    if (!isSpotOnly) {
+      let lotNum = Number(s.lotSize || 0);
+      if ((!Number.isFinite(lotNum) || lotNum <= 0) && aioEngine && typeof aioEngine.resolveOptionLotSize === 'function') {
+        lotNum = aioEngine.resolveOptionLotSize(s.symbolCode || s.symbol || out);
+      }
+      if (Number.isFinite(lotNum) && lotNum > 0) {
+        out = `${out} (LOT=${Math.round(lotNum)})`;
+      }
+    }
+  }
+  if ((hasExpToday || isExpiryTodayIstPush(expToken || out)) && !/EXP\.?\s*TODAY/i.test(out)) {
     out = `${out} | Exp. Today`;
   }
   return out;
@@ -220,28 +274,29 @@ export function buildSignalPushPayload(signal, eventType = 'NEW', baseUrl = '') 
   const ev = String(eventType || 'NEW').toUpperCase();
   const optSide = inferCallPutSide(s);
   const script = buildDisplayScriptWithExpiry(s);
+  const tabLabel = resolvePushTabLabel(s);
   const mod = String(s.module || s.source || 'TERMINAL').toUpperCase();
   const status = String(s.status || 'RUNNING').toUpperCase();
   const dir = optSide === 'PE'
     ? 'BUY PUT (PE)'
     : (optSide === 'CE' ? 'BUY CALL (CE)' : String(s.actionLabel || s.direction || 'ALERT'));
 
-  let title = `${dir}: ${script}`;
-  let body = `Entry ₹${fmtPrice(s.entry)} · Tgt1 ₹${fmtPrice(s.tgt1)} · Tgt2 ₹${fmtPrice(s.tgt2)} · SL ₹${fmtPrice(s.sl1)}`;
+  const slVal = s.sl ?? s.sl1 ?? s.sl2;
+  let title = `${dir} : ${script} (${tabLabel})`;
+  let body = `Entry ₹${fmtEntry010(s.entry)} · Tgt1 ₹${fmtPrice(s.tgt1)} · Tgt2 ₹${fmtPrice(s.tgt2)} · SL ₹${fmtSlInt(slVal)}`;
 
   const resProbe = `${status} ${String(s.resultText || '').toUpperCase()}`;
   const isTargetHit = Boolean(s.tgt2Hit || Number(s.targetHitLevel) >= 1 || resProbe.includes('TGT') || resProbe.includes('TARGET'));
-  const isSlHit = Boolean(s.sl2Hit || Number(s.slHitLevel) >= 1 || /\bSL\b|SL_HIT|STOP\s*LOSS/.test(resProbe));
+  const isSlHit = Boolean(s.sl2Hit || s.sl1Hit || Number(s.slHitLevel) >= 1 || /\bSL\b|SL_HIT|STOP\s*LOSS/.test(resProbe));
 
   if (ev === 'STATUS' || isTargetHit || isSlHit) {
     if (isTargetHit) {
       const isTgt2 = Boolean(s.tgt2Hit || Number(s.targetHitLevel) >= 2 || /\b(?:TGT|TARGET)\s*2\b/.test(resProbe));
-      title = `${isTgt2 ? 'TGT 2 HIT' : 'TGT 1 HIT'} : ${script}`;
-      body = `LTP ₹${fmtPrice(s.liveLtp ?? s.entry)} · Entry ₹${fmtPrice(s.entry)} · ${mod}`;
+      title = `${isTgt2 ? 'TGT 2 HIT' : 'TGT 1 HIT'} : ${script} (${tabLabel})`;
+      body = `LTP ₹${fmtPrice(s.liveLtp ?? s.entry)} · Entry ₹${fmtEntry010(s.entry)} · ${mod}`;
     } else if (isSlHit) {
-      const isSl2 = Boolean(s.sl2Hit || Number(s.slHitLevel) >= 2 || /\b(?:SL|STOP\s*LOSS)\s*2\b/.test(resProbe));
-      title = `${isSl2 ? 'SL 2 HIT' : 'SL 1 HIT'} : ${script}`;
-      body = `LTP ₹${fmtPrice(s.liveLtp ?? s.entry)} · Entry ₹${fmtPrice(s.entry)} · ${mod}`;
+      title = `SL HIT : ${script} (${tabLabel})`;
+      body = `LTP ₹${fmtPrice(s.liveLtp ?? s.entry)} · Entry ₹${fmtEntry010(s.entry)} · ${mod}`;
     }
   } else if (s.possibilityPct) {
     body += ` · AI ${Math.round(Number(s.possibilityPct))}%`;
@@ -302,12 +357,21 @@ export function buildSignalPushPayload(signal, eventType = 'NEW', baseUrl = '') 
       openFs: '1',
       status,
       resultText: String(s.resultText || ''),
-      entry: String(s.entry ?? ''),
+      entry: (() => {
+        const rawN = Number(String(s.entry ?? '').replace(/[₹,\s]/g, ''));
+        return Number.isFinite(rawN) && rawN > 0 ? String(Math.round((rawN + 1e-9) * 10) / 10) : String(s.entry ?? '');
+      })(),
       liveLtp: String(s.liveLtp ?? s.entry ?? ''),
       tgt1: String(s.tgt1 ?? s.target1 ?? ''),
       tgt2: String(s.tgt2 ?? s.target2 ?? ''),
-      sl1: String(s.sl1 ?? ''),
-      sl2: String(s.sl2 ?? ''),
+      sl1: (() => {
+        const rawN = Number(String(slVal ?? '').replace(/[₹,\s]/g, ''));
+        return Number.isFinite(rawN) && rawN > 0 ? String(Math.round(rawN + 1e-9)) : String(slVal ?? '');
+      })(),
+      sl2: (() => {
+        const rawN = Number(String(slVal ?? '').replace(/[₹,\s]/g, ''));
+        return Number.isFinite(rawN) && rawN > 0 ? String(Math.round(rawN + 1e-9)) : String(slVal ?? '');
+      })(),
       pointsTargeted: String(s.pointsTargeted ?? ''),
       possibilityPct: String(s.possibilityPct ?? ''),
       decimals: String(s.decimals ?? s.optDecimals ?? ''),
@@ -947,10 +1011,10 @@ async function runAutonomousSignalScanCycle() {
 
 export function startBackgroundSignalMonitor() {
   if (monitorTimer) return;
-  // Delay initial baseline seed by 12s so HTTP startup stays instantaneous
+  // Delay initial baseline seed briefly (2s) so HTTP startup stays instantaneous
   setTimeout(() => {
     runAutonomousSignalScanCycle().catch(() => {});
-  }, 12000);
+  }, 2000);
   monitorTimer = setInterval(() => {
     runAutonomousSignalScanCycle().catch(() => {});
   }, MONITOR_INTERVAL_MS);

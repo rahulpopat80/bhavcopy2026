@@ -131,8 +131,8 @@
             aic_sig_pts_targeted: 'Points Targeted',
             aic_sig_tgt1: 'Tgt 1',
             aic_sig_tgt2: 'Tgt 2',
-            aic_sig_sl1: 'Sl 1',
-            aic_sig_sl2: 'Sl 2',
+            aic_sig_sl1: 'Stop Loss',
+            aic_sig_sl2: 'Stop Loss',
             aic_sig_results: 'Results',
             aic_pts_unit: 'pts',
             aic_sig_atm_call: 'ATM CALL',
@@ -303,8 +303,8 @@
             aic_sig_pts_targeted: 'ટાર્ગેટ પોઈન્ટ',
             aic_sig_tgt1: 'ટાર્ગેટ 1',
             aic_sig_tgt2: 'ટાર્ગેટ 2',
-            aic_sig_sl1: 'SL 1',
-            aic_sig_sl2: 'SL 2',
+            aic_sig_sl1: 'સ્ટોપલોસ',
+            aic_sig_sl2: 'સ્ટોપલોસ',
             aic_sig_results: 'પરિણામ',
             aic_pts_unit: 'પોઈન્ટ',
             aic_sig_atm_call: 'ATM કોલ',
@@ -882,7 +882,7 @@
     let scheduledPass = null;
 
     const SKIP_TAGS = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'CODE', 'PRE', 'TEXTAREA', 'CANVAS', 'SVG', 'DATALIST']);
-    const SKIP_SELECTOR = '.no-i18n, [data-i18n-skip="1"], .index-label, .index-val, .index-chg, .rf-lang-switch, .sym-cell, .stock-symbol, .ticker-symbol, .oc-strike-cell, .aic-ticker-sym';
+    const SKIP_SELECTOR = '.no-i18n, [data-i18n-skip="1"], .index-label, .index-val, .index-chg, .rf-lang-switch, .sym-cell, .stock-symbol, .ticker-symbol, .oc-strike-cell, .aic-ticker-sym, #rf-net-health-beacon, .tv-lightweight-charts, .rf-st72-arrows-svg, .notif-pl-val, .aid-ltp-val, .live-price-cell, .live-price-cell-results, .morning-live-cell, .advice-live-cell, .oc-ltp-cell';
 
     function shouldSkipElement(el) {
         if (!el || el.nodeType !== 1) return true;
@@ -929,9 +929,11 @@
             cur = walker.nextNode();
         }
 
-        // 2. Attributes (placeholder, title) on non-data-i18n-placeholder elements
+        // 2. Attributes (placeholder, title) on non-data-i18n-placeholder elements (skip querySelectorAll on leaf elements!)
         const elems = rootNode.nodeType === 1
-            ? [rootNode, ...rootNode.querySelectorAll('input[placeholder], textarea[placeholder], [title]')]
+            ? (rootNode.childElementCount > 0
+                ? [rootNode, ...rootNode.querySelectorAll('input[placeholder], textarea[placeholder], [title]')]
+                : [rootNode])
             : [];
         for (let i = 0; i < elems.length; i++) {
             const el = elems[i];
@@ -1004,46 +1006,53 @@
             return;
         }
         if (observer) return;
+        let pendingDirty = new Set();
         observer = new MutationObserver((mutations) => {
             if (isApplyingDom || currentLang !== 'gu') return;
-            const dirtyNodes = new Set();
             for (let i = 0; i < mutations.length; i++) {
                 const m = mutations[i];
                 if (m.type === 'childList') {
                     for (let j = 0; j < m.addedNodes.length; j++) {
                         const n = m.addedNodes[j];
-                        if (n.nodeType === 1) dirtyNodes.add(n);
-                        else if (n.nodeType === 3 && n.parentElement) dirtyNodes.add(n.parentElement);
+                        if (n.nodeType === 1) {
+                            if (!shouldSkipElement(n)) pendingDirty.add(n);
+                        } else if (n.nodeType === 3 && n.parentElement) {
+                            const val = n.nodeValue || '';
+                            if (/[A-Za-z]{2,}/.test(val) && !shouldSkipElement(n.parentElement)) {
+                                pendingDirty.add(n.parentElement);
+                            }
+                        }
                     }
                 } else if (m.type === 'characterData' && m.target && m.target.parentElement) {
+                    const val = m.target.nodeValue || '';
+                    if (!/[A-Za-z]{2,}/.test(val)) continue;
                     const parent = m.target.parentElement;
                     if (!shouldSkipElement(parent)) {
-                        // Dynamic update changed text node content -> update source baseline
-                        const val = m.target.nodeValue || '';
-                        if (/[A-Za-z]/.test(val)) {
-                            originalTextMap.set(m.target, val);
-                            dirtyNodes.add(parent);
-                        }
+                        originalTextMap.set(m.target, val);
+                        pendingDirty.add(parent);
                     }
                 }
             }
-            if (dirtyNodes.size === 0) return;
-            if (scheduledPass) return;
+            if (pendingDirty.size === 0 || scheduledPass) return;
             const run = () => {
                 scheduledPass = null;
-                if (currentLang !== 'gu') return;
+                if (currentLang !== 'gu') {
+                    pendingDirty.clear();
+                    return;
+                }
+                const batch = Array.from(pendingDirty);
+                pendingDirty.clear();
                 isApplyingDom = true;
                 try {
-                    dirtyNodes.forEach(node => {
-                        if (node.isConnected) walkAndTranslateSubtree(node, 'gu');
-                    });
+                    for (let i = 0; i < batch.length; i++) {
+                        const node = batch[i];
+                        if (node && node.isConnected) walkAndTranslateSubtree(node, 'gu');
+                    }
                 } finally {
                     isApplyingDom = false;
                 }
             };
-            scheduledPass = typeof requestAnimationFrame === 'function'
-                ? requestAnimationFrame(run)
-                : setTimeout(run, 16);
+            scheduledPass = setTimeout(run, 150);
         });
         observer.observe(document.body, {
             childList: true,

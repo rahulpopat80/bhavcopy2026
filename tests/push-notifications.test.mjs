@@ -74,7 +74,7 @@ test('buildSignalPushPayload builds high-priority FCM payloads for NEW signals a
     possibilityPct: 86
   }, 'NEW', 'https://example.app');
 
-  assert.equal(newPayload.title, 'BUY PUT (PE): GOLDM 29DEC2026 126000 PE');
+  assert.equal(newPayload.title, 'BUY PUT (PE) : GOLDM 29DEC2026 126000 PE (LOT=10) (ALL-IN-ONE TERMINAL)');
   assert.equal(newPayload.webpush.headers.Urgency, 'high');
   assert.equal(newPayload.android.priority, 'high');
   assert.equal(newPayload.apns.headers['apns-priority'], '10');
@@ -93,7 +93,7 @@ test('buildSignalPushPayload builds high-priority FCM payloads for NEW signals a
     status: 'TGT 1 HIT'
   }, 'STATUS');
 
-  assert.equal(tgtPayload.title, 'TGT 1 HIT : GOLDM 29DEC2026 126000 PE');
+  assert.equal(tgtPayload.title, 'TGT 1 HIT : GOLDM 29DEC2026 126000 PE (LOT=10) (ALL-IN-ONE TERMINAL)');
   assert.ok(tgtPayload.body.includes('3,060'));
 
   const tgt2Payload = buildSignalPushPayload({
@@ -107,7 +107,7 @@ test('buildSignalPushPayload builds high-priority FCM payloads for NEW signals a
     liveLtp: 68.0,
     status: 'TGT 2 HIT'
   }, 'STATUS');
-  assert.equal(tgt2Payload.title, 'TGT 2 HIT : INFY 29DEC2026 1174 PE (Lot = 400)');
+  assert.equal(tgt2Payload.title, 'TGT 2 HIT : INFY 29DEC2026 1174 PE (LOT=400) (ALL-IN-ONE TERMINAL)');
 
   const sl2Payload = buildSignalPushPayload({
     id: 'NSE_INFY_1734190900',
@@ -120,7 +120,7 @@ test('buildSignalPushPayload builds high-priority FCM payloads for NEW signals a
     liveLtp: 24.0,
     status: 'SL 2 HIT'
   }, 'STATUS');
-  assert.equal(sl2Payload.title, 'SL 2 HIT : INFY 29DEC2026 1174 PE (Lot = 400)');
+  assert.equal(sl2Payload.title, 'SL HIT : INFY 29DEC2026 1174 PE (LOT=400) (ALL-IN-ONE TERMINAL)');
 });
 
 test('shouldDispatchSignalPush skips historical pre-boot signals, prevents duplicates, and allows TGT/SL updates', () => {
@@ -235,13 +235,14 @@ test('buildSignalPushPayload routes AI CHARTS / AI DIGITAL / Candle Chart Basic 
     status: 'ACTIVE'
   }, 'NEW', 'https://finance.rahulpopat.in');
 
+  assert.equal(ccbPayload.title, 'BUY CALL (CE) : NIFTY 25,900 CE 15DEC2026 (LOT=75) (CANDLE CHART BASIC)');
   assert.equal(ccbPayload.data.tabTarget, 'ai-digital-list');
   assert.equal(ccbPayload.data.source, 'candle_chart_basic');
   assert.equal(ccbPayload.data.expiryTag, '15DEC2026');
-  assert.equal(ccbPayload.data.sl2, '112.4');
+  assert.equal(ccbPayload.data.sl2, '132');
   assert.equal(ccbPayload.url, '/?tab=ai-digital-list&src=candle_chart_basic&sym=NIFTY&openFs=1&sigId=CCB_NIFTY_1&tf=5m');
 
-  // Verify MARUTI notification with pre-formatted rupee strings ('₹290') formats Entry cleanly (never ₹--) and appends expiry
+  // Verify MARUTI notification with pre-formatted rupee strings ('₹290') formats Entry cleanly (never ₹--) and appends expiry + tab
   const marutiPayload = buildSignalPushPayload({
     id: 'AIC_MARUTI_1734192000',
     source: 'ai_charts',
@@ -256,8 +257,8 @@ test('buildSignalPushPayload routes AI CHARTS / AI DIGITAL / Candle Chart Basic 
     tgt1: '₹290',
     status: 'TGT 1 HIT'
   }, 'STATUS', 'https://finance.rahulpopat.in');
-  assert.equal(marutiPayload.title, 'TGT 1 HIT : MARUTI 12,500 CE (29DEC2026)');
-  assert.equal(marutiPayload.body, 'LTP ₹290 · Entry ₹265 · AI CHARTS');
+  assert.equal(marutiPayload.title, 'TGT 1 HIT : MARUTI 12,500 CE 29DEC2026 (LOT=50) (AI CHARTS)');
+  assert.equal(marutiPayload.body, 'LTP ₹290 · Entry ₹265.00 · AI CHARTS');
   assert.equal(marutiPayload.body.includes('--'), false, 'Formatted rupee strings must NEVER produce Entry ₹--');
   assert.ok(marutiPayload.url.includes('openFs=1'), 'URL must launch fullscreen chart on click');
 
@@ -441,6 +442,7 @@ test('index.html exposes NOTIFICATION MSG table with Entry, Live LTP, Target, St
     'notification-top-performer',
     'notification-module-filters',
     'notification-msg-tbody',
+    'notification-fullscreen-btn',
     'notification-refresh-btn',
     'notification-clear-btn'
   ];
@@ -455,6 +457,7 @@ test('index.html exposes NOTIFICATION MSG table with Entry, Live LTP, Target, St
   assert.ok(notifSection.includes('data-notif-mod="AI CHARTS"'));
   assert.ok(notifSection.includes('(Entry)'));
   assert.ok(notifSection.includes('(Live LTP)'));
+  assert.ok(notifSection.includes('(1 Lot)'));
   assert.ok(notifSection.includes('(Targets)'));
   assert.ok(notifSection.includes('(Stop Loss)'));
   assert.ok(notifSection.includes('(Result)'));

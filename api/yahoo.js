@@ -9,6 +9,8 @@ import { isPriceScaleConsistent, sanitizeCandleSeriesOutliers, resolveInrMetalSc
 
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36';
 const tickMicroCache = new Map();
+const chartMicroCache = new Map();
+const chartInFlight = new Map();
 const prevCloseMetaCache = new Map();
 let nseIndicesCache = { map: null, ts: 0 };
 const mcxExpiryCache = {
@@ -1045,20 +1047,41 @@ export default async function handler(req, res) {
         const snapMetalKey = isGoldMetal ? (isMiniMetal ? 'goldMini' : 'gold') : (isMiniMetal ? 'silverMini' : 'silver');
         const upstreamTarget = isGoldMetal ? 'GC=F' : (isInrMetal ? 'SI=F' : nsSymbol);
         const upstreamRange = rawRange ? String(rawRange).trim() : defaultRange;
-
-        const [response, mcxRes, liveFxRes, liveSnapRes, fastTickRes] = await Promise.all([
-            fetchYahooFromHosts(upstreamTarget, upstreamRange, upstreamInterval, 6000),
-            isInrMetal ? fetchMcxCommodityPrice(mcxSymbolCode).catch(() => null) : Promise.resolve(null),
-            isInrMetal ? fetchTradingViewUsdInr().catch(() => null) : Promise.resolve(null),
-            isInrMetal ? getLiveMarketSnapshot().catch(() => null) : Promise.resolve(null),
-            !isInrMetal ? fetchFastTickForSymbol(nsSymbol).catch(() => null) : Promise.resolve(null)
-        ]);
-
-        if (!response.ok) {
-            return res.status(response.status).json({ error: `Yahoo Finance returned HTTP ${response.status}` });
+        const chartCacheKey = `${nsSymbol}|${requestedInterval}|${upstreamRange}|${requestedExpiry}`;
+        const chartTtlMs = (requestedInterval === '1y' || requestedInterval === '5y') ? 15000 : 3500;
+        const cachedChart = chartMicroCache.get(chartCacheKey);
+        if (cachedChart && (Date.now() - cachedChart.ts) < chartTtlMs) {
+            return res.status(200).json(cachedChart.payload);
         }
 
-        const data = await response.json();
+        let inFlightPromise = chartInFlight.get(chartCacheKey);
+        if (!inFlightPromise) {
+            inFlightPromise = (async () => {
+                const [response, mcxRes, liveFxRes, liveSnapRes, fastTickRes] = await Promise.all([
+                    fetchYahooFromHosts(upstreamTarget, upstreamRange, upstreamInterval, 6000),
+                    isInrMetal ? fetchMcxCommodityPrice(mcxSymbolCode).catch(() => null) : Promise.resolve(null),
+                    isInrMetal ? fetchTradingViewUsdInr().catch(() => null) : Promise.resolve(null),
+                    isInrMetal ? getLiveMarketSnapshot().catch(() => null) : Promise.resolve(null),
+                    !isInrMetal ? fetchFastTickForSymbol(nsSymbol).catch(() => null) : Promise.resolve(null)
+                ]);
+
+                if (!response.ok) {
+                    return { __httpStatus: response.status, error: `Yahoo Finance returned HTTP ${response.status}` };
+                }
+
+                const data = await response.json();
+                return { __httpStatus: 200, data, mcxRes, liveFxRes, liveSnapRes, fastTickRes };
+            })().finally(() => {
+                chartInFlight.delete(chartCacheKey);
+            });
+            chartInFlight.set(chartCacheKey, inFlightPromise);
+        }
+
+        const fetchedPack = await inFlightPromise;
+        if (fetchedPack.__httpStatus !== 200) {
+            return res.status(fetchedPack.__httpStatus).json({ error: fetchedPack.error });
+        }
+        const { data, mcxRes, liveFxRes, liveSnapRes, fastTickRes } = fetchedPack;
         const firstResult = data?.chart?.result?.[0];
         if (firstResult) {
             let candles = extractCleanCandles(firstResult, requestedInterval, upstreamTarget);
@@ -1175,6 +1198,11 @@ export default async function handler(req, res) {
                 ? Math.floor(Date.now() / 1000)
                 : (Number(fastTickRes?.liveTime) || Number(meta.regularMarketTime) || (candles.length > 0 ? candles[candles.length - 1].time : null));
         }
+        if (chartMicroCache.size >= 60) {
+            const oldestKey = chartMicroCache.keys().next().value;
+            if (oldestKey) chartMicroCache.delete(oldestKey);
+        }
+        chartMicroCache.set(chartCacheKey, { ts: Date.now(), payload: data });
         return res.status(200).json(data);
     } catch (error) {
         const status = Number(error?.statusCode);

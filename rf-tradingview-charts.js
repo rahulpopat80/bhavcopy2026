@@ -816,10 +816,13 @@
                     t2: Number((isCallDir ? (entryPrice + t2Pts) : (entryPrice - t2Pts)).toFixed(decDigits))
                 };
             }
-            if (rawRisk <= 0) return null;
+            const minRahulProfitPts = 30;
+            const t1Pts = Number(rawRisk.toFixed(decDigits));
+            if (rawRisk <= 0 || !Number.isFinite(t1Pts) || t1Pts < minRahulProfitPts) return null;
+            const t2Pts = Number((rawRisk * 2).toFixed(decDigits));
             return {
-                t1: Number((isCallDir ? (entryPrice + rawRisk) : (entryPrice - rawRisk)).toFixed(decDigits)),
-                t2: Number((isCallDir ? (entryPrice + rawRisk * 2) : (entryPrice - rawRisk * 2)).toFixed(decDigits))
+                t1: Number((isCallDir ? (entryPrice + t1Pts) : (entryPrice - t1Pts)).toFixed(decDigits)),
+                t2: Number((isCallDir ? (entryPrice + t2Pts) : (entryPrice - t2Pts)).toFixed(decDigits))
             };
         };
 
@@ -1083,7 +1086,7 @@
     function lockHistoricalRahulStamps(symbol, interval, cfg, rawResult, candles) {
         const rahulCfg = cfg?.rahulSetup || {};
         const stCfg = cfg?.supertrend || {};
-        const key = `${String(symbol || '^NSEI').toUpperCase()}|${String(interval || '5m')}|${rahulCfg.signalMode || 'allSupertrend'}|${stCfg.length || 7}|${stCfg.factor || 2}|${rahulCfg.maxCandlePts}|${rahulCfg.startTimeMin}|${rahulCfg.endTimeMin}`;
+        const key = `${String(symbol || '^NSEI').toUpperCase()}|${String(interval || '5m')}|${rahulCfg.signalMode || 'allSupertrend'}|${stCfg.length || 7}|${stCfg.factor || 2}|${rahulCfg.maxCandlePts}|${rahulCfg.startTimeMin}|${rahulCfg.endTimeMin}|min30`;
         let stampMap = lockedRahulStampsCache.get(key);
         if (!stampMap) {
             stampMap = new Map();
@@ -2936,54 +2939,6 @@
         });
     }
 
-    function computeSignalsForLedger(candles, options = {}) {
-        if (!Array.isArray(candles) || candles.length < 30) return [];
-        const signalMode = options.signalMode === 'strict5m' ? 'strict5m' : 'allSupertrend';
-        const indicatorConfig = {
-            ...(options.indicatorConfig || {}),
-            rahulSetup: {
-                enabled: true,
-                signalMode,
-                ...(options.indicatorConfig?.rahulSetup || {})
-            }
-        };
-        const analysis = computeChartAnalysisAndSeries(candles, {
-            symbol: options.symbol,
-            interval: options.interval || '5m',
-            indicatorConfig
-        });
-        const stamps = Array.isArray(analysis?.rahulSetup?.staticStamps)
-            ? analysis.rahulSetup.staticStamps
-            : [];
-        return stamps.map((st) => {
-            const isCall = String(st.type || '').toUpperCase().includes('CALL')
-                || String(st.type || '').toUpperCase().includes('BUY') && !String(st.type || '').toUpperCase().includes('PUT');
-            const entry = Number(st.entry ?? st.price);
-            const t1 = Number(st.t1 ?? st.target ?? entry);
-            const t2 = Number(st.t2 ?? t1);
-            const sl = Number(st.sl ?? entry);
-            const sigSec = Number(st.signalTime || st.time);
-            const status = String(st.status || 'ACTIVE');
-            return {
-                id: String(st.id || `TV_${sigSec}_${isCall ? 'BUY' : 'SELL'}`),
-                sigId: String(st.id || `TV_${sigSec}_${isCall ? 'BUY' : 'SELL'}`),
-                signalTime: sigSec,
-                direction: isCall ? 'BUY' : 'SELL',
-                entry,
-                tgt1: t1,
-                tgt2: t2,
-                sl1: sl,
-                sl2: sl,
-                profitPts: Math.abs(t1 - entry),
-                profitPts2: Math.abs(t2 - entry),
-                status,
-                targetHitLevel: status === 'TARGET_HIT' ? 1 : 0,
-                tgt2Hit: false,
-                confidence: signalMode === 'strict5m' ? 80 : 74
-            };
-        });
-    }
-
     window.RfTvCharts = {
         renderOrUpdateMainChart,
         computeChartAnalysisAndSeries,
@@ -2995,7 +2950,6 @@
         refreshThemes,
         getDefaultConfig,
         calculateRahulsIndicator,
-        computeSignalsForLedger,
         computeStampCardPlacement,
         sanitizeCandlesForTv,
         getTrendLinesForSymbol,

@@ -22,6 +22,18 @@
         return Math.round(n * f) / f;
     }
 
+    function roundEntryPrice010(val) {
+        const n = Number(val);
+        if (!Number.isFinite(n)) return 0;
+        return Math.round((n + 1e-9) * 10) / 10;
+    }
+
+    function roundStopLossInt(val) {
+        const n = Number(val);
+        if (!Number.isFinite(n)) return 0;
+        return Math.round(n + 1e-9);
+    }
+
     function formatInrNum(val, decimals = 2) {
         const n = Number(val);
         if (!Number.isFinite(n)) return '--';
@@ -29,6 +41,18 @@
             minimumFractionDigits: decimals,
             maximumFractionDigits: decimals
         });
+    }
+
+    function formatEntryPrice010(val) {
+        const n = Number(val);
+        if (!Number.isFinite(n)) return '--';
+        return formatInrNum(roundEntryPrice010(n), 2);
+    }
+
+    function formatStopLossInt(val) {
+        const n = Number(val);
+        if (!Number.isFinite(n)) return '--';
+        return formatInrNum(roundStopLossInt(n), 0);
     }
 
     function getIstParts(ms) {
@@ -599,10 +623,10 @@
         rawOptAtr = 12,
         decimals = 2
     } = {}) {
-        const e = Math.max(1, Number(entry) || 100);
+        const e = roundEntryPrice010(Math.max(1, Number(entry) || 100));
         const oa = Math.max(e * 0.03, Number(rawOptAtr) || (e * 0.055));
 
-        let tgt1Pts, tgt2Pts, sl1Dist, sl2Dist;
+        let tgt1Pts, tgt2Pts, slDist;
 
         if (e >= 145) {
             // Standard Index / MCX Option Buyer Zone: strictly 50-70 pts Tgt1, 75-100 pts Tgt2 (20-25m window)
@@ -614,50 +638,47 @@
             const maxT2Cap = Math.min(100, Math.max(tgt1Pts + 24, e * 0.65));
             tgt2Pts = clamp(rawT2, minT2, Math.min(100, maxT2Cap));
 
-            // Positive R:R >= 1.35:1 on Target 1; SL1 ~34-48 pts, SL2 hard-capped at 20% premium risk
-            const minS1 = Math.max(4, e * 0.025);
-            const maxS1 = Math.max(minS1 + 1, Math.min(e * 0.135, tgt1Pts * 0.78));
-            sl1Dist = clamp(Math.min(oa * 0.85, tgt1Pts * 0.72), minS1, maxS1);
-            const minS2 = sl1Dist + Math.max(3, e * 0.02);
-            const maxS2 = Math.max(minS2 + 0.5, e * 0.195);
-            sl2Dist = clamp(Math.max(minS2, tgt1Pts * 0.96), minS2, maxS2);
+            // Positive R:R >= 1.28:1 on Target 1; single Stop Loss hard-capped at 20% premium risk
+            const maxRiskAllowed = Math.max(5, Math.floor(tgt1Pts * 0.78));
+            const minS = Math.min(maxRiskAllowed - 1, Math.max(5, e * 0.06));
+            const maxS = Math.max(minS, Math.min(e * 0.17, maxRiskAllowed));
+            slDist = clamp(Math.min(Math.max(minS, oa * 0.90), maxRiskAllowed), minS, maxS);
         } else if (e >= 80) {
-            // Compact weekly option premium (₹80–₹144): target ~50 pts when realistic, else proportional
-            tgt1Pts = clamp(Math.max(28, oa * 2.1), Math.min(50, e * 0.36), Math.min(58, e * 0.46));
+            // Compact weekly option premium (₹80–₹144) — enforce >= 30 pt Tgt1 for Index/MCX
+            const minCompactT1 = (moduleType === 'INDEX' || moduleType === 'MCX')
+                ? Math.min(50, Math.max(30, e * 0.36))
+                : Math.min(50, e * 0.36);
+            tgt1Pts = clamp(Math.max(30, oa * 2.1), minCompactT1, Math.min(58, e * 0.46));
             tgt2Pts = clamp(Math.max(tgt1Pts + 18, oa * 3.2), tgt1Pts + 15, Math.min(92, e * 0.72));
-            const minS1 = Math.max(2.5, e * 0.04);
-            const maxS1 = Math.max(minS1 + 1, Math.min(e * 0.135, tgt1Pts * 0.78));
-            sl1Dist = clamp(Math.min(oa * 0.82, tgt1Pts * 0.72), minS1, maxS1);
-            const minS2 = sl1Dist + Math.max(2, e * 0.025);
-            const maxS2 = Math.max(minS2 + 0.5, e * 0.195);
-            sl2Dist = clamp(Math.max(minS2, tgt1Pts * 1.02), minS2, maxS2);
+            const maxRiskAllowed = Math.max(4, Math.floor(tgt1Pts * 0.78));
+            const minS = Math.min(maxRiskAllowed - 1, Math.max(4, e * 0.06));
+            const maxS = Math.max(minS, Math.min(e * 0.17, maxRiskAllowed));
+            slDist = clamp(Math.min(Math.max(minS, oa * 0.88), maxRiskAllowed), minS, maxS);
         } else {
-            // Low-premium stock / deep-weekly option (< ₹80): proportional % targets & positive R:R
+            // Low-premium stock / deep-weekly option (< ₹80)
             const minT1 = Math.max(0.4, e * 0.18);
             const maxT1 = Math.max(minT1 + 0.5, Math.min(48, e * 0.44));
             tgt1Pts = clamp(oa * 1.25, minT1, maxT1);
             tgt2Pts = clamp(Math.max(tgt1Pts * 1.65, tgt1Pts + Math.max(0.6, e * 0.12)), tgt1Pts + Math.max(0.5, e * 0.10), Math.min(88, e * 0.80));
-            const minS1 = Math.max(0.10, e * 0.05);
-            const maxS1 = Math.max(minS1 + 0.10, Math.min(e * 0.13, tgt1Pts * 0.76));
-            sl1Dist = clamp(Math.min(oa * 0.75, tgt1Pts * 0.72), minS1, maxS1);
-            const minS2 = Math.min(e * 0.19, sl1Dist + Math.max(0.15, e * 0.03));
-            const maxS2 = e * 0.195;
-            sl2Dist = clamp(Math.max(minS2, Math.min(maxS2, tgt1Pts * 0.95)), minS2, maxS2);
+            const maxRiskAllowed = Math.max(1, tgt1Pts * 0.76);
+            const minS = Math.min(maxRiskAllowed, Math.max(1, e * 0.07));
+            const maxS = Math.max(minS, Math.min(e * 0.18, maxRiskAllowed));
+            slDist = clamp(Math.min(Math.max(minS, oa * 0.82), maxRiskAllowed), minS, maxS);
         }
 
-        const sl2MinFloor = roundTo(e * 0.80, decimals);
-        let sl1 = roundTo(Math.max(sl2MinFloor + Math.max(0.10, e * 0.02), e - sl1Dist), decimals);
-        if (sl1 >= e) sl1 = roundTo(Math.max(0.05, e - Math.max(0.10, e * 0.05)), decimals);
-        let sl2 = roundTo(Math.max(sl2MinFloor, Math.min(sl1 - Math.max(0.10, e * 0.02), e - sl2Dist)), decimals);
-        if (sl2 >= sl1) sl2 = roundTo(Math.max(sl2MinFloor, sl1 - 0.10), decimals);
+        const slMinFloor = Math.max(1, Math.round(e * 0.80));
+        let sl = Math.max(1, roundStopLossInt(Math.max(slMinFloor, e - slDist)));
+        if (sl >= e) sl = Math.max(1, Math.floor(e - 1));
         const tgt1 = roundTo(e + tgt1Pts, decimals);
         const tgt2 = roundTo(Math.max(tgt1 + Math.min(15, Math.max(0.5, e * 0.02)), e + tgt2Pts), decimals);
 
         return {
+            entry: e,
             tgt1,
             tgt2,
-            sl1,
-            sl2,
+            sl,
+            sl1: sl,
+            sl2: sl,
             pointsTargeted: roundTo(Math.abs(tgt1 - e), decimals),
             pointsTgt2: roundTo(Math.abs(tgt2 - e), decimals)
         };
@@ -778,6 +799,18 @@
         return '';
     }
 
+    function getNextActiveWeekdayIso(nowMs, targetDow, closeMin = 930) {
+        const ist = getIstParts(nowMs);
+        const d = new Date(`${ist.dayKey}T00:00:00Z`);
+        const curDow = d.getUTCDay();
+        let addDays = (targetDow - curDow + 7) % 7;
+        if (addDays === 0 && ist.minutesOfDay > closeMin) {
+            addDays = 7;
+        }
+        d.setUTCDate(d.getUTCDate() + addDays);
+        return d.toISOString().slice(0, 10);
+    }
+
     function computeScheduledNearestActiveOptionExpiry(moduleType, symbolCode, nowMs = Date.now()) {
         const mod = String(moduleType || 'INDEX').toUpperCase();
         const sym = String(symbolCode || '').toUpperCase().replace(/\.NS$/i, '').replace(/\s+/g, '');
@@ -796,16 +829,17 @@
             return getLastWeekdayOfMonthIso(nextYear, nextMonth, targetDow);
         }
 
-        // 2) SENSEX: Current-Month Monthly Last-Thursday Expiry (rolls after 15:30 IST)
-        if (sym.includes('SENSEX')) {
-            const thisMonthExp = getLastWeekdayOfMonthIso(curYear, curMonth, 4); // Thursday
-            if (isExpiryDateActiveIst(thisMonthExp, 'INDEX', nowMs)) return thisMonthExp;
-            const nextMonth = curMonth === 12 ? 1 : curMonth + 1;
-            const nextYear = curMonth === 12 ? curYear + 1 : curYear;
-            return getLastWeekdayOfMonthIso(nextYear, nextMonth, 4);
+        // 2) SENSEX: Weekly Thursday Expiry (rolls after 15:30 IST)
+        if (sym.includes('SENSEX') || sym.includes('BSESN')) {
+            return getNextActiveWeekdayIso(nowMs, 4, 930);
         }
 
-        // 3) NIFTY50, BANKNIFTY & NSE F&O Equities: Current-Month Monthly Last-Tuesday Expiry (rolls after 15:30 IST)
+        // 3) NIFTY50: Weekly Tuesday Expiry (e.g. 22DEC2026 -> 29DEC2026 -> 05JAN2027 -> 12JAN2027, rolls after 15:30 IST)
+        if (mod === 'INDEX' && (sym === 'NIFTY' || sym === 'NIFTY50' || sym === '^NSEI' || sym === 'NSEI')) {
+            return getNextActiveWeekdayIso(nowMs, 2, 930);
+        }
+
+        // 4) BANKNIFTY & NSE F&O Equities: Current-Month Monthly Last-Tuesday Expiry (rolls after 15:30 IST)
         const thisMonthExp = getLastWeekdayOfMonthIso(curYear, curMonth, 2); // Tuesday
         if (isExpiryDateActiveIst(thisMonthExp, 'INDEX', nowMs)) return thisMonthExp;
         const nextMonth = curMonth === 12 ? 1 : curMonth + 1;
@@ -814,11 +848,11 @@
     }
 
     /**
-     * Automatically resolves the authentic currently applicable exchange option expiry ISO date (YYYY-MM-DD)
-     * strictly for the CURRENT active month's monthly expiry — NEVER leaking far-month futures dates
-     * like 05JAN2027, 26FEB2027, or 30JUN2027 into option trade suggestions:
-     *  - NIFTY50, BANKNIFTY & NSE F&O Stocks: Current-month NSE last Tuesday (rolls after 15:30 IST)
-     *  - SENSEX: Current-month BSE last Thursday (rolls after 15:30 IST)
+     * Automatically resolves the authentic currently applicable exchange option expiry ISO date (YYYY-MM-DD):
+     *  - NIFTY50: Weekly active Tuesday (or nearest active exchange date in OC; rolls after 15:30 IST)
+     *  - SENSEX: Weekly active Thursday (or nearest active exchange date in OC; rolls after 15:30 IST)
+     *  - BANKNIFTY: Nearest active exchange date in OC (monthly when weekly not listed; rolls after 15:30 IST)
+     *  - NSE F&O Stocks: Current-month NSE last Tuesday (rolls after 15:30 IST)
      *  - MCX GOLDM / SILVERM: Current-month MCX option expiry (rolls after 23:30 IST)
      */
     function resolveCurrentApplicableExpiry(moduleType, symbolCode, expiryOverride = '', ocData = null, nowMs = Date.now()) {
@@ -845,7 +879,9 @@
         }
         const ocActiveIsos = Array.from(ocActiveSet).sort((a, b) => a.localeCompare(b));
         if (ocActiveIsos.length > 0) {
-            // Prefer the current active month's monthly expiry (last expiry in the active month)
+            if (mod === 'INDEX') {
+                return ocActiveIsos[0];
+            }
             const sameMonth = ocActiveIsos.filter(iso => iso.slice(0, 7) === scheduledMonth);
             if (sameMonth.length > 0) {
                 const monthlyOcIso = sameMonth[sameMonth.length - 1];
@@ -855,9 +891,12 @@
             }
         }
 
-        // 2) Optional non-MCX override ONLY if it matches the current active monthly expiry
+        // 2) Optional non-MCX override ONLY if it matches near-term active expiry (prevent far futures leakage)
         const overrideIso = parseAnyExpiryToIso(expiryOverride);
         if (mod !== 'MCX' && overrideIso && isExpiryDateActiveIst(overrideIso, mod, nowMs)) {
+            if (mod === 'INDEX' && Math.abs(Date.parse(overrideIso) - Date.parse(scheduledIso)) <= 10 * 86400000) {
+                return overrideIso;
+            }
             if (overrideIso.slice(0, 7) === scheduledMonth && (overrideIso >= scheduledIso || Math.abs(Date.parse(overrideIso) - Date.parse(scheduledIso)) <= 3 * 86400000)) {
                 return overrideIso;
             }
@@ -1460,17 +1499,16 @@
     // =========================================================================
     function isTerminalLockedStatus(status) {
         const s = String(status || 'RUNNING').toUpperCase();
-        return s === 'SL 1 HIT' || s === 'SL 2 HIT' || s === 'TGT 2 HIT';
+        return s === 'SL HIT' || s === 'SL 1 HIT' || s === 'SL 2 HIT' || s === 'TGT 2 HIT';
     }
 
-    function evaluateSignalOutcomeFromCandles(signal, candles, signalIndex, currentLiveLtp = null) {
+    function evaluateSignalOutcomeFromCandles(signal, candles, signalIndex, currentLiveLtp = null, opts = {}) {
         if (!signal) return signal;
         const isBuySide = signal.direction === 'BUY' || signal.isOptionPremium === true;
         const entry = Number(signal.entry);
         const tgt1 = Number(signal.tgt1);
         const tgt2 = Number(signal.tgt2);
-        const sl1 = Number(signal.sl1);
-        const sl2 = Number(signal.sl2);
+        const sl = Number(signal.sl ?? signal.sl1 ?? signal.sl2);
 
         let status = 'RUNNING';
         let outcomeCandleTime = null;
@@ -1481,10 +1519,19 @@
         const isOpt = Boolean(signal.isOptionPremium);
         const spotEntry = Number(signal.spotEntry || entry);
         const optDelta = isOpt ? (signal.optType === 'PE' ? -0.52 : 0.52) : 1;
+        const modUp = String(signal.module || 'INDEX').toUpperCase();
+        const skipPostCloseOptBars = Boolean(isOpt && modUp !== 'MCX' && opts.skipPostCloseBars !== false);
+        const getBarIstMins = (sec) => {
+            const n = Number(sec);
+            if (!Number.isFinite(n) || n <= 1e8) return -1;
+            const d = new Date((n * 1000) + 5.5 * 3600 * 1000);
+            return d.getUTCHours() * 60 + d.getUTCMinutes();
+        };
 
         for (let i = signalIndex + 1; i < candles.length; i++) {
             const c = candles[i];
             if (!c) continue;
+            if (skipPostCloseOptBars && getBarIstMins(c.time) >= 930) continue;
             let hiVal, loVal;
             if (isOpt) {
                 const pHigh = entry + (Number(c.high) - spotEntry) * optDelta;
@@ -1499,19 +1546,11 @@
             if (isBuySide) {
                 if (status === 'RUNNING') {
                     // Conservative institutional ordering: check SL trigger first; once SL hits, trade is OVER & LOCKED
-                    if (loVal <= sl2) {
-                        status = 'SL 2 HIT';
+                    if (Number.isFinite(sl) && loVal <= sl) {
+                        status = 'SL HIT';
                         outcomeLabel = 'SL HIT';
                         outcomeCandleTime = c.time;
-                        outcomePrice = isOpt ? Number(c.close) : sl2;
-                        resultLocked = true;
-                        break;
-                    }
-                    if (loVal <= sl1) {
-                        status = 'SL 1 HIT';
-                        outcomeLabel = 'SL HIT';
-                        outcomeCandleTime = c.time;
-                        outcomePrice = isOpt ? Number(c.close) : sl1;
+                        outcomePrice = isOpt ? Number(c.close) : sl;
                         resultLocked = true;
                         break;
                     }
@@ -1547,19 +1586,11 @@
                 }
             } else {
                 if (status === 'RUNNING') {
-                    if (hiVal >= sl2) {
-                        status = 'SL 2 HIT';
+                    if (Number.isFinite(sl) && hiVal >= sl) {
+                        status = 'SL HIT';
                         outcomeLabel = 'SL HIT';
                         outcomeCandleTime = c.time;
-                        outcomePrice = sl2;
-                        resultLocked = true;
-                        break;
-                    }
-                    if (hiVal >= sl1) {
-                        status = 'SL 1 HIT';
-                        outcomeLabel = 'SL HIT';
-                        outcomeCandleTime = c.time;
-                        outcomePrice = sl1;
+                        outcomePrice = sl;
                         resultLocked = true;
                         break;
                     }
@@ -1594,10 +1625,12 @@
             }
         }
 
-        // Only evaluate current live LTP if the trade is NOT already locked AND a subsequent candle exists after entry!
+        // Only evaluate current live LTP if exchange market is OPEN, trade is NOT already locked, AND a subsequent candle exists after entry!
         const ltp = Number(currentLiveLtp);
         const lastCandle = candles.length ? candles[candles.length - 1] : null;
-        if (!resultLocked && lastCandle && Number(lastCandle.time) > Number(signal.candleTime || 0) && Number.isFinite(ltp) && ltp > 0) {
+        const evalNowMs = Number.isFinite(Number(opts.nowMs)) ? Number(opts.nowMs) : Date.now();
+        const isLiveMktOpen = opts.isMarketOpen !== undefined ? Boolean(opts.isMarketOpen) : isSegmentMarketOpen(modUp, evalNowMs);
+        if (isLiveMktOpen && !resultLocked && lastCandle && Number(lastCandle.time) > Number(signal.candleTime || 0) && Number.isFinite(ltp) && ltp > 0) {
             const nextStatus = evaluateLiveTickStatus({ ...signal, status, resultLocked }, ltp, true);
             if (nextStatus !== status) {
                 status = nextStatus;
@@ -1639,15 +1672,14 @@
             return 'TGT 1 HIT';
         }
 
+        const sl = Number(signal.sl ?? signal.sl1 ?? signal.sl2);
         // Only RUNNING trades can transition to SL or TGT
         if (isBuySide) {
-            if (ltp <= Number(signal.sl2)) return 'SL 2 HIT';
-            if (ltp <= Number(signal.sl1)) return 'SL 1 HIT';
+            if (Number.isFinite(sl) && ltp <= sl) return 'SL HIT';
             if (ltp >= Number(signal.tgt2)) return 'TGT 2 HIT';
             if (ltp >= Number(signal.tgt1)) return 'TGT 1 HIT';
         } else {
-            if (ltp >= Number(signal.sl2)) return 'SL 2 HIT';
-            if (ltp >= Number(signal.sl1)) return 'SL 1 HIT';
+            if (Number.isFinite(sl) && ltp >= sl) return 'SL HIT';
             if (ltp <= Number(signal.tgt2)) return 'TGT 2 HIT';
             if (ltp <= Number(signal.tgt1)) return 'TGT 1 HIT';
         }
@@ -1687,8 +1719,8 @@
             if (i - lastSigIdx < 8) continue;
             const c = candles[i];
             const ist = getIstParts(Number(c.time) * 1000);
-            // Session Prime Guard: block pre-MCX noise (< 09:15 IST) & closing illiquidity (>= 22:45 IST)
-            if (ist.minutesOfDay < 555 || ist.minutesOfDay >= 1365) continue;
+            // Session Prime Guard: block pre-MCX noise (< 09:15 IST) & closing illiquidity (>= 23:20 IST)
+            if (ist.minutesOfDay < 555 || ist.minutesOfDay >= 1400) continue;
 
             const cl = Number(c.close);
             const vw = vwap[i];
@@ -1764,17 +1796,26 @@
             const ocLtp = lookupOptionChainAtmPremium(ocData, optContract.strike, optType);
             const delta = optType === 'PE' ? -0.52 : 0.52;
 
-            // Reconstruct ATM option entry premium from live OC ATM premium or calibrated MCX option model
+            // Reconstruct ATM option entry premium from live OC ATM premium or calibrated MCX option model.
+            // If linear delta subtraction collapses over a large spot move on a normal-premium contract (ocLtp >= 80),
+            // fall back to the calibrated ATM model instead of clamping to a bogus ₹25 entry.
+            const deltaAdjPrem = ocLtp ? (ocLtp - (lastSpot - cl) * delta) : NaN;
+            const modelEntryPrem = calibrateUniversalAtmPremium('MCX', cleanCode, cl, a);
             const rawEntryPrem = ocLtp
-                ? Math.max(25, ocLtp - (lastSpot - cl) * delta)
-                : calibrateUniversalAtmPremium('MCX', cleanCode, cl, a);
-            const entry = roundTo(rawEntryPrem, decimals);
+                ? ((ocLtp >= 80 && deltaAdjPrem < Math.max(25, ocLtp * 0.25))
+                    ? modelEntryPrem
+                    : Math.max(25, deltaAdjPrem))
+                : modelEntryPrem;
+            const entry = roundEntryPrice010(rawEntryPrem);
 
-            // Calibrated 20-25m Option Buyer Levels (50-100 pts achievable targets, positive R:R, 20% hard SL2 cap)
+            // Calibrated 20-25m Option Buyer Levels (50-100 pts achievable targets, positive R:R, single integer SL)
             const optAtr = Math.max(entry * 0.04, a * 0.45);
             const levels = computeCalibratedOptionLevels({ moduleType: 'MCX', entry, rawOptAtr: optAtr, decimals });
-            const sl1 = levels.sl1;
-            const sl2 = levels.sl2;
+            const MIN_MCX_PROFIT_PTS = 30;
+            if (!Number.isFinite(levels.pointsTargeted) || levels.pointsTargeted < MIN_MCX_PROFIT_PTS) continue;
+            const sl = levels.sl;
+            const sl1 = sl;
+            const sl2 = sl;
             const tgt1 = levels.tgt1;
             const tgt2 = levels.tgt2;
             const liveOptLtp = ocLtp
@@ -1816,6 +1857,7 @@
                 liveLtp: liveOptLtp,
                 tgt1,
                 tgt2,
+                sl,
                 sl1,
                 sl2,
                 pointsTargeted: roundTo(Math.abs(tgt1 - entry), decimals),
@@ -1894,8 +1936,8 @@
             if (i - lastSigIdx < 8) continue;
             const c = candles[i];
             const ist = getIstParts(Number(c.time) * 1000);
-            // Block late EOD theta-decay trap (>= 14:40 IST)
-            if (ist.minutesOfDay >= 880) continue;
+            // Block final 10-minute square-off illiquidity (>= 15:20 IST)
+            if (ist.minutesOfDay >= 920) continue;
 
             const cl = Number(c.close);
             const vw = vwap[i];
@@ -1963,18 +2005,27 @@
             const ocLtp = lookupOptionChainAtmPremium(ocData, contract.strike, optType);
             const lastSpot = Number(candles[candles.length - 1].close);
 
-            // Reconstruct exact entry premium from live OC ATM premium or calibrated spot-delta model
+            // Reconstruct exact entry premium from live OC ATM premium or calibrated spot-delta model.
+            // If linear delta subtraction collapses over a large spot move on a normal-premium contract (ocLtp >= 80),
+            // fall back to the calibrated ATM model instead of clamping to a bogus ₹15 entry.
             const delta = optType === 'PE' ? -0.52 : 0.52;
+            const deltaAdjPrem = ocLtp ? (ocLtp - (lastSpot - cl) * delta) : NaN;
+            const modelEntryPrem = calibrateOptionPremiumFromSpot(cleanIdx, cl, idxAtr);
             const rawEntryPrem = ocLtp
-                ? Math.max(15, ocLtp - (lastSpot - cl) * delta)
-                : calibrateOptionPremiumFromSpot(cleanIdx, cl, idxAtr);
-            const entry = roundTo(rawEntryPrem, decimals);
+                ? ((ocLtp >= 80 && deltaAdjPrem < Math.max(25, ocLtp * 0.25))
+                    ? modelEntryPrem
+                    : Math.max(15, deltaAdjPrem))
+                : modelEntryPrem;
+            const entry = roundEntryPrice010(rawEntryPrem);
 
-            // Calibrated 20-25m Option Buyer Levels (50-100 pts achievable targets, positive R:R, 20% hard SL2 floor)
+            // Calibrated 20-25m Option Buyer Levels (50-100 pts achievable targets, positive R:R, single integer SL)
             const optAtr = Math.max(entry * 0.05, idxAtr * idxAtrMult);
             const levels = computeCalibratedOptionLevels({ moduleType: 'INDEX', entry, rawOptAtr: optAtr, decimals });
-            const sl1 = levels.sl1;
-            const sl2 = levels.sl2;
+            const MIN_INDEX_PROFIT_PTS = 30;
+            if (!Number.isFinite(levels.pointsTargeted) || levels.pointsTargeted < MIN_INDEX_PROFIT_PTS) continue;
+            const sl = levels.sl;
+            const sl1 = sl;
+            const sl2 = sl;
             const tgt1 = levels.tgt1;
             const tgt2 = levels.tgt2;
             const liveOptLtp = ocLtp
@@ -2015,6 +2066,7 @@
                 liveLtp: liveOptLtp,
                 tgt1,
                 tgt2,
+                sl,
                 sl1,
                 sl2,
                 pointsTargeted: roundTo(Math.abs(tgt1 - entry), decimals),
@@ -2088,13 +2140,20 @@
         const maxIdx = opts.excludeLastBar ? candles.length - 2 : candles.length - 1;
         const lastSpot = Number(candles[candles.length - 1]?.close || stockMeta?.price || 0);
 
-        if (preScreen.passed) {
+        // Allow full Pre-Screen passed stocks AND liquid non-circuit F&O stocks (ATR% >= 1.35%)
+        const canRunNseSetup = preScreen.passed || (
+            preScreen.passCircuit &&
+            preScreen.passVolume &&
+            preScreen.passPrice &&
+            Number(stockMeta?.atr14Pct || 0) >= 1.35
+        );
+        if (canRunNseSetup) {
             for (let i = 28; i <= maxIdx; i++) {
                 if (i - lastSigIdx < 8) continue;
                 const c = candles[i];
                 const ist = getIstParts(Number(c.time) * 1000);
-                // Strictly block trades during 9:15 - 9:30 AM ORB recording window & >= 14:40 IST theta/square-off
-                if ((ist.minutesOfDay >= 555 && ist.minutesOfDay < 570) || ist.minutesOfDay >= 880) continue;
+                // Strictly block trades during 9:15 - 9:30 AM ORB recording window & >= 15:20 IST square-off
+                if ((ist.minutesOfDay >= 555 && ist.minutesOfDay < 570) || ist.minutesOfDay >= 920) continue;
 
                 const cl = Number(c.close);
                 const vw = vwap[i];
@@ -2115,7 +2174,7 @@
                 const rv = Number(rvol[i]) || 0;
                 const stockAtr = Number(atr14[i]) || (cl * 0.005);
                 if (!Number.isFinite(vw) || !Number.isFinite(e9) || !Number.isFinite(e21) || !pivots || !orb) continue;
-                if (rv < 2.0) continue;
+                if (rv < 1.35) continue;
 
                 // AI Trend & Anti-Chop Guard (Sure Call Confluence)
                 if (!Number.isFinite(adxVal) || adxVal < 22 || (prevAdx !== null && adxVal < prevAdx && adxVal < 28)) continue;
@@ -2154,13 +2213,14 @@
                 const rawEntryPrem = ocLtp
                     ? Math.max(2, ocLtp - (lastSpot - cl) * delta)
                     : calibrateUniversalAtmPremium('NSE', sym, cl, stockAtr);
-                const entry = roundTo(rawEntryPrem, decimals);
+                const entry = roundEntryPrice010(rawEntryPrem);
 
-                // Calibrated ATM Option Buyer Pricing (SL2 < SL1 < Entry < TGT1 < TGT2, positive R:R & 20% SL2 cap)
+                // Calibrated ATM Option Buyer Pricing (single integer SL < Entry < TGT1 < TGT2)
                 const optAtr = Math.max(entry * 0.065, stockAtr * 0.52);
                 const levels = computeCalibratedOptionLevels({ moduleType: 'NSE', entry, rawOptAtr: optAtr, decimals });
-                const sl1 = levels.sl1;
-                const sl2 = levels.sl2;
+                const sl = levels.sl;
+                const sl1 = sl;
+                const sl2 = sl;
                 const tgt1 = levels.tgt1;
                 const tgt2 = levels.tgt2;
                 const liveOptLtp = ocLtp
@@ -2201,6 +2261,7 @@
                     liveLtp: liveOptLtp,
                     tgt1,
                     tgt2,
+                    sl,
                     sl1,
                     sl2,
                     pointsTargeted: roundTo(Math.abs(tgt1 - entry), decimals),
@@ -2316,7 +2377,7 @@
         const headers = [
             'Pinned', 'Date', 'Time', 'Script', 'Action', 'Module',
             'Points Targeted', 'Entry', 'Live LTP', 'Target 1', 'Target 2',
-            'Stop Loss 1', 'Stop Loss 2', 'Result', 'Possibility (%)'
+            'Stop Loss', 'Result', 'Possibility (%)'
         ];
         const esc = (v) => {
             const s = String(v ?? '');
@@ -2330,12 +2391,11 @@
             s.actionLabel,
             s.module,
             s.pointsTargeted,
-            s.entry,
+            roundEntryPrice010(s.entry).toFixed(2),
             s.liveLtp,
             s.tgt1,
             s.tgt2,
-            s.sl1,
-            s.sl2,
+            roundStopLossInt(s.sl ?? s.sl1 ?? s.sl2),
             s.status,
             `${s.possibilityPct}%`
         ].map(esc).join(','));
@@ -2368,6 +2428,10 @@
     const api = {
         formatInrNum,
         roundTo,
+        roundEntryPrice010,
+        roundStopLossInt,
+        formatEntryPrice010,
+        formatStopLossInt,
         getIstParts,
         computeEMA,
         computeSessionVWAP,

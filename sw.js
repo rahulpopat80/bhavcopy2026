@@ -4,11 +4,13 @@
 // read-only market API snapshots for genuine offline viewing, and supports
 // Periodic Background Sync / Background Sync when online.
 // =========================================================================
-const SHELL_CACHE = 'rahul-finance-shell-v78-20261214p';
-const API_CACHE = 'rahul-finance-api-v78-20261214p';
-const ASSET_CACHE = 'rahul-finance-assets-v78-20261214p';
+const SHELL_CACHE = 'rahul-finance-shell-v82-20261220i';
+const API_CACHE = 'rahul-finance-api-v82-20261220i';
+const ASSET_CACHE = 'rahul-finance-assets-v82-20261220i';
 const PUSH_INBOX_CACHE = 'rf-push-inbox-v1';
 const ACTIVE_CACHES = [SHELL_CACHE, API_CACHE, ASSET_CACHE, PUSH_INBOX_CACHE];
+const apiCacheWriteTs = new Map();
+const API_CACHE_WRITE_THROTTLE_MS = 10000;
 
 const SHELL_ASSETS = [
   '/',
@@ -124,16 +126,19 @@ async function prefetchMarketSnapshots() {
   try {
     const cache = await caches.open(API_CACHE);
     const savedAt = new Date().toISOString();
-    await Promise.allSettled(
-      BACKGROUND_SNAPSHOT_URLS.map(async (url) => {
-        try {
-          const resp = await fetch(url, { cache: 'no-store' });
-          if (resp && resp.ok) {
-            await cache.put(url, resp.clone());
-          }
-        } catch (_) {}
-      })
-    );
+    for (let i = 0; i < BACKGROUND_SNAPSHOT_URLS.length; i += 2) {
+      const chunk = BACKGROUND_SNAPSHOT_URLS.slice(i, i + 2);
+      await Promise.allSettled(
+        chunk.map(async (url) => {
+          try {
+            const resp = await fetch(url, { cache: 'no-store' });
+            if (resp && resp.ok) {
+              await cache.put(url, resp.clone());
+            }
+          } catch (_) {}
+        })
+      );
+    }
     // Notify open windows that fresh offline snapshots were saved
     const clients = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
     clients.forEach(c => {
@@ -336,28 +341,34 @@ self.addEventListener('fetch', (event) => {
   if (urlObj.protocol !== 'http:' && urlObj.protocol !== 'https:') return;
   if (isBypassedUrl(urlObj)) return;
 
-  // 1. Read-only Market APIs: Network-First with Cache Fallback (so offline ALWAYS shows last saved prices/charts!)
+  // 1. Read-only Market APIs: ALWAYS Network-First (100% live digits!) with throttled, deduplicated offline cache writes
+  // Stripping _t/t prevents thousands of duplicate timestamped entries from filling tablet flash storage.
   if (isCacheableApi(urlObj)) {
+    const cleanUrl = new URL(urlObj.href);
+    cleanUrl.searchParams.delete('_t');
+    cleanUrl.searchParams.delete('t');
+    const cleanKey = cleanUrl.href;
     event.respondWith(
       fetch(event.request)
         .then((response) => {
           if (response && response.ok) {
-            const copy = response.clone();
-            caches.open(API_CACHE).then((cache) => cache.put(event.request, copy)).catch(() => {});
+            const now = Date.now();
+            const lastWrite = apiCacheWriteTs.get(cleanKey) || 0;
+            if (now - lastWrite >= API_CACHE_WRITE_THROTTLE_MS) {
+              apiCacheWriteTs.set(cleanKey, now);
+              if (apiCacheWriteTs.size > 160) {
+                const oldestKey = apiCacheWriteTs.keys().next().value;
+                if (oldestKey) apiCacheWriteTs.delete(oldestKey);
+              }
+              const copy = response.clone();
+              caches.open(API_CACHE).then((cache) => cache.put(cleanKey, copy)).catch(() => {});
+            }
           }
           return response;
         })
         .catch(async () => {
-          const cached = await caches.match(event.request);
+          const cached = (await caches.match(cleanKey)) || (await caches.match(event.request));
           if (cached) return cached;
-          // Try matching by pathname+search without cache-busting `_t` query param
-          if (urlObj.searchParams.has('_t') || urlObj.searchParams.has('t')) {
-            const cleanUrl = new URL(urlObj.href);
-            cleanUrl.searchParams.delete('_t');
-            cleanUrl.searchParams.delete('t');
-            const cleanCached = await caches.match(cleanUrl.href);
-            if (cleanCached) return cleanCached;
-          }
           return new Response(
             JSON.stringify({ offline: true, error: 'Offline cached data unavailable for this script' }),
             { status: 503, headers: { 'Content-Type': 'application/json' } }
@@ -388,19 +399,41 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // 3. Same-origin App Shell, Scripts, Styles, Vendor Bundles & Navigations: Network-First with Full Offline Shell Fallback
+  // 3. Same-origin App Shell, Scripts, Styles, Vendor Bundles & Navigations
   if (urlObj.origin !== self.location.origin) return;
 
   const isNav = event.request.mode === 'navigate';
-  const isCoreFile =
-    isNav ||
-    urlObj.pathname === '/' ||
-    urlObj.pathname.endsWith('.html') ||
+  const isAssetFile = !isNav && (
+    urlObj.pathname.startsWith('/vendor/') ||
     urlObj.pathname.endsWith('.js') ||
-    urlObj.pathname.endsWith('.css');
+    urlObj.pathname.endsWith('.css') ||
+    /\.(png|jpe?g|webp|svg|ico|woff2?)$/i.test(urlObj.pathname)
+  );
 
+  // Instant Stale-While-Revalidate for JS/CSS/vendor/images -> opens in <5ms on repeat tablet visits while staying up-to-date!
+  if (isAssetFile) {
+    event.respondWith(
+      caches.open(SHELL_CACHE).then(async (cache) => {
+        const cached = await cache.match(event.request);
+        const netPromise = fetch(event.request)
+          .then((response) => {
+            if (response && response.status === 200 && response.type === 'basic') {
+              cache.put(event.request, response.clone()).catch(() => {});
+            }
+            return response;
+          })
+          .catch(() => null);
+        if (cached) return cached;
+        const net = await netPromise;
+        return net || new Response('Offline', { status: 503 });
+      })
+    );
+    return;
+  }
+
+  // HTML navigations: Network-First so new deployments always activate immediately, with offline shell fallback
   event.respondWith(
-    fetch(isCoreFile ? new Request(event.request, { cache: 'no-cache' }) : event.request)
+    fetch(new Request(event.request, { cache: 'no-cache' }))
       .then((response) => {
         if (response && response.status === 200 && response.type === 'basic') {
           const copy = response.clone();

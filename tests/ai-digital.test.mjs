@@ -248,7 +248,7 @@ test('AI DIGITAL emits STRONG CALL (CE) & STRONG PUT (PE) on valid TTM Squeeze b
     assert.equal(buySig.direction, 'BUY');
     assert.equal(buySig.strengthTier, 'STRONG CALL (CE)');
     assert.ok(buySig.tgt1 > buySig.entry && buySig.tgt2 >= buySig.tgt1);
-    assert.ok(buySig.sl1 < buySig.entry && buySig.sl2 < buySig.sl1);
+    assert.ok(buySig.sl1 < buySig.entry && buySig.sl2 === buySig.sl1);
     assert.ok(buySig.reasons.some(r => r.includes('ATR SL')));
 
     const bearCandles = makeSqueezeBreakoutCandles({ base: 24500, step: 30, dir: -1, baseVol: 1400, breakoutVol: 3500 });
@@ -264,7 +264,7 @@ test('AI DIGITAL emits STRONG CALL (CE) & STRONG PUT (PE) on valid TTM Squeeze b
     assert.equal(sellSig.direction, 'SELL');
     assert.equal(sellSig.strengthTier, 'STRONG PUT (PE)');
     assert.ok(sellSig.tgt1 < sellSig.entry && sellSig.tgt2 <= sellSig.tgt1);
-    assert.ok(sellSig.sl1 > sellSig.entry && sellSig.sl2 > sellSig.sl1);
+    assert.ok(sellSig.sl1 > sellSig.entry && sellSig.sl2 === sellSig.sl1);
 });
 
 test('Silver Mini (SILVERM_INR) and Gold Mini (GOLDM_INR) strictly enforce Volume Spike >= 1.5x average of previous 10 candles', () => {
@@ -346,8 +346,8 @@ test('computeAiDigitalDynamicSL allocates wider protective ATR(14) Stop Loss for
         decimals: 2
     });
 
-    assert.ok(indexSl.sl1Pts > equitySl.sl1Pts, 'Index dynamic ATR SL1 should give wider volatility cushion than standard stock');
-    assert.ok(indexSl.sl2Pts >= indexSl.sl1Pts + 20, 'Index SL2 must sit clearly below SL1');
+    assert.ok(indexSl.sl1Pts > equitySl.sl1Pts, 'Index dynamic ATR SL should give wider volatility cushion than standard stock');
+    assert.equal(indexSl.sl2Pts, indexSl.sl1Pts, 'Unified single SL sets sl2Pts equal to sl1Pts');
 });
 
 test('AI DIGITAL resolved signals populate outcomeTime/outcomePrice and build valid outcome leader connectors', () => {
@@ -432,8 +432,8 @@ test('AI DIGITAL LIST ledger record matches Suggestion Window formatting (Indian
     assert.equal(rec.entry, '₹169.80');
     assert.equal(rec.tgt1, '₹206.36');
     assert.equal(rec.tgt2, '₹217.85');
-    assert.equal(rec.sl1, '₹137.86');
-    assert.equal(rec.sl2, '₹104.39');
+    assert.equal(rec.sl1, '₹138');
+    assert.equal(rec.sl2, '₹138');
     assert.equal(rec.pointsTargeted, '37–48 pts');
     assert.equal(rec.resultText, 'Target 2 Achieved');
 
@@ -454,7 +454,7 @@ test('AI DIGITAL LIST ledger record matches Suggestion Window formatting (Indian
     assert.equal(goldRec.symbol, 'GOLD MINI');
     assert.equal(goldRec.entry, '₹3,276');
     assert.equal(goldRec.tgt1, '₹3,636');
-    assert.equal(goldRec.sl2, '₹2,663');
+    assert.equal(goldRec.sl2, '₹3,000');
 });
 
 test('mergeAiDigitalLedgerRecords upgrades pre-OC synthetic prices to live OC silently, never downgrades live OC, purges fake seeds, and preserves chronological order', () => {
@@ -540,14 +540,14 @@ test('mergeAiDigitalLedgerRecords upgrades pre-OC synthetic prices to live OC si
 
     const step2 = digital.mergeAiDigitalLedgerRecords(step1.ledger, [liveOcRec], { nowMs });
     assert.equal(step2.notifications.length, 0, 'Live LTP refresh must not emit duplicate toast');
-    assert.equal(step2.ledger[0].entry, '₹200.84', 'Existing entry price must stay strictly immutable');
+    assert.equal(step2.ledger[0].entry, '₹200.80', 'Existing entry price must stay strictly immutable (0.10 rounded)');
     assert.equal(step2.ledger[0].tgt1, '₹237.40', 'Existing Target 1 must stay strictly immutable');
-    assert.equal(step2.ledger[0].sl1, '₹168.90', 'Existing SL 1 must stay strictly immutable');
+    assert.equal(step2.ledger[0].sl1, '₹169', 'Existing single integer SL must stay strictly immutable');
     assert.equal(step2.ledger[0].liveLtp, 245.5, 'Live LTP must update cleanly on existing row');
 
     // Step 3: Another refresh with different values must STILL keep original Entry/Targets/SL locked!
     const step3 = digital.mergeAiDigitalLedgerRecords(step2.ledger, [preOcRec], { nowMs });
-    assert.equal(step3.ledger[0].entry, '₹200.84', 'Entry must stay locked forever once logged');
+    assert.equal(step3.ledger[0].entry, '₹200.80', 'Entry must stay locked forever once logged');
 
     // Step 4: Older RELIANCE signal resolves to TARGET_HIT -> emits STATUS notification, updates Result ONLY, and stays BELOW newer NIFTY signal!
     const olderResolved = { ...olderRec, entry: '₹99.99', liveLtp: 71.25, status: 'TARGET_HIT', resultText: 'Target 1 Achieved', badgeClass: 'is-target' };
@@ -556,7 +556,7 @@ test('mergeAiDigitalLedgerRecords upgrades pre-OC synthetic prices to live OC si
     assert.equal(step4.notifications[0].type, 'STATUS');
     assert.equal(step4.ledger[0].id, 'AID_NIFTY_TODAY', 'Older signal result update must NOT jump above newer signal');
     assert.equal(step4.ledger[1].id, 'AID_REL_OLD');
-    assert.equal(step4.ledger[1].entry, '₹29.33', 'Entry on resolved row must stay immutable');
+    assert.equal(step4.ledger[1].entry, '₹29.30', 'Entry on resolved row must stay immutable (0.10 rounded)');
     assert.equal(step4.ledger[1].liveLtp, 71.25, 'Live LTP on resolved row must update');
     assert.equal(step4.ledger[1].resultText, 'Target 1 Achieved');
 });
@@ -983,8 +983,8 @@ test('buildAiDigitalLedgerRecord and mergeAiDigitalLedgerRecords enforce nearest
     const expectedBySym = [
         ['SILVERM_INR', 'SILVER MINI', '2026-12-28', '28DEC2026'],
         ['GOLDM_INR', 'GOLD MINI', '2026-12-29', '29DEC2026'],
-        ['^NSEI', 'NIFTY 50', '2026-12-29', '29DEC2026'],
-        ['^BSESN', 'SENSEX', '2026-12-31', '31DEC2026'],
+        ['^NSEI', 'NIFTY 50', '2026-12-15', '15DEC2026'],
+        ['^BSESN', 'SENSEX', '2026-12-17', '17DEC2026'],
         ['^NSEBANK', 'BANK NIFTY', '2026-12-29', '29DEC2026'],
         ['RELIANCE.NS', 'RELIANCE', '2026-12-29', '29DEC2026']
     ];
@@ -1119,8 +1119,8 @@ test('Candle Chart Basic signals emit formatted windows and sync into AI DIGITAL
 
     assert.equal(recCcb.source, 'candle_chart_basic');
     assert.equal(recCcb.sourceLabel, 'Candle Chart Basic');
-    assert.equal(recCcb.expiryTag, '29DEC2026');
-    assert.equal(recCcb.contractLabel, 'NIFTY50 29DEC2026 25900 CE (Lot = 75)');
+    assert.equal(recCcb.expiryTag, '15DEC2026');
+    assert.equal(recCcb.contractLabel, 'NIFTY50 15DEC2026 25900 CE (Lot = 75)');
 
     const merged = digital.mergeAiDigitalLedgerRecords([], [recCcb, recCharts, recDigital], { nowMs });
     assert.equal(merged.ledger.length, 3);

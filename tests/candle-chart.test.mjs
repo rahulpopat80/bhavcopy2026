@@ -533,6 +533,53 @@ test('calculateRahulsIndicator enforces 50-100 on NIFTY/BANKNIFTY, 300-500 on SE
     }
 });
 
+test('calculateRahulsIndicator enforces >= 30 TGT points on non-index symbols', () => {
+    const RfTvCharts = loadRfTvChartsExports();
+
+    function buildStockFlipSeries(basePrice, barRange, count = 40) {
+        const candles = [];
+        const stArr = [];
+        const t0 = 1710060000; // 14:00 IST
+        let p = basePrice;
+        for (let i = 0; i < count; i++) {
+            const isUp = i >= 22;
+            const delta = isUp ? barRange * 0.45 : -barRange * 0.45;
+            const open = p;
+            const close = p + delta;
+            const high = Math.max(open, close) + barRange * 0.35;
+            const low = Math.min(open, close) - barRange * 0.35;
+            candles.push({ time: t0 + i * 300, open, high, low, close, volume: 2000 });
+            stArr.push({
+                time: t0 + i * 300,
+                value: isUp ? low - barRange * 0.5 : high + barRange * 0.5,
+                direction: isUp ? 1 : -1
+            });
+            p = close;
+        }
+        return { candles, stArr };
+    }
+
+    // Small-move stock (~12 pt risk < 30) -> MUST emit 0 suggestion stamps
+    const quietStock = buildStockFlipSeries(1200, 10);
+    const quietRes = RfTvCharts.calculateRahulsIndicator(quietStock.candles, [], [], quietStock.stArr, {
+        symbol: 'SBIN.NS',
+        decimals: 2
+    });
+    assert.equal(quietRes.staticStamps.length, 0, 'Non-index stock with <30 pt profit potential must emit 0 stamps');
+
+    // Strong-move high-price stock (~40+ pt risk >= 30) -> MUST emit stamp with |t1 - entry| >= 30
+    const strongStock = buildStockFlipSeries(3200, 45);
+    const strongRes = RfTvCharts.calculateRahulsIndicator(strongStock.candles, [], [], strongStock.stArr, {
+        symbol: 'MRF.NS',
+        decimals: 2
+    });
+    assert.ok(strongRes.staticStamps.length > 0, 'Strong-move stock with >=30 pt profit potential should emit stamp');
+    for (const st of strongRes.staticStamps) {
+        const d1 = Math.abs(st.t1 - st.entry);
+        assert.ok(d1 >= 30, `Expected non-index T1 >= 30 pts, got ${d1}`);
+    }
+});
+
 test('sanitizeCandleSeriesOutliers repairs sudden giant solid-body Gold Mini bar (118,056 -> 128,917) and resolveInrMetalScaling avoids 8.5% duty drop', () => {
     const baseTime = 1796800000;
     const candles = [];

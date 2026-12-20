@@ -38,7 +38,33 @@
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
     <meta name="apple-mobile-web-app-title" content="RahulFinance">
     <!-- Stylesheet -->
-    <link rel="stylesheet" href="/style.css?v=20261214o">
+    <link rel="stylesheet" href="/style.css?v=20261219s">
+    <script>
+        (function() {
+            try {
+                var q = window.location.search || '';
+                var isDirect = q.indexOf('fullscreenChart=1') !== -1 || q.indexOf('aiCharts=1') !== -1 || q.indexOf('aiDigital=1') !== -1;
+                var authed = isDirect || sessionStorage.getItem('isLoggedIn') === 'true';
+                if (!authed) {
+                    var rg = localStorage.getItem('rf_google_session_v2');
+                    if (rg) {
+                        var pg = JSON.parse(rg);
+                        if (pg && pg.loggedIn && pg.authMode === 'google' && pg.email) authed = true;
+                    }
+                }
+                if (!authed && navigator.onLine === false) {
+                    var ro = localStorage.getItem('rf_pwa_offline_session_v1');
+                    if (ro) {
+                        var po = JSON.parse(ro);
+                        if (po && po.loggedIn) authed = true;
+                    }
+                }
+                if (authed) {
+                    document.documentElement.classList.add('rf-pre-authed');
+                }
+            } catch (_) {}
+        })();
+    </script>
     <!-- Import Map for @tanstack/table-core v9 ESM -->
     <script type="importmap">
     {
@@ -56,14 +82,18 @@
     <script src="/vendor/lightweight-charts.standalone.production.js" defer></script>
     <script src="/vendor/echarts.min.js" defer></script>
     <script src="/vendor/lucide.min.js" defer></script>
-    <script src="/rf-option-chain.js?v=20261212a" defer></script>
+    <script src="/rf-option-chain.js?v=20261219s" defer></script>
     <!-- Firebase SDK (Compat Version) -->
-    <script src="https://www.gstatic.com/firebasejs/10.8.0/firebase-app-compat.js" defer></script>
-    <script src="https://www.gstatic.com/firebasejs/10.8.0/firebase-firestore-compat.js" defer></script>
-    <script src="https://www.gstatic.com/firebasejs/10.8.0/firebase-auth-compat.js" defer></script>
-    <script src="https://www.gstatic.com/firebasejs/10.8.0/firebase-messaging-compat.js" defer></script>
+    <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js" defer></script>
+    <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore-compat.js" defer></script>
+    <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-auth-compat.js" defer></script>
+    <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-messaging-compat.js" defer></script>
     <script>
         window.onerror = function(message, source, lineno, colno, error) {
+            if (String(message) === 'Script error.' && !source && !lineno && !colno && !error) {
+                console.warn('[Browser Warning] Ignored masked cross-origin Script error.');
+                return true;
+            }
             console.error('[Browser Error]', message, source, lineno, colno, error);
             if (typeof window.showNotification === 'function') {
                 window.showNotification('Error: ' + message, 'error');
@@ -725,7 +755,7 @@
                                             <th>RVOL</th>
                                             <th>ATM Entry</th>
                                             <th>Target 1 / 2</th>
-                                            <th>SL 1 / 2</th>
+                                            <th>Stop Loss</th>
                                             <th>Circuit / Status</th>
                                             <th>Chart</th>
                                         </tr>
@@ -833,14 +863,13 @@
                                         <th>લાઇવ ભાવ<br><span>Live LTP (ATM)</span></th>
                                         <th>ટાર્ગેટ-1<br><span>Tgt 1</span></th>
                                         <th>ટાર્ગેટ-2<br><span>Tgt 2</span></th>
-                                        <th>સ્ટોપ લોસ-1<br><span>SL 1</span></th>
-                                        <th>સ્ટોપ લોસ-2<br><span>SL 2</span></th>
+                                        <th>સ્ટોપ લોસ<br><span>Stop Loss</span></th>
                                         <th>રીઝલ્ટ<br><span>Result</span></th>
                                         <th>શક્યતા<br><span>Possibility %</span></th>
                                     </tr>
                                 </thead>
                                 <tbody id="aio-master-log-tbody">
-                                    <tr><td colspan="13" class="aio-empty-row">Scanning 5-minute MCX, Index CE-PE &amp; NSE setups for 100% confluence...</td></tr>
+                                    <tr><td colspan="12" class="aio-empty-row">Scanning 5-minute MCX, Index CE-PE &amp; NSE setups for 100% confluence...</td></tr>
                                 </tbody>
                             </table>
                         </div>
@@ -2700,14 +2729,13 @@
                                 <th>લાઇવ ભાવ<br><span>(Live LTP)</span></th>
                                 <th>ટાર્ગેટ-1<br><span>(Tgt 1)</span></th>
                                 <th>ટાર્ગેટ-2<br><span>(Tgt 2)</span></th>
-                                <th>સ્ટોપ લોસ-1<br><span>(SL 1)</span></th>
-                                <th>સ્ટોપ લોસ-2<br><span>(SL 2)</span></th>
+                                <th>સ્ટોપ લોસ<br><span>(Stop Loss)</span></th>
                                 <th>રીઝલ્ટ<br><span>(Result)</span></th>
                                 <th>Possibility<br><span>(%)</span></th>
                             </tr>
                         </thead>
                         <tbody id="aid-list-tbody">
-                            <tr><td colspan="12" class="aid-list-empty">Loading AI DIGITAL signals history...</td></tr>
+                            <tr><td colspan="11" class="aid-list-empty">Loading AI DIGITAL signals history...</td></tr>
                         </tbody>
                     </table>
                 </div>
@@ -2723,8 +2751,78 @@
                         <p class="aid-list-subtitle">All notifications generated across AI DIGITAL, AI CHARTS, Candle Chart Basic, and All-in-One Terminal with Entry, Target, Stop Loss &amp; Result. Click any entry to open its Call/Put chart in Full Screen (ESC to return).</p>
                     </div>
                     <div class="aid-list-actions">
+                        <button type="button" id="notification-fullscreen-btn" class="aid-list-btn is-fullscreen-toggle" aria-pressed="false" title="Maximize to Full Screen (Entries Only)"><i class="fa-solid fa-expand"></i> <span>Maximize</span></button>
                         <button type="button" id="notification-refresh-btn" class="aid-list-btn"><i class="fa-solid fa-rotate"></i> Refresh</button>
                         <button type="button" id="notification-clear-btn" class="aid-list-btn is-danger"><i class="fa-solid fa-trash"></i> Clear Log</button>
+                    </div>
+                </div>
+
+                <!-- Live Indices Strip (Displayed when NOTIFICATION MSG is Maximized to Full Screen — matches Main Tab cards) -->
+                <div id="notif-fullscreen-live-strip" class="notif-fs-live-strip header-indices-widget" aria-label="Live Indices Ticker Strip">
+                    <div class="index-card live-chart-trigger" data-notif-fs-idx="nifty" data-chart-symbol="^NSEI" title="Double-click to open NIFTY 50 Chart">
+                        <div class="index-head-row">
+                            <span class="index-label">NIFTY 50</span>
+                            <span class="index-state" id="notif-fs-nifty-state">—</span>
+                        </div>
+                        <span class="index-val" id="notif-fs-nifty-val">—</span>
+                        <span class="index-chg" id="notif-fs-nifty-chg">-</span>
+                        <div class="index-expiry-row">
+                            <select class="index-expiry-select" id="notif-fs-nifty-expiry-select" data-notif-fs-expiry-key="nifty" aria-label="NIFTY 50 Expiry">
+                                <option value="">Active Expiry</option>
+                            </select>
+                        </div>
+                    </div>
+                    <div class="index-card live-chart-trigger" data-notif-fs-idx="sensex" data-chart-symbol="^BSESN" title="Double-click to open SENSEX Chart">
+                        <div class="index-head-row">
+                            <span class="index-label">SENSEX</span>
+                            <span class="index-state" id="notif-fs-sensex-state">—</span>
+                        </div>
+                        <span class="index-val" id="notif-fs-sensex-val">—</span>
+                        <span class="index-chg" id="notif-fs-sensex-chg">-</span>
+                        <div class="index-expiry-row">
+                            <select class="index-expiry-select" id="notif-fs-sensex-expiry-select" data-notif-fs-expiry-key="sensex" aria-label="SENSEX Expiry">
+                                <option value="">Active Expiry</option>
+                            </select>
+                        </div>
+                    </div>
+                    <div class="index-card live-chart-trigger" data-notif-fs-idx="banknifty" data-chart-symbol="^NSEBANK" title="Double-click to open BANK NIFTY Chart">
+                        <div class="index-head-row">
+                            <span class="index-label">BANK NIFTY</span>
+                            <span class="index-state" id="notif-fs-banknifty-state">—</span>
+                        </div>
+                        <span class="index-val" id="notif-fs-banknifty-val">—</span>
+                        <span class="index-chg" id="notif-fs-banknifty-chg">-</span>
+                        <div class="index-expiry-row">
+                            <select class="index-expiry-select" id="notif-fs-banknifty-expiry-select" data-notif-fs-expiry-key="banknifty" aria-label="BANK NIFTY Expiry">
+                                <option value="">Active Expiry</option>
+                            </select>
+                        </div>
+                    </div>
+                    <div class="index-card live-chart-trigger" data-notif-fs-idx="silverm" data-chart-symbol="SILVERM_INR" title="Double-click to open SILVER MINI (₹/kg) Chart">
+                        <div class="index-head-row">
+                            <span class="index-label index-silver">SILVER MINI /kg (₹)</span>
+                            <span class="index-state" id="notif-fs-silverm-state">—</span>
+                        </div>
+                        <span class="index-val" id="notif-fs-silverm-val">—</span>
+                        <span class="index-chg" id="notif-fs-silverm-chg">-</span>
+                        <div class="index-expiry-row">
+                            <select class="index-expiry-select" id="notif-fs-silverm-expiry-select" data-notif-fs-expiry-key="silverMini" aria-label="SILVER MINI MCX Expiry">
+                                <option value="">Active Expiry</option>
+                            </select>
+                        </div>
+                    </div>
+                    <div class="index-card live-chart-trigger" data-notif-fs-idx="goldm" data-chart-symbol="GOLDM_INR" title="Double-click to open GOLD MINI (₹/10g) Chart">
+                        <div class="index-head-row">
+                            <span class="index-label index-gold">GOLD MINI /10g (₹)</span>
+                            <span class="index-state" id="notif-fs-goldm-state">—</span>
+                        </div>
+                        <span class="index-val" id="notif-fs-goldm-val">—</span>
+                        <span class="index-chg" id="notif-fs-goldm-chg">-</span>
+                        <div class="index-expiry-row">
+                            <select class="index-expiry-select" id="notif-fs-goldm-expiry-select" data-notif-fs-expiry-key="goldMini" aria-label="GOLD MINI MCX Expiry">
+                                <option value="">Active Expiry</option>
+                            </select>
+                        </div>
                     </div>
                 </div>
 
@@ -2768,11 +2866,28 @@
                             <span class="notif-filter-label">AI CHARTS</span>
                             <span class="notif-filter-count" data-notif-count="AI CHARTS">0</span>
                         </button>
+                        <button type="button" class="notif-filter-btn is-contract-over-tab" id="notification-contract-over-tab" data-notif-view="contract_over" aria-pressed="false" title="ટાર્ગેટ અથવા સ્ટોપલોસ હીટ થઈ ગયેલી એન્ટ્રીઓ (કાયમ સેવ રહેશે)">
+                            <span class="notif-filter-label">Contract Over</span>
+                            <span class="notif-filter-count" data-notif-count="CONTRACT_OVER">0</span>
+                        </button>
+                        <button type="button" class="notif-filter-btn is-tips-count-tab" id="notification-tips-count-tab" data-notif-view="tips_count" aria-pressed="false" title="દરેક સેગમેન્ટમાં કંપની / સ્ક્રીપ્ટ મુજબ સફળ અને અસફળ સજેશન કાઉન્ટ (Success vs Unsuccess Tips)">
+                            <span class="notif-filter-label">TIPS COUNT</span>
+                            <span class="notif-filter-count" data-notif-count="TIPS_COUNT">0</span>
+                        </button>
                     </div>
                     <span class="notif-filter-hint">એકથી વધુ મોડ્યુલ પસંદ કરીને સાથે જુઓ</span>
                 </div>
 
-                <div class="aid-list-table-wrap">
+                <!-- Contract Over Per-Module Profit & Loss Summary (4 Modules) -->
+                <section id="notification-contract-over-pl-panel" class="notif-co-pl-panel hidden" aria-label="Contract Over Module Profit and Loss Breakdown">
+                    <div class="notif-co-pl-head">
+                        <span class="notif-co-pl-title">Contract Over · મોડ્યુલ મુજબ નફો અને ખોટ (1 Lot P/L)</span>
+                        <span id="notification-co-pl-overall" class="notif-co-pl-overall">કુલ 0 એન્ટ્રી · પ્રોફિટ: ₹0 · લોસ: ₹0 · Net: ₹0</span>
+                    </div>
+                    <div id="notification-contract-over-pl-grid" class="notif-co-pl-grid"></div>
+                </section>
+
+                <div class="aid-list-table-wrap" id="notification-msg-table-wrap">
                     <table class="aid-list-tbl">
                         <thead>
                             <tr>
@@ -2780,18 +2895,38 @@
                                 <th>સમય<br><span>(Time)</span></th>
                                 <th>ટેબ / મોડ્યુલ<br><span>(Module / Tab)</span></th>
                                 <th>સ્ક્રીપ્ટ અને નોટિફિકેશન મેસેજ<br><span>(Script / Notification Msg)</span></th>
+                                <th class="notif-pin-col" title="ટિક કરવાથી એન્ટ્રી સૌથી ઉપર રહેશે અને ડિલીટ કે Contract Over માં નહીં જાય">પિન<br><span>(Pin)</span></th>
                                 <th>એન્ટ્રી<br><span>(Entry)</span></th>
                                 <th>લાઇવ ભાવ<br><span>(Live LTP)</span></th>
+                                <th>P/L<br><span>(1 Lot)</span></th>
                                 <th>ટાર્ગેટ-1 / 2<br><span>(Targets)</span></th>
-                                <th>સ્ટોપ લોસ-1 / 2<br><span>(Stop Loss)</span></th>
+                                <th>સ્ટોપ લોસ<br><span>(Stop Loss)</span></th>
                                 <th>રીઝલ્ટ<br><span>(Result)</span></th>
                                 <th>ટાર્ગેટ ચાન્સ<br><span>(Chance %)</span></th>
                             </tr>
                         </thead>
                         <tbody id="notification-msg-tbody">
-                            <tr><td colspan="10" class="aid-list-empty">No notifications generated yet...</td></tr>
+                            <tr><td colspan="12" class="aid-list-empty">No notifications generated yet...</td></tr>
                         </tbody>
+                        <tfoot id="notification-msg-tfoot" class="notif-msg-tfoot">
+                            <tr id="notification-msg-pl-total-row" class="notif-pl-total-row">
+                                <td colspan="7" class="notif-pl-total-label">કુલ P/L સરવાળો (Total 1 Lot P/L · <span id="notif-pl-total-count">0</span> એન્ટ્રી)</td>
+                                <td class="notif-pl-total-cell" id="notif-pl-total-cell"><span id="notif-pl-total-val" class="notif-pl-val is-flat">₹0</span></td>
+                                <td colspan="4" class="notif-pl-total-meta" id="notif-pl-total-meta"></td>
+                            </tr>
+                        </tfoot>
                     </table>
+                </div>
+
+                <!-- Dedicated TIPS COUNT Tab Panel (Per-Segment Company Success vs Unsuccess Tips) -->
+                <div id="notification-tips-count-panel" class="notif-tips-count-panel hidden" aria-label="Per-Segment Script Success &amp; Unsuccess Counts">
+                    <div id="notification-script-leaderboard-wrap" class="notif-script-lb-wrap">
+                        <div class="notif-script-lb-head">
+                            <span class="notif-script-lb-title">દરેક સેગમેન્ટમાં કંપની / સ્ક્રીપ્ટ મુજબ સફળ અને અસફળ સજેશન કાઉન્ટ (Success vs Unsuccess Tips)</span>
+                            <button type="button" id="notification-script-lb-toggle" class="notif-script-lb-toggle" aria-expanded="true">સંકેલો</button>
+                        </div>
+                        <div id="notification-script-leaderboard" class="notif-script-lb-grid"></div>
+                    </div>
                 </div>
             </div>
         </div>
@@ -4106,18 +4241,18 @@
         </div>
     </div>
 
-    <script src="/rf-i18n.js?v=20261214p" defer></script>
-    <script src="/rf-tradingview-charts.js" defer></script>
-    <script src="/ai-charts-engine.js?v=20261214p" defer></script>
+    <script src="/rf-i18n.js?v=20261219s" defer></script>
+    <script src="/rf-tradingview-charts.js?v=20261220i" defer></script>
+    <script src="/ai-charts-engine.js?v=20261220i" defer></script>
     <script src="/ai-digital-engine.js?v=20261214m" defer></script>
-    <script src="/rf-ai-charts.js?v=20261214p" defer></script>
-    <script src="/aio-strategy-engine.js?v=20261214o" defer></script>
-    <script src="/rf-all-in-one.js?v=20261214o" defer></script>
+    <script src="/rf-ai-charts.js?v=20261219s" defer></script>
+    <script src="/aio-strategy-engine.js?v=20261220i" defer></script>
+    <script src="/rf-all-in-one.js?v=20261219s" defer></script>
     <script src="/rf-net-health.js?v=20261214a" defer></script>
     <script src="/rf-terminal-ui.js?v=20261214d" defer></script>
     <script type="module" src="/rf-tanstack-grid.js"></script>
-    <script src="/rf-auth-admin.js?v=20261214h" defer></script>
+    <script src="/rf-auth-admin.js?v=20261219s" defer></script>
     <script src="/rf-push.js?v=20261214o" defer></script>
-    <script src="/app.js?v=20261214p" defer></script>
+    <script src="/app.js?v=20261220h" defer></script>
 </body>
 </html>

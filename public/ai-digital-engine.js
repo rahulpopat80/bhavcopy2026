@@ -407,6 +407,20 @@
         return Math.round(n * f) / f;
     }
 
+    function roundEntryPrice010(val) {
+        if (Shared && typeof Shared.roundEntryPrice010 === 'function') return Shared.roundEntryPrice010(val);
+        const n = Number(val);
+        if (!Number.isFinite(n)) return 0;
+        return Math.round((n + 1e-9) * 10) / 10;
+    }
+
+    function roundStopLossInt(val) {
+        if (Shared && typeof Shared.roundStopLossInt === 'function') return Shared.roundStopLossInt(val);
+        const n = Number(val);
+        if (!Number.isFinite(n)) return 0;
+        return Math.round(n + 1e-9);
+    }
+
     function getPrecisionForSymbol(symbol) {
         if (Shared && typeof Shared.getPrecisionForSymbol === 'function') {
             return Shared.getPrecisionForSymbol(symbol);
@@ -675,15 +689,16 @@
         const sl1Raw = Math.max(effAtr * atrMult1, Math.min(structDist * 0.85, effAtr * (atrMult1 + 0.65)));
         const sl1Pts = roundPrice(clampNum(sl1Raw, effAtr * 1.15, Math.max(effAtr * 2.25, maxProfitPts * 1.1)), decimals);
 
-        const minStep2 = Math.max(effAtr * 0.72, decimals === 0 ? 10 : 4);
-        const sl2Raw = Math.max(sl1Pts + minStep2, structDist + effAtr * 0.45, effAtr * atrMult2);
-        const sl2Pts = roundPrice(clampNum(sl2Raw, sl1Pts + minStep2, Math.max(effAtr * 3.15, maxProfitPts * 1.65)), decimals);
+        let sl = Math.max(1, roundStopLossInt(isBuy ? (entry - sl1Pts) : (entry + sl1Pts)));
+        if (isBuy && sl >= entry) sl = Math.max(1, Math.floor(entry - 1));
+        if (!isBuy && sl <= entry) sl = Math.ceil(entry + 1);
 
         return {
             sl1Pts,
-            sl2Pts,
-            sl1: roundPrice(isBuy ? (entry - sl1Pts) : (entry + sl1Pts), decimals),
-            sl2: roundPrice(isBuy ? (entry - sl2Pts) : (entry + sl2Pts), decimals)
+            sl2Pts: sl1Pts,
+            sl,
+            sl1: sl,
+            sl2: sl
         };
     }
 
@@ -1101,7 +1116,7 @@
             if (activeOpenSig && activeOpenSig.direction === evalRes.direction) continue;
 
             const direction = evalRes.direction;
-            const entry = roundPrice(c.close, decimals);
+            const entry = decimals >= 1 ? roundEntryPrice010(c.close) : roundPrice(c.close, 0);
             const effAtr = evalRes.effAtr;
 
             // Ensure ATR volatility can legitimately achieve profit band without overreaching
@@ -1173,12 +1188,12 @@
                 tgt1,
                 tgt2,
                 sl1: slPlan.sl1,
-                sl2: slPlan.sl2,
+                sl2: slPlan.sl1,
                 target: tgt1,
-                sl: slPlan.sl2,
+                sl: slPlan.sl1,
                 profitPts: roundPrice(Math.abs(tgt1 - entry), decimals),
                 profitPts2: roundPrice(Math.abs(tgt2 - entry), decimals),
-                riskPts: roundPrice(Math.abs(entry - slPlan.sl2), decimals),
+                riskPts: roundPrice(Math.abs(entry - slPlan.sl1), decimals),
                 riskPts1: roundPrice(Math.abs(entry - slPlan.sl1), decimals),
                 movePotential: targetPlan.movePotential,
                 confidence: evalRes.score,
@@ -1969,7 +1984,16 @@
                 const flatLtp = targetType === 'PE' ? row.peLtp : row.ceLtp;
                 const leg = targetType === 'PE' ? row.pe : row.ce;
                 const ltpVal = Number(flatLtp ?? leg?.ltp ?? leg?.lastPrice);
-                if (Number.isFinite(ltpVal) && ltpVal > 0) {
+                const oppFlatLtp = targetType === 'PE' ? row.ceLtp : row.peLtp;
+                const oppLeg = targetType === 'PE' ? row.ce : row.pe;
+                const oppVal = Number(oppFlatLtp ?? oppLeg?.ltp ?? oppLeg?.lastPrice);
+                const entryNumCheck = parseLedgerMoneyNum(item.entry);
+                const isIlliquidZeroPrint = Boolean(
+                    Number.isFinite(ltpVal) &&
+                    ltpVal <= 0.15 &&
+                    ((Number.isFinite(oppVal) && oppVal >= 15) || (Number.isFinite(entryNumCheck) && entryNumCheck >= 10))
+                );
+                if (Number.isFinite(ltpVal) && ltpVal > 0 && !isIlliquidZeroPrint) {
                     return {
                         ltp: ltpVal,
                         text: `₹${formatLedgerNumber(ltpVal, dec)}`,
@@ -1977,7 +2001,8 @@
                         fromOc: true,
                         matchedStrike: Number(row.strike) || targetStrike || null,
                         optType: targetType,
-                        ocExpiry: ocExpIso || itemExpIso || ''
+                        ocExpiry: ocExpIso || itemExpIso || '',
+                        marketState: String(ocData.marketState || '').toUpperCase()
                     };
                 }
             }
@@ -2074,6 +2099,13 @@
             while (d.getUTCDay() !== dow) d.setUTCDate(d.getUTCDate() - 1);
             return d.toISOString().slice(0, 10);
         };
+        const nextWeekday = (dow) => {
+            const d = new Date(`${todayIso}T00:00:00Z`);
+            let addDays = (dow - d.getUTCDay() + 7) % 7;
+            if (addDays === 0 && istMinutes > closeMin) addDays = 7;
+            d.setUTCDate(d.getUTCDate() + addDays);
+            return d.toISOString().slice(0, 10);
+        };
         if (isMcx) {
             const dow = compact.includes('SILVER') ? 1 : 2;
             const curMoIso = lastDow(curYear, curMonth, dow);
@@ -2083,14 +2115,12 @@
             return lastDow(ny, nm, dow);
         }
         if (compact === '^BSESN' || compact === 'BSESN' || compact === 'SENSEX') {
-            // SENSEX: Current month's last Thursday monthly expiry
-            const curMoIso = lastDow(curYear, curMonth, 4);
-            if (isActive(curMoIso)) return curMoIso;
-            const nm = curMonth === 12 ? 1 : curMonth + 1;
-            const ny = curMonth === 12 ? curYear + 1 : curYear;
-            return lastDow(ny, nm, 4);
+            return nextWeekday(4);
         }
-        // NIFTY50, BANKNIFTY, and all NSE F&O equities: Current month's last Tuesday monthly expiry
+        if (compact === '^NSEI' || compact === 'NSEI' || compact === 'NIFTY' || compact === 'NIFTY50') {
+            return nextWeekday(2);
+        }
+        // BANKNIFTY and NSE F&O equities: Current month's last Tuesday monthly expiry
         const curMoIso = lastDow(curYear, curMonth, 2);
         if (isActive(curMoIso)) return curMoIso;
         const nm = curMonth === 12 ? 1 : curMonth + 1;
@@ -2198,19 +2228,22 @@
 
         const source = normalizeLedgerSource(opts.source || sig.source);
         const interval = String(opts.interval || sig.interval || '5m').toLowerCase();
-        // Enforce session window per source (AI DIGITAL: 9:30 AM strict; AI CHARTS: full market hours from 9:00 AM)
-        if (!isWithinLedgerSessionWindow(sec, displaySym, source, interval)) {
+        // Enforce session window per source unless syncing an already-rendered chart Suggestion Window
+        if (!opts.allowOutOfSession && !isWithinLedgerSessionWindow(sec, displaySym, source, interval)) {
             return null;
         }
 
         const pDec = plan && Number.isFinite(plan.optDecimals) ? plan.optDecimals : fallbackDec;
+        const entryDec = pDec >= 1 ? 2 : 0;
         const pfx = plan ? '₹' : '';
 
-        const entryV = plan ? Number(plan.optEntry) : Number(sig.entry);
+        const rawEntryV = plan ? Number(plan.optEntry) : Number(sig.entry);
+        const entryV = entryDec >= 1 ? roundEntryPrice010(rawEntryV) : Math.round(rawEntryV);
         const t1 = plan ? Number(plan.optTgt1) : Number(sig.tgt1 ?? sig.target);
         const t2 = plan ? Number(plan.optTgt2) : Number(sig.tgt2 ?? sig.target);
-        const s1 = plan ? Number(plan.optSl1) : Number(sig.sl1 ?? sig.sl);
-        const s2 = plan ? Number(plan.optSl2) : Number(sig.sl2 ?? sig.sl);
+        const rawS1 = plan ? Number(plan.optSl ?? plan.optSl1 ?? plan.optSl2) : Number(sig.sl ?? sig.sl1 ?? sig.sl2);
+        const s1 = Math.max(1, roundStopLossInt(rawS1));
+        const s2 = s1;
 
         const rawPts1 = (plan && Number.isFinite(Number(plan.optPts1)))
             ? Number(plan.optPts1)
@@ -2244,7 +2277,7 @@
             resultText = isT2 ? 'Target 2 Achieved' : 'Target 1 Achieved';
             badgeClass = 'is-target';
         } else if (status === 'SL_HIT') {
-            resultText = 'Stop Loss Triggered';
+            resultText = 'SL Hit';
             badgeClass = 'is-sl';
         }
 
@@ -2291,6 +2324,7 @@
             direction: sig.direction,
             contractLabel: plan?.contractLabel || ''
         }, expMeta.expiryTag);
+        const resolvedLot = resolveOptionLotSize(scriptCode, { lotSize: plan?.lotSize || opts.ocData?.lotSize || 0 });
         return {
             id: recordId,
             sigId: rawSigId || recordId,
@@ -2315,17 +2349,21 @@
             optStrike: resolvedStrike,
             optType: resolvedOptType,
             optDecimals: pDec,
+            lotSize: resolvedLot > 0 ? resolvedLot : 0,
+            spotEntry: Number.isFinite(Number(sig.entry)) && Number(sig.entry) > 0 ? Number(sig.entry) : (Number.isFinite(Number(plan?.spotEntry)) && Number(plan.spotEntry) > 0 ? Number(plan.spotEntry) : null),
+            allowOutOfSession: Boolean(opts.allowOutOfSession),
             liveLtp: (plan && Number.isFinite(Number(plan.liveAtmPrice)) && Number(plan.liveAtmPrice) > 0)
                 ? Number(plan.liveAtmPrice)
                 : (Number.isFinite(entryV) && entryV > 0 ? entryV : 0),
             isLiveOc: Boolean(plan?.isLiveOc),
             pointsTargeted: ptsText,
             maxProfitPts: Math.max(Number(pts2) || 0, Number(pts1) || 0),
-            entry: `${pfx}${formatLedgerNumber(entryV, pDec)}`,
+            entry: `${pfx}${formatLedgerNumber(entryV, entryDec)}`,
             tgt1: `${pfx}${formatLedgerNumber(t1, pDec)}`,
             tgt2: `${pfx}${formatLedgerNumber(t2, pDec)}`,
-            sl1: `${pfx}${formatLedgerNumber(s1, pDec)}`,
-            sl2: `${pfx}${formatLedgerNumber(s2, pDec)}`,
+            sl: `${pfx}${formatLedgerNumber(s1, 0)}`,
+            sl1: `${pfx}${formatLedgerNumber(s1, 0)}`,
+            sl2: `${pfx}${formatLedgerNumber(s1, 0)}`,
             status,
             resultText,
             badgeClass,
@@ -2334,7 +2372,8 @@
             aiChartsAligned: Number.isFinite(Number(sig.aiChartsAligned)) ? Number(sig.aiChartsAligned) : 0,
             aiChartsTotal: Number.isFinite(Number(sig.aiChartsTotal)) ? Number(sig.aiChartsTotal) : 8,
             masterCallScore,
-            isMasterCall: Boolean(sig.isMasterCall)
+            isMasterCall: Boolean(sig.isMasterCall),
+            optSlVerified: Boolean(sig.optSlVerified)
         };
     }
 
@@ -2394,7 +2433,9 @@
             }
             const normSourceLabel = getLedgerSourceLabel(normSource);
             const normStatus = String(raw.status || 'ACTIVE');
-            const normResultText = normStatus === 'ACTIVE' ? 'OPEN' : String(raw.resultText || 'OPEN');
+            const normResultText = normStatus === 'ACTIVE'
+                ? 'OPEN'
+                : (normStatus === 'SL_HIT' ? 'SL Hit' : String(raw.resultText || 'OPEN'));
             const normBadgeClass = normStatus === 'ACTIVE' ? 'is-open' : String(raw.badgeClass || 'is-open');
             const normPoss = Number.isFinite(Number(raw.possibilityPct))
                 ? Math.round(clampNum(Number(raw.possibilityPct), 0, 100))
@@ -2407,7 +2448,17 @@
                 expiry: expMeta.expiry,
                 expiryTag: expMeta.expiryTag
             }, expMeta.expiryTag);
-            if (normResultText !== raw.resultText || normBadgeClass !== raw.badgeClass || raw.possibilityPct === undefined || !raw.source || raw.expiry !== expMeta.expiry || raw.expiryTag !== expMeta.expiryTag || raw.contractLabel !== stdContract) {
+            const rawOptDec = Number.isFinite(Number(raw.optDecimals)) ? Number(raw.optDecimals) : 2;
+            const entryPfx = String(raw.entry || '').includes('₹') ? '₹' : '';
+            const rawEntryNum = parseLedgerMoneyNum(raw.entry);
+            const normEntryStr = (Number.isFinite(rawEntryNum) && rawEntryNum > 0)
+                ? `${entryPfx}${formatLedgerNumber(rawOptDec >= 1 ? roundEntryPrice010(rawEntryNum) : Math.round(rawEntryNum), rawOptDec >= 1 ? 2 : 0)}`
+                : raw.entry;
+            const rawSlNum = parseLedgerMoneyNum(raw.sl ?? raw.sl1 ?? raw.sl2);
+            const normSlInt = (Number.isFinite(rawSlNum) && rawSlNum > 0) ? Math.max(1, roundStopLossInt(rawSlNum)) : NaN;
+            const slPfx = String(raw.sl1 || raw.sl || '').includes('₹') ? '₹' : entryPfx;
+            const normSlStr = Number.isFinite(normSlInt) ? `${slPfx}${formatLedgerNumber(normSlInt, 0)}` : (raw.sl1 || '--');
+            if (normResultText !== raw.resultText || normBadgeClass !== raw.badgeClass || raw.possibilityPct === undefined || !raw.source || raw.expiry !== expMeta.expiry || raw.expiryTag !== expMeta.expiryTag || raw.contractLabel !== stdContract || normEntryStr !== raw.entry || normSlStr !== raw.sl1 || raw.sl2 !== normSlStr) {
                 mutated = true;
             }
             const norm = {
@@ -2424,6 +2475,10 @@
                 contractLabel: stdContract,
                 timestamp: ts,
                 createdAt: ts,
+                entry: normEntryStr,
+                sl: normSlStr,
+                sl1: normSlStr,
+                sl2: normSlStr,
                 status: normStatus,
                 resultText: normResultText,
                 badgeClass: normBadgeClass,
@@ -2436,7 +2491,7 @@
 
         const trackedFields = [
             'liveLtp', 'status', 'resultText', 'badgeClass', 'outcomeTimeSec', 'contractLabel', 'expiry', 'expiryTag',
-            'entry', 'tgt1', 'tgt2', 'sl1', 'sl2', 'pointsTargeted', 'maxProfitPts', 'optStrike', 'isLiveOc'
+            'entry', 'tgt1', 'tgt2', 'sl1', 'sl2', 'pointsTargeted', 'maxProfitPts', 'optStrike', 'isLiveOc', 'optSlVerified'
         ];
 
         for (const rec of (Array.isArray(incomingRecords) ? incomingRecords : [])) {
@@ -2491,7 +2546,14 @@
                 Number(existing.signalTimeSec) > 0 &&
                 Number(existing.outcomeTimeSec) <= Number(existing.signalTimeSec)
             );
-            const canUpdateResult = healCorruptedPricing || impossibleSameCandleOutcome || (!existingLockedTerminal && (
+            // Heal pre-v2 spot-only false SL_HIT records (never hit Option SL) once calibrated Option evaluation verifies it
+            const healFalseSpotSlOnOption = Boolean(
+                !existing.optSlVerified &&
+                existing.status === 'SL_HIT' &&
+                normalizedRec.optSlVerified === true &&
+                normalizedRec.status !== 'SL_HIT'
+            );
+            const canUpdateResult = healCorruptedPricing || impossibleSameCandleOutcome || healFalseSpotSlOnOption || (!existingLockedTerminal && (
                 (existing.status === 'ACTIVE' && normalizedRec.status !== 'ACTIVE') ||
                 (existing.status === 'TARGET_HIT' && normalizedRec.status === 'TARGET_HIT' && String(normalizedRec.resultText || '').includes('2'))
             ));
@@ -2499,7 +2561,7 @@
             const nextStatus = canUpdateResult ? normalizedRec.status : existing.status;
             const nextResultText = canUpdateResult ? normalizedRec.resultText : existing.resultText;
             const nextBadgeClass = canUpdateResult ? normalizedRec.badgeClass : existing.badgeClass;
-            const nextOutcomeSec = impossibleSameCandleOutcome
+            const nextOutcomeSec = (impossibleSameCandleOutcome || healFalseSpotSlOnOption)
                 ? (normalizedRec.outcomeTimeSec || 0)
                 : (canUpdateResult
                     ? (normalizedRec.outcomeTimeSec || existing.outcomeTimeSec || 0)
@@ -2507,6 +2569,7 @@
             const nextLiveLtp = (Number.isFinite(Number(normalizedRec.liveLtp)) && Number(normalizedRec.liveLtp) > 0)
                 ? Number(normalizedRec.liveLtp)
                 : (existing.liveLtp || 0);
+            const nextOptSlVerified = Boolean(existing.optSlVerified || normalizedRec.optSlVerified);
 
             const statusChanged = existing.status !== nextStatus || existing.resultText !== nextResultText;
 
@@ -2528,7 +2591,8 @@
                 status: nextStatus,
                 resultText: nextResultText,
                 badgeClass: nextBadgeClass,
-                outcomeTimeSec: nextOutcomeSec
+                outcomeTimeSec: nextOutcomeSec,
+                optSlVerified: nextOptSlVerified
             };
 
             const changed = trackedFields.some(f => existing[f] !== nextRecord[f]);
@@ -2539,23 +2603,57 @@
                 indexItem(nextRecord);
             }
 
-            if (statusChanged && !healCorruptedPricing && !impossibleSameCandleOutcome) {
+            if (statusChanged && !healCorruptedPricing && !impossibleSameCandleOutcome && !healFalseSpotSlOnOption) {
                 notifications.push({ type: 'STATUS', record: nextRecord, prevStatus: existing.status });
             }
         }
 
-        const ledger = Array.from(byId.values())
+        const filteredLedger = Array.from(byId.values())
             .filter(item => {
                 const ts = parseLedgerEntryTimestamp(item);
                 return Number.isFinite(ts) && ts > 0 && (nowMs - ts) <= maxAgeMs &&
                     isWithinLedgerSessionWindow(Math.floor(ts / 1000), item.symbol, item.source, item.interval || '5m');
-            })
+            });
+        // Preserve ALL OPEN (ACTIVE) & Level-1 TARGET_HIT (!tgt2Hit) entries ahead of maxItems truncation so live positions never get evicted
+        const isLiveUnclosed = (item) => item && (
+            item.status === 'ACTIVE' ||
+            (item.status === 'TARGET_HIT' && !item.tgt2Hit && Number(item.targetHitLevel || 1) < 2)
+        );
+        const activeRows = filteredLedger.filter(isLiveUnclosed).sort((a, b) => parseLedgerEntryTimestamp(b) - parseLedgerEntryTimestamp(a));
+        const closedRows = filteredLedger.filter(item => !isLiveUnclosed(item)).sort((a, b) => parseLedgerEntryTimestamp(b) - parseLedgerEntryTimestamp(a));
+        const remainingClosedCap = Math.max(0, maxItems - activeRows.length);
+        // Balance closed archive slots across all modules so one high-frequency module cannot crowd out the others
+        const keptClosed = [];
+        if (remainingClosedCap > 0 && closedRows.length > 0) {
+            const byMod = { ai_digital: [], ai_charts: [], candle_chart_basic: [] };
+            for (const row of closedRows) {
+                const mod = normalizeLedgerSource(row.source || 'ai_digital');
+                if (!byMod[mod]) byMod[mod] = [];
+                byMod[mod].push(row);
+            }
+            const modKeys = Object.keys(byMod).filter(k => byMod[k].length > 0);
+            const perModFloor = modKeys.length > 0 ? Math.floor(remainingClosedCap / modKeys.length) : remainingClosedCap;
+            const pickedSet = new Set();
+            for (const mk of modKeys) {
+                for (const row of byMod[mk].slice(0, perModFloor)) {
+                    pickedSet.add(row);
+                    keptClosed.push(row);
+                }
+            }
+            for (const row of closedRows) {
+                if (keptClosed.length >= remainingClosedCap) break;
+                if (!pickedSet.has(row)) {
+                    pickedSet.add(row);
+                    keptClosed.push(row);
+                }
+            }
+        }
+        const ledger = [...activeRows, ...keptClosed]
             .sort((a, b) => {
                 const diff = parseLedgerEntryTimestamp(b) - parseLedgerEntryTimestamp(a);
                 if (diff !== 0) return diff;
                 return String(b.id || '').localeCompare(String(a.id || ''));
-            })
-            .slice(0, maxItems);
+            });
 
         return { ledger, mutated, notifications };
     }
@@ -2651,15 +2749,18 @@
 
         const rawT1 = parseLedgerMoneyNum(record.optTgt1 ?? record.tgt1 ?? record.target1);
         const rawT2 = parseLedgerMoneyNum(record.optTgt2 ?? record.tgt2 ?? record.target2);
-        const rawS1 = parseLedgerMoneyNum(record.optSl1 ?? record.sl1);
-        const rawS2 = parseLedgerMoneyNum(record.optSl2 ?? record.sl2);
+        const rawS1 = parseLedgerMoneyNum(record.optSl ?? record.optSl1 ?? record.sl ?? record.sl1 ?? record.optSl2 ?? record.sl2);
 
-        const rEntry = roundP(optEntry);
+        const rEntry = optDecimals === 0 ? Math.round(optEntry) : roundEntryPrice010(optEntry);
         const stepMin = optDecimals === 0 ? 1 : 0.5;
         const rT1 = Number.isFinite(rawT1) && rawT1 > rEntry ? roundP(rawT1) : (Number.isFinite(Number(basePlan?.optTgt1)) && Number(basePlan.optTgt1) > rEntry ? roundP(Number(basePlan.optTgt1)) : roundP(rEntry + Math.max(2, rEntry * 0.08)));
         const rT2 = Number.isFinite(rawT2) && rawT2 >= rT1 ? roundP(rawT2) : (Number.isFinite(Number(basePlan?.optTgt2)) && Number(basePlan.optTgt2) >= rT1 ? roundP(Number(basePlan.optTgt2)) : roundP(rT1 + Math.max(stepMin * 2, rT1 - rEntry)));
-        const rS1 = Number.isFinite(rawS1) && rawS1 > 0 && rawS1 < rEntry ? roundP(rawS1) : (Number.isFinite(Number(basePlan?.optSl1)) && Number(basePlan.optSl1) > 0 && Number(basePlan.optSl1) < rEntry ? roundP(Number(basePlan.optSl1)) : roundP(Math.max(stepMin, rEntry - Math.max(2, rEntry * 0.08))));
-        const rS2 = Number.isFinite(rawS2) && rawS2 > 0 && rawS2 <= rS1 ? roundP(rawS2) : (Number.isFinite(Number(basePlan?.optSl2)) && Number(basePlan.optSl2) > 0 && Number(basePlan.optSl2) <= rS1 ? roundP(Number(basePlan.optSl2)) : roundP(Math.max(stepMin, rS1 - Math.max(stepMin * 2, rEntry - rS1))));
+        let rS1 = (Number.isFinite(rawS1) && rawS1 > 0 && rawS1 < rEntry)
+            ? roundStopLossInt(rawS1)
+            : (Number.isFinite(Number(basePlan?.optSl ?? basePlan?.optSl1)) && Number(basePlan?.optSl ?? basePlan?.optSl1) > 0 && Number(basePlan?.optSl ?? basePlan?.optSl1) < rEntry
+                ? roundStopLossInt(Number(basePlan?.optSl ?? basePlan?.optSl1))
+                : roundStopLossInt(Math.max(1, rEntry - Math.max(2, rEntry * 0.08))));
+        if (rS1 >= rEntry) rS1 = Math.max(1, Math.floor(rEntry - 1));
 
         const optPts1 = Math.max(1, Math.round(rT1 - rEntry));
         const optPts2 = Math.max(optPts1, Math.round(rT2 - rEntry));
@@ -2680,8 +2781,9 @@
             optEntry: rEntry,
             optTgt1: rT1,
             optTgt2: rT2,
+            optSl: rS1,
             optSl1: rS1,
-            optSl2: rS2,
+            optSl2: rS1,
             optPts1,
             optPts2,
             liveAtmPrice: basePlan?.liveAtmPrice || rEntry
@@ -2698,10 +2800,7 @@
         if (txt.includes('TGT') || txt.includes('TARGET')) {
             return { status: 'TARGET_HIT', targetHitLevel: 1, tgt2Hit: false };
         }
-        if (txt.includes('SL 2') || txt.includes('STOP LOSS 2') || record.sl2Hit || Number(record.slHitLevel) >= 2) {
-            return { status: 'SL_HIT', slHitLevel: 2, sl2Hit: true };
-        }
-        if (txt.includes('SL') || txt.includes('STOP')) {
+        if (txt.includes('SL') || txt.includes('STOP') || record.sl2Hit || record.sl1Hit || Number(record.slHitLevel) >= 1) {
             return { status: 'SL_HIT', slHitLevel: 1, sl2Hit: false };
         }
         return null;
@@ -2759,7 +2858,9 @@
         buildLockedOptionPlanFromRecord,
         resolveRecordSignalStatusOverride,
         buildAiDigitalLedgerRecord,
-        mergeAiDigitalLedgerRecords
+        mergeAiDigitalLedgerRecords,
+        roundEntryPrice010,
+        roundStopLossInt
     };
 
     root.RfAiDigitalEngine = api;
