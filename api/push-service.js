@@ -25,7 +25,7 @@ export const DEFAULT_MESSAGING_SENDER_ID = '251768362463';
 
 const PUSH_DEVICES_COLLECTION = 'push_devices';
 const PUSH_DISPATCHED_COLLECTION = 'push_dispatched_signals';
-const MONITOR_INTERVAL_MS = 10 * 1000; // Fast 10s scan for rapid live signal delivery
+const MONITOR_INTERVAL_MS = 60 * 1000; // Scan real 5m exchange candles every 60s
 const MAX_DISPATCH_MEMORY = 1500;
 
 const SEED_ADMIN_EMAILS = new Set([
@@ -157,174 +157,40 @@ export function isStaleTokenError(errorCode) {
 }
 
 function fmtPrice(val) {
-  if (val === null || val === undefined || val === '') return '--';
-  const cleaned = typeof val === 'string' ? val.replace(/[₹,\s]/g, '').trim() : val;
-  if (!cleaned && cleaned !== 0) return '--';
-  const n = Number(cleaned);
+  const n = Number(val);
   if (!Number.isFinite(n)) return '--';
-  const hasFrac = Math.abs(n - Math.round(n)) >= 0.005;
-  return n.toLocaleString('en-IN', {
-    minimumFractionDigits: hasFrac ? 2 : 0,
-    maximumFractionDigits: hasFrac ? 2 : 0
-  });
-}
-
-function fmtEntry010(val) {
-  if (val === null || val === undefined || val === '') return '--';
-  const cleaned = typeof val === 'string' ? val.replace(/[₹,\s]/g, '').trim() : val;
-  if (!cleaned && cleaned !== 0) return '--';
-  const n = Number(cleaned);
-  if (!Number.isFinite(n)) return '--';
-  const r = Math.round((n + 1e-9) * 10) / 10;
-  return r.toLocaleString('en-IN', {
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2
-  });
-}
-
-function fmtSlInt(val) {
-  if (val === null || val === undefined || val === '') return '--';
-  const cleaned = typeof val === 'string' ? val.replace(/[₹,\s]/g, '').trim() : val;
-  if (!cleaned && cleaned !== 0) return '--';
-  const n = Number(cleaned);
-  if (!Number.isFinite(n)) return '--';
-  return Math.round(n + 1e-9).toLocaleString('en-IN', {
-    minimumFractionDigits: 0,
-    maximumFractionDigits: 0
-  });
-}
-
-function inferCallPutSide(s) {
-  const explicit = String(s.optType || '').toUpperCase().trim();
-  if (explicit === 'CE' || explicit === 'PE') return explicit;
-  const probe = `${s.contractLabel || ''} ${s.scriptName || ''} ${s.actionLabel || ''} ${s.direction || ''}`.toUpperCase();
-  if (/\b(PE|PUT|SELL)\b/.test(probe)) return 'PE';
-  if (/\b(CE|CALL|BUY)\b/.test(probe)) return 'CE';
-  return '';
-}
-
-const PUSH_MONTH_MAP = {
-  JAN: '01', FEB: '02', MAR: '03', APR: '04', MAY: '05', JUN: '06',
-  JUL: '07', AUG: '08', SEP: '09', OCT: '10', NOV: '11', DEC: '12'
-};
-
-function isExpiryTodayIstPush(rawStr, nowMs = Date.now()) {
-  const s = String(rawStr || '').toUpperCase().trim();
-  if (!s) return false;
-  let expIso = '';
-  const isoM = s.match(/\b(\d{4})-(\d{2})-(\d{2})\b/);
-  if (isoM) {
-    expIso = `${isoM[1]}-${isoM[2]}-${isoM[3]}`;
-  } else {
-    const dmyM = s.match(/\b(\d{1,2})[-\s]?(JAN|FEB|MAR|APR|MAY|JUN|JUL|AUG|SEP|OCT|NOV|DEC)[-\s]?(\d{4})\b/);
-    if (dmyM) {
-      expIso = `${dmyM[3]}-${PUSH_MONTH_MAP[dmyM[2]]}-${String(dmyM[1]).padStart(2, '0')}`;
-    }
-  }
-  if (!expIso) return false;
-  const istNow = new Date(nowMs + 19800000);
-  const todayIso = `${istNow.getUTCFullYear()}-${String(istNow.getUTCMonth() + 1).padStart(2, '0')}-${String(istNow.getUTCDate()).padStart(2, '0')}`;
-  return expIso === todayIso;
-}
-
-function resolvePushTabLabel(s) {
-  const probe = String(s.moduleName || s.source || s.module || s.tabId || 'TERMINAL').toLowerCase().trim();
-  if (probe.includes('candle') || probe.includes('ccb') || probe.includes('basic')) return 'CANDLE CHART BASIC';
-  if (probe.includes('chart') || probe.includes('aic')) return 'AI CHARTS';
-  if (probe.includes('digital') || probe.includes('aid')) return 'AI DIGITAL';
-  return 'ALL-IN-ONE TERMINAL';
-}
-
-function buildDisplayScriptWithExpiry(s) {
-  let baseContract = String(s.contractLabel || s.scriptName || s.symbol || s.symbolCode || 'Signal').trim();
-  const expToken = String(s.expiryToken || s.expiryTag || '').trim().toUpperCase();
-  const hasExpToday = /\|\s*EXP\.?\s*TODAY\b/i.test(baseContract) || /\bEXP\.?\s*TODAY\b/i.test(baseContract);
-  baseContract = baseContract.replace(/\s*\|\s*EXP\.?\s*TODAY\b/gi, '').replace(/\s+\bEXP\.?\s*TODAY\b/gi, '').trim();
-
-  let out = baseContract;
-  if (expToken && !out.toUpperCase().includes(expToken)) {
-    const lotM = out.match(/\s*\(\s*LOT\s*=\s*\d+\s*\)\s*$/i);
-    if (lotM) {
-      out = `${out.slice(0, lotM.index).trim()} ${expToken} ${lotM[0].trim()}`;
-    } else {
-      out = `${out} ${expToken}`.trim();
-    }
-  }
-  out = out.replace(/\(\s*LOT\s*=\s*(\d+)\s*\)/gi, (_, n) => `(LOT=${n})`);
-  if (!/\(LOT=\d+\)/.test(out)) {
-    const isSpotOnly = Boolean(s.isOptionPremium === false && !/\b(?:CE|PE)\b/i.test(out));
-    if (!isSpotOnly) {
-      let lotNum = Number(s.lotSize || 0);
-      if ((!Number.isFinite(lotNum) || lotNum <= 0) && aioEngine && typeof aioEngine.resolveOptionLotSize === 'function') {
-        lotNum = aioEngine.resolveOptionLotSize(s.symbolCode || s.symbol || out);
-      }
-      if (Number.isFinite(lotNum) && lotNum > 0) {
-        out = `${out} (LOT=${Math.round(lotNum)})`;
-      }
-    }
-  }
-  if ((hasExpToday || isExpiryTodayIstPush(expToken || out)) && !/EXP\.?\s*TODAY/i.test(out)) {
-    out = `${out} | Exp. Today`;
-  }
-  return out;
+  return Math.round(n).toLocaleString('en-IN');
 }
 
 export function buildSignalPushPayload(signal, eventType = 'NEW', baseUrl = '') {
   const s = signal || {};
   const ev = String(eventType || 'NEW').toUpperCase();
-  const optSide = inferCallPutSide(s);
-  const script = buildDisplayScriptWithExpiry(s);
-  const tabLabel = resolvePushTabLabel(s);
+  const script = String(s.scriptName || s.contractLabel || s.symbol || s.symbolCode || 'Signal').trim();
   const mod = String(s.module || s.source || 'TERMINAL').toUpperCase();
   const status = String(s.status || 'RUNNING').toUpperCase();
-  const dir = optSide === 'PE'
-    ? 'BUY PUT (PE)'
-    : (optSide === 'CE' ? 'BUY CALL (CE)' : String(s.actionLabel || s.direction || 'ALERT'));
+  const isPut = s.optType === 'PE' || String(s.actionLabel || s.direction || '').toUpperCase().includes('PUT') || String(s.actionLabel || s.direction || '').toUpperCase().includes('SELL') || /\bPE\b/i.test(script);
+  const dir = isPut ? 'BUY PUT (PE)' : 'BUY CALL (CE)';
+  const lotText = s.lotSize && !/Lot\s*=/i.test(script) ? ` (Lot = ${s.lotSize})` : '';
+  const fullScript = `${script}${lotText}`;
 
-  const slVal = s.sl ?? s.sl1 ?? s.sl2;
-  let title = `${dir} : ${script} (${tabLabel})`;
-  let body = `Entry ₹${fmtEntry010(s.entry)} · Tgt1 ₹${fmtPrice(s.tgt1)} · Tgt2 ₹${fmtPrice(s.tgt2)} · SL ₹${fmtSlInt(slVal)}`;
+  let title = `${dir} : ${fullScript} (${mod})`;
+  let body = `Entry ₹${fmtPrice(s.entry)} · Tgt1 ₹${fmtPrice(s.tgt1)} · Tgt2 ₹${fmtPrice(s.tgt2)} · SL ₹${fmtPrice(s.sl ?? s.sl1)}`;
 
-  const resProbe = `${status} ${String(s.resultText || '').toUpperCase()}`;
-  const isTargetHit = Boolean(s.tgt2Hit || Number(s.targetHitLevel) >= 1 || resProbe.includes('TGT') || resProbe.includes('TARGET'));
-  const isSlHit = Boolean(s.sl2Hit || s.sl1Hit || Number(s.slHitLevel) >= 1 || /\bSL\b|SL_HIT|STOP\s*LOSS/.test(resProbe));
-
-  if (ev === 'STATUS' || isTargetHit || isSlHit) {
-    if (isTargetHit) {
-      const isTgt2 = Boolean(s.tgt2Hit || Number(s.targetHitLevel) >= 2 || /\b(?:TGT|TARGET)\s*2\b/.test(resProbe));
-      title = `${isTgt2 ? 'TGT 2 HIT' : 'TGT 1 HIT'} : ${script} (${tabLabel})`;
-      body = `LTP ₹${fmtPrice(s.liveLtp ?? s.entry)} · Entry ₹${fmtEntry010(s.entry)} · ${mod}`;
-    } else if (isSlHit) {
-      title = `SL HIT : ${script} (${tabLabel})`;
-      body = `LTP ₹${fmtPrice(s.liveLtp ?? s.entry)} · Entry ₹${fmtEntry010(s.entry)} · ${mod}`;
+  if (ev === 'STATUS' || status.includes('TGT') || status.includes('SL')) {
+    if (status.includes('TGT')) {
+      title = `${status} : ${fullScript} (${mod})`;
+      body = `LTP ₹${fmtPrice(s.liveLtp ?? s.entry)} · Entry ₹${fmtPrice(s.entry)} · ${mod}`;
+    } else if (status.includes('SL')) {
+      title = `${status} : ${fullScript} (${mod})`;
+      body = `LTP ₹${fmtPrice(s.liveLtp ?? s.entry)} · Entry ₹${fmtPrice(s.entry)} · ${mod}`;
     }
   } else if (s.possibilityPct) {
     body += ` · AI ${Math.round(Number(s.possibilityPct))}%`;
   }
 
-  const rawSource = String(s.source || s.module || 'TERMINAL').trim();
-  const sourceLower = rawSource.toLowerCase();
-  const isAiDigitalListSource = (
-    sourceLower === 'ai_charts' || sourceLower === 'ai charts' ||
-    sourceLower === 'ai_digital' || sourceLower === 'ai digital' ||
-    sourceLower === 'candle_chart_basic' || sourceLower === 'candle chart basic' ||
-    sourceLower.includes('candle_chart') || sourceLower.includes('ai_charts') || sourceLower.includes('ai_digital')
-  );
-  const normSource = isAiDigitalListSource
-    ? (sourceLower.includes('candle') ? 'candle_chart_basic' : (sourceLower.includes('charts') ? 'ai_charts' : 'ai_digital'))
-    : mod;
-  const tabTarget = isAiDigitalListSource ? 'ai-digital-list' : 'all-in-one';
-
-  const tabParam = isAiDigitalListSource
-    ? String(s.tabId || 'ai-digital-list')
-    : (s.tabId || (mod === 'MCX' ? 'mcx' : (mod === 'INDEX' ? 'index' : (mod === 'NSE' ? 'nse' : 'log'))));
+  const tabParam = s.tabId || (mod === 'MCX' ? 'mcx' : (mod === 'INDEX' ? 'index' : (mod === 'NSE' ? 'nse' : 'log')));
   const symParam = encodeURIComponent(String(s.symbolCode || s.symbol || ''));
-  const sigIdParam = encodeURIComponent(String(s.rawSigId || s.sigId || s.id || ''));
-  const sigSecParam = encodeURIComponent(String(s.signalTimeSec ?? s.candleTime ?? ''));
-  const tfParam = encodeURIComponent(String(s.interval || '5m'));
-  const relLink = isAiDigitalListSource
-    ? `/?tab=ai-digital-list&src=${encodeURIComponent(normSource)}${symParam ? `&sym=${symParam}` : ''}&openFs=1${sigIdParam ? `&sigId=${sigIdParam}` : ''}${sigSecParam ? `&sigSec=${sigSecParam}` : ''}&tf=${tfParam}`
-    : `/?tab=all-in-one&aioTab=${encodeURIComponent(tabParam)}${symParam ? `&sym=${symParam}` : ''}&openFs=1${sigIdParam ? `&sigId=${sigIdParam}` : ''}`;
+  const relLink = `/?tab=all-in-one&aioTab=${encodeURIComponent(tabParam)}${symParam ? `&sym=${symParam}` : ''}`;
   const fullLink = baseUrl ? `${baseUrl.replace(/\/$/, '')}${relLink}` : relLink;
   const tag = `rf-${String(s.id || script).replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 48)}-${ev.toLowerCase()}`;
 
@@ -336,51 +202,17 @@ export function buildSignalPushPayload(signal, eventType = 'NEW', baseUrl = '') 
     data: {
       type: 'RF_SIGNAL_ALERT',
       eventType: ev,
-      tabTarget,
-      source: String(normSource),
       signalId: String(s.id || ''),
-      rawSigId: String(s.rawSigId || s.sigId || s.id || ''),
       module: mod,
       tabId: String(tabParam),
-      symbol: String(s.symbol || script),
       symbolCode: String(s.symbolCode || s.symbol || ''),
       scriptName: script,
-      direction: String(s.direction || (optSide === 'PE' ? 'SELL' : 'BUY')),
-      actionLabel: dir,
-      optType: String(optSide || s.optType || ''),
-      optStrike: String(s.optStrike ?? ''),
-      expiry: String(s.expiry || ''),
-      expiryTag: String(s.expiryTag || s.expiryToken || ''),
-      expiryToken: String(s.expiryToken || s.expiryTag || ''),
-      contractLabel: String(s.contractLabel || script),
-      interval: String(s.interval || '5m'),
-      openFs: '1',
       status,
-      resultText: String(s.resultText || ''),
-      entry: (() => {
-        const rawN = Number(String(s.entry ?? '').replace(/[₹,\s]/g, ''));
-        return Number.isFinite(rawN) && rawN > 0 ? String(Math.round((rawN + 1e-9) * 10) / 10) : String(s.entry ?? '');
-      })(),
-      liveLtp: String(s.liveLtp ?? s.entry ?? ''),
-      tgt1: String(s.tgt1 ?? s.target1 ?? ''),
-      tgt2: String(s.tgt2 ?? s.target2 ?? ''),
-      sl1: (() => {
-        const rawN = Number(String(slVal ?? '').replace(/[₹,\s]/g, ''));
-        return Number.isFinite(rawN) && rawN > 0 ? String(Math.round(rawN + 1e-9)) : String(slVal ?? '');
-      })(),
-      sl2: (() => {
-        const rawN = Number(String(slVal ?? '').replace(/[₹,\s]/g, ''));
-        return Number.isFinite(rawN) && rawN > 0 ? String(Math.round(rawN + 1e-9)) : String(slVal ?? '');
-      })(),
-      pointsTargeted: String(s.pointsTargeted ?? ''),
-      possibilityPct: String(s.possibilityPct ?? ''),
-      decimals: String(s.decimals ?? s.optDecimals ?? ''),
-      optDecimals: String(s.optDecimals ?? s.decimals ?? ''),
-      dateStr: String(s.dateStr || ''),
-      timeStr: String(s.timeStr || ''),
-      signalTimeSec: String(s.signalTimeSec ?? s.candleTime ?? ''),
-      candleTime: String(s.candleTime ?? s.signalTimeSec ?? ''),
-      timestampMs: String(s.timestampMs ?? s.createdAt ?? s.timestamp ?? ''),
+      entry: String(s.entry ?? ''),
+      liveLtp: String(s.liveLtp ?? ''),
+      tgt1: String(s.tgt1 ?? ''),
+      tgt2: String(s.tgt2 ?? ''),
+      sl1: String(s.sl1 ?? ''),
       url: relLink,
       tag,
       title: title.slice(0, 120),
@@ -475,9 +307,6 @@ let monitorRunning = false;
 let monitorBaselineSeeded = false;
 const lastKnownSignalStatus = new Map(); // signalId -> status
 
-const MAX_RECENT_SIGNALS = 120;
-const recentDispatchedSignals = []; // newest first ring buffer of full payload.data records
-
 function rememberDispatchedKey(key) {
   if (!key) return;
   dispatchedKeysMemory.add(key);
@@ -485,32 +314,6 @@ function rememberDispatchedKey(key) {
     const first = dispatchedKeysMemory.values().next().value;
     if (first) dispatchedKeysMemory.delete(first);
   }
-}
-
-export function recordRecentDispatchedSignal(signal, eventType = 'NEW') {
-  if (!signal || typeof signal !== 'object' || !signal.id) return null;
-  const built = buildSignalPushPayload(signal, eventType, '');
-  const entry = {
-    ...built.data,
-    resultText: built.data.resultText || built.data.status || String(signal.resultText || signal.status || ''),
-    eventType: String(eventType || built.data.eventType || 'NEW').toUpperCase(),
-    dispatchedAtMs: Date.now()
-  };
-  const idx = recentDispatchedSignals.findIndex((item) => item && item.signalId === entry.signalId);
-  if (idx >= 0) {
-    recentDispatchedSignals.splice(idx, 1);
-  }
-  recentDispatchedSignals.unshift(entry);
-  if (recentDispatchedSignals.length > MAX_RECENT_SIGNALS) {
-    recentDispatchedSignals.length = MAX_RECENT_SIGNALS;
-  }
-  return entry;
-}
-
-export function getRecentDispatchedSignals(sinceMs = 0) {
-  const cutoff = Number(sinceMs) || 0;
-  if (cutoff <= 0) return recentDispatchedSignals.slice();
-  return recentDispatchedSignals.filter((item) => Number(item?.dispatchedAtMs || 0) >= cutoff);
 }
 
 export async function ensureFirebaseAdminInitialized() {
@@ -831,7 +634,6 @@ export async function dispatchDeduplicatedSignalPush(signal, eventType = 'NEW', 
     eventType: String(eventType || 'NEW')
   });
 
-  recordRecentDispatchedSignal(signal, eventType);
   const payload = buildSignalPushPayload(signal, eventType, baseUrl);
   const result = await sendPushToAllSignedInDevices(payload);
   return { ...result, skipped: false, key: check.key };
@@ -947,7 +749,6 @@ async function runAutonomousSignalScanCycle() {
         const analysis = aioEngine.analyzeMcxIntraday(item.code, fetched.candles, {
           contractName: item.contractName,
           expiry: fetched.expiry,
-          optionExpiry: ocData?.expiry || '',
           ocData
         });
         const latestSig = analysis?.signals?.[analysis.signals.length - 1];
@@ -1011,10 +812,10 @@ async function runAutonomousSignalScanCycle() {
 
 export function startBackgroundSignalMonitor() {
   if (monitorTimer) return;
-  // Delay initial baseline seed briefly (2s) so HTTP startup stays instantaneous
+  // Delay initial baseline seed by 12s so HTTP startup stays instantaneous
   setTimeout(() => {
     runAutonomousSignalScanCycle().catch(() => {});
-  }, 2000);
+  }, 12000);
   monitorTimer = setInterval(() => {
     runAutonomousSignalScanCycle().catch(() => {});
   }, MONITOR_INTERVAL_MS);
@@ -1146,17 +947,5 @@ export function mountPushRoutes(app) {
     const baseUrl = String(process.env.APP_URL || '').trim();
     const result = await dispatchDeduplicatedSignalPush(signal, eventType, baseUrl);
     res.status(200).json(result);
-  });
-
-  // 6) Recent Dispatched Signals Feed (Guarantees AI DIGITAL LIST & Master Signal Log catch up after background/closed pushes)
-  app.get('/api/push/recent-signals', async (req, res) => {
-    res.setHeader('Cache-Control', 'no-store');
-    const authCheck = await verifyCallerIdentity(req);
-    if (!authCheck.authenticated) {
-      return res.status(401).json({ ok: false, error: authCheck.error || 'Unauthorized' });
-    }
-    const sinceMs = Number(req.query?.since || 0) || 0;
-    const signals = getRecentDispatchedSignals(sinceMs);
-    res.status(200).json({ ok: true, signals });
   });
 }

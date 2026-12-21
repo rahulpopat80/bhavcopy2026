@@ -1,0 +1,2352 @@
+(function (global) {
+    'use strict';
+
+    const STORE_KEY = 'rf_notif_hub_v1';
+    const LIFETIME_KEY = 'rf_notif_lifetime_stats_v1';
+    const NOTIF_EVENTS_KEY = 'rf_notif_events_log_v1';
+    const DELETED_KEY = 'rf_notif_deleted_keys_v1';
+    const MAX_ACTIVE_ROWS = 400;
+    const MAX_ARCHIVE_ROWS = 800;
+    const MAX_EVENT_ROWS = 400;
+    const LIVE_TICK_MS = 220; // ~4.5 updates/sec
+
+    const MODULES = [
+        { id: 'aio', key: 'ALL-IN-ONE TERMINAL', label: 'ALL-IN-ONE TERMINAL', short: 'ALL-IN-ONE', color: '#38bdf8' },
+        { id: 'candle_chart_basic', key: 'CANDLE CHART BASIC', label: 'CANDLE CHART BASIC', short: 'CANDLE BASIC', color: '#fbbf24' },
+        { id: 'ai_digital', key: 'AI DIGITAL', label: 'AI DIGITAL', short: 'AI DIGITAL', color: '#a855f7' },
+        { id: 'ai_charts', key: 'AI CHARTS', label: 'AI CHARTS', short: 'AI CHARTS', color: '#34d399' }
+    ];
+
+    const MODULE_BY_KEY = Object.create(null);
+    MODULES.forEach(m => { MODULE_BY_KEY[m.id] = m; MODULE_BY_KEY[m.key] = m; });
+
+    const DEFAULT_LOTS = {
+        NIFTY: 75, NIFTY50: 75, '^NSEI': 75,
+        BANKNIFTY: 35, '^NSEBANK': 35,
+        SENSEX: 20, '^BSESN': 20,
+        FINNIFTY: 65, MIDCPNIFTY: 120,
+        GOLD: 100, GOLD_INR: 100, GOLDM: 10, GOLDM_INR: 10,
+        SILVER: 30, SILVER_INR: 30, SILVERM: 5, SILVERM_INR: 5,
+        RELIANCE: 500, TCS: 175, HDFCBANK: 550, ICICIBANK: 700,
+        INFY: 400, SBIN: 750, ITC: 1600, LT: 150,
+        AXISBANK: 625, KOTAKBANK: 400, BHARTIARTL: 475,
+        TATAMOTORS: 550, MARUTI: 50, SUNPHARMA: 350, BAJFINANCE: 125
+    };
+
+    const FULLSCREEN_TICKERS = [
+        { id: 'NIFTY', label: 'NIFTY 50', aliases: ['^NSEI', 'NIFTY', 'NIFTY 50', 'NIFTY50'] },
+        { id: 'SENSEX', label: 'SENSEX', aliases: ['^BSESN', 'SENSEX'] },
+        { id: 'BANKNIFTY', label: 'BANK NIFTY', aliases: ['^NSEBANK', 'BANKNIFTY', 'BANK NIFTY'] },
+        { id: 'SILVERM', label: 'SILVER MINI', aliases: ['SILVERM', 'SILVERM_INR', 'SILVER MINI'] },
+        { id: 'GOLDM', label: 'GOLD MINI', aliases: ['GOLDM', 'GOLDM_INR', 'GOLD MINI'] }
+    ];
+
+    const state = {
+        activeView: 'main', // 'main' | 'contract_over' | 'notifications' | 'tips_count'
+        selectedModules: new Set(['all']),
+        isFullscreen: false,
+        entries: [],
+        archive: [],
+        notifEvents: [],
+        lifetime: createEmptyLifetime(),
+        liveTimer: null,
+        scanTimer: null,
+        lastSyncAt: 0,
+        lastRenderAt: 0,
+        lastPriceCache: Object.create(null),
+        lastTickerSnapshot: Object.create(null),
+        rowDomMap: new Map(),
+        eventRowDomMap: new Map(),
+        hydrated: false,
+        lastBeepAt: 0,
+        selectedIds: new Set(),
+        selectedEventKeys: new Set(),
+        deletedIds: new Set(),
+        deletedSeKeys: new Set()
+    };
+
+    let __rfBeepAudioCtx = null;
+    function getBeepAudioCtx() {
+        try {
+            const Ctx = global.AudioContext || global.webkitAudioContext;
+            if (!Ctx) return null;
+            if (!__rfBeepAudioCtx) __rfBeepAudioCtx = new Ctx();
+            if (__rfBeepAudioCtx.state === 'suspended') __rfBeepAudioCtx.resume().catch(() => {});
+            return __rfBeepAudioCtx;
+        } catch (_) {
+            return null;
+        }
+    }
+
+    function isSoundAlertEnabled() {
+        try {
+            if (global.RfSound && typeof global.RfSound.isEnabled === 'function') {
+                return Boolean(global.RfSound.isEnabled());
+            }
+            const raw = localStorage.getItem('rf_aio_sound_enabled_v1');
+            return raw !== '0' && raw !== 'false';
+        } catch (_) {
+            return true;
+        }
+    }
+
+    function playNewSuggestionBeep(force = false) {
+        if (!force && !isSoundAlertEnabled()) return false;
+        const now = Date.now();
+        if (!force && (now - state.lastBeepAt) < 900) return false;
+        state.lastBeepAt = now;
+        try {
+            const ctx = getBeepAudioCtx();
+            if (!ctx) return false;
+            const t0 = ctx.currentTime;
+            // Clean dual-tone trading alert beep
+            const freqs = [880, 1174.66];
+            freqs.forEach((f, idx) => {
+                const osc = ctx.createOscillator();
+                const gain = ctx.createGain();
+                osc.type = 'sine';
+                osc.frequency.setValueAtTime(f, t0 + idx * 0.11);
+                gain.gain.setValueAtTime(0.0001, t0 + idx * 0.11);
+                gain.gain.exponentialRampToValueAtTime(0.18, t0 + idx * 0.11 + 0.02);
+                gain.gain.exponentialRampToValueAtTime(0.0001, t0 + idx * 0.11 + 0.16);
+                osc.connect(gain);
+                gain.connect(ctx.destination);
+                osc.start(t0 + idx * 0.11);
+                osc.stop(t0 + idx * 0.11 + 0.18);
+            });
+            return true;
+        } catch (_) {
+            return false;
+        }
+    }
+
+    function computeListTotals(records) {
+        let profit = 0;
+        let loss = 0;
+        for (const r of records) {
+            const pnl = computeRowPnl(r);
+            if (pnl >= 0) profit += pnl;
+            else loss += Math.abs(pnl);
+        }
+        const totalProfit = Math.round(profit);
+        const totalLoss = Math.round(loss);
+        return {
+            count: records.length,
+            profit: totalProfit,
+            loss: totalLoss,
+            net: totalProfit - totalLoss
+        };
+    }
+
+    function createEmptyLifetime() {
+        const out = {};
+        MODULES.forEach(m => {
+            out[m.id] = { tgt1: 0, tgt2: 0, sl: 0, totalProfit: 0, totalLoss: 0, settledIds: {} };
+        });
+        return out;
+    }
+
+    function escapeHtml(val) {
+        return String(val ?? '')
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;')
+            .replace(/'/g, '&#39;');
+    }
+
+    function normalizeModuleId(raw) {
+        const s = String(raw || '').trim().toUpperCase();
+        if (!s) return 'ai_charts';
+        if (s.includes('ALL-IN-ONE') || s.includes('ALL IN ONE') || s === 'AIO' || s === 'MCX' || s === 'INDEX' || s === 'NSE') return 'aio';
+        if (s.includes('CANDLE') || s === 'CANDLE_CHART_BASIC') return 'candle_chart_basic';
+        if (s.includes('DIGITAL') || s === 'AI_DIGITAL') return 'ai_digital';
+        if (s.includes('CHART') || s === 'AI_CHARTS') return 'ai_charts';
+        return 'ai_charts';
+    }
+
+    function getModuleMeta(raw) {
+        return MODULE_BY_KEY[normalizeModuleId(raw)] || MODULES[3];
+    }
+
+    function parsePriceNum(v) {
+        if (typeof v === 'number') return Number.isFinite(v) ? v : 0;
+        const cleaned = String(v ?? '').replace(/[^0-9.-]/g, '');
+        if (!cleaned) return 0;
+        const n = Number(cleaned);
+        return Number.isFinite(n) ? n : 0;
+    }
+
+    function roundEntry010(v) {
+        const n = parsePriceNum(v);
+        if (!Number.isFinite(n) || n <= 0) return 0;
+        return Math.round(n * 10) / 10;
+    }
+
+    function roundSlInt(v) {
+        const n = parsePriceNum(v);
+        if (!Number.isFinite(n) || n <= 0) return 0;
+        return Math.round(n);
+    }
+
+    function fmtNum(v, decimals = 2) {
+        const n = Number(v);
+        if (!Number.isFinite(n)) return '--';
+        return n.toLocaleString('en-IN', {
+            minimumFractionDigits: decimals,
+            maximumFractionDigits: decimals
+        });
+    }
+
+    function fmtInr(v, decimals = 0) {
+        const n = Number(v);
+        if (!Number.isFinite(n)) return '₹0';
+        const sign = n < 0 ? '-' : (n > 0 ? '+' : '');
+        const abs = Math.abs(n);
+        return `${sign}₹${abs.toLocaleString('en-IN', {
+            minimumFractionDigits: decimals,
+            maximumFractionDigits: decimals
+        })}`;
+    }
+
+    function getIstNowParts(ms = Date.now()) {
+        const d = new Date(Number(ms) || Date.now());
+        const formatter = new Intl.DateTimeFormat('en-GB', {
+            timeZone: 'Asia/Kolkata',
+            year: 'numeric',
+            month: 'short',
+            day: '2-digit',
+            hour: '2-digit',
+            minute: '2-digit',
+            second: '2-digit',
+            hour12: true
+        });
+        const parts = {};
+        for (const p of formatter.formatToParts(d)) parts[p.type] = p.value;
+        const isoFmt = new Intl.DateTimeFormat('en-CA', {
+            timeZone: 'Asia/Kolkata',
+            year: 'numeric',
+            month: '2-digit',
+            day: '2-digit'
+        });
+        const isoDate = isoFmt.format(d); // YYYY-MM-DD
+        const dateLabel = `${parts.day} ${parts.month} ${parts.year}`;
+        const hh = String(parts.hour || '12').padStart(2, '0');
+        const mm = String(parts.minute || '00').padStart(2, '0');
+        const ap = String(parts.dayPeriod || 'AM').toUpperCase();
+        return { isoDate, dateLabel, time12: `${hh}:${mm} ${ap}`, ms: d.getTime() };
+    }
+
+    function formatAgeSuffix(createdMs, nowMs = Date.now()) {
+        const diffSec = Math.max(0, Math.floor((nowMs - createdMs) / 1000));
+        const hrs = Math.floor(diffSec / 3600);
+        const mins = Math.floor((diffSec % 3600) / 60);
+        if (hrs > 0 && mins > 0) return `(${hrs} H ${mins} M)`;
+        if (hrs > 0) return `(${hrs} H)`;
+        return `(${Math.max(0, mins)} M)`;
+    }
+
+    function formatMinAgoSuffix(createdMs, nowMs = Date.now()) {
+        const diffSec = Math.max(0, Math.floor((nowMs - createdMs) / 1000));
+        const totalMins = Math.floor(diffSec / 60);
+        if (totalMins < 1) return '(Just Now)';
+        if (totalMins < 60) return `(${totalMins} Min Ago)`;
+        const hrs = Math.floor(totalMins / 60);
+        const rem = totalMins % 60;
+        if (hrs < 24) return rem > 0 ? `(${hrs} H ${rem} M Ago)` : `(${hrs} H Ago)`;
+        const days = Math.floor(hrs / 24);
+        const remH = hrs % 24;
+        return remH > 0 ? `(${days} D ${remH} H Ago)` : `(${days} D Ago)`;
+    }
+
+    function fmtPtsCompact(val) {
+        if (!Number.isFinite(val)) return '--';
+        const rounded = Math.round(val * 10) / 10;
+        const sign = rounded > 0 ? '+' : '';
+        return `${sign}${Number.isInteger(rounded) ? rounded : rounded.toFixed(1)}`;
+    }
+
+    function computeTgtPointsInfo(rec) {
+        const entry = Number(rec?.entry) || 0;
+        const t1 = Number(rec?.target1) || 0;
+        const t2 = Number(rec?.target2) || 0;
+        if (entry <= 0) return { text: '--', title: 'Entry unavailable', pos: false };
+        const p1 = t1 > 0 ? (t1 - entry) : NaN;
+        const p2 = t2 > 0 ? (t2 - entry) : NaN;
+        if (Number.isFinite(p1) && Number.isFinite(p2)) {
+            return {
+                text: `${fmtPtsCompact(p1)} / ${fmtPtsCompact(p2)}`,
+                title: `Tgt 1 - Entry: ${fmtPtsCompact(p1)} pts | Tgt 2 - Entry: ${fmtPtsCompact(p2)} pts`,
+                pos: p1 > 0 || p2 > 0
+            };
+        }
+        if (Number.isFinite(p1)) {
+            return { text: `${fmtPtsCompact(p1)} pts`, title: `Tgt 1 - Entry: ${fmtPtsCompact(p1)} pts`, pos: p1 > 0 };
+        }
+        if (Number.isFinite(p2)) {
+            return { text: `${fmtPtsCompact(p2)} pts`, title: `Tgt 2 - Entry: ${fmtPtsCompact(p2)} pts`, pos: p2 > 0 };
+        }
+        return { text: '--', title: 'Target unavailable', pos: false };
+    }
+
+    function buildGaugeArcPath(cx, cy, rOuter, rInner, startDeg, endDeg) {
+        const rad = Math.PI / 180;
+        const x1o = cx + rOuter * Math.cos(startDeg * rad);
+        const y1o = cy - rOuter * Math.sin(startDeg * rad);
+        const x2o = cx + rOuter * Math.cos(endDeg * rad);
+        const y2o = cy - rOuter * Math.sin(endDeg * rad);
+        const x2i = cx + rInner * Math.cos(endDeg * rad);
+        const y2i = cy - rInner * Math.sin(endDeg * rad);
+        const x1i = cx + rInner * Math.cos(startDeg * rad);
+        const y1i = cy - rInner * Math.sin(startDeg * rad);
+        return [
+            `M ${x1o.toFixed(2)} ${y1o.toFixed(2)}`,
+            `A ${rOuter} ${rOuter} 0 0 1 ${x2o.toFixed(2)} ${y2o.toFixed(2)}`,
+            `L ${x2i.toFixed(2)} ${y2i.toFixed(2)}`,
+            `A ${rInner} ${rInner} 0 0 0 ${x1i.toFixed(2)} ${y1i.toFixed(2)}`,
+            'Z'
+        ].join(' ');
+    }
+
+    function buildFiveSegmentGaugeSvg(pct) {
+        const clamped = Math.max(0, Math.min(100, Number(pct) || 0));
+        const segments = [
+            { from: 179.0, to: 145.0, color: '#ef330a' }, // Red
+            { from: 143.0, to: 109.0, color: '#f97316' }, // Orange
+            { from: 107.0, to: 73.0,  color: '#facc15' }, // Yellow
+            { from: 71.0,  to: 37.0,  color: '#84cc16' }, // Light Green
+            { from: 35.0,  to: 1.0,   color: '#16a34a' }  // Green
+        ];
+        const cx = 56;
+        const cy = 50;
+        const arcs = segments.map(s =>
+            `<path d="${buildGaugeArcPath(cx, cy, 46, 25, s.from, s.to)}" fill="${s.color}"></path>`
+        ).join('');
+        // 0% -> -86deg (left), 50% -> 0deg (straight up), 100% -> +86deg (right)
+        const angleDeg = -86 + (clamped / 100) * 172;
+        return `
+            <svg viewBox="0 0 112 60" class="notif-gauge-svg" aria-hidden="true">
+                ${arcs}
+                <g class="notif-gauge-needle" style="transform: rotate(${angleDeg.toFixed(1)}deg); transform-origin: ${cx}px ${cy}px;">
+                    <path d="M ${cx - 5.2} ${cy} L ${cx - 1.1} ${cy - 34} Q ${cx} ${cy - 36.2} ${cx + 1.1} ${cy - 34} L ${cx + 5.2} ${cy} A 5.8 5.8 0 1 1 ${cx - 5.2} ${cy} Z" class="notif-gauge-needle-body"></path>
+                    <circle cx="${cx}" cy="${cy}" r="7.2" class="notif-gauge-hub"></circle>
+                    <circle cx="${cx}" cy="${cy}" r="3.0" class="notif-gauge-hub-inner"></circle>
+                </g>
+            </svg>
+        `;
+    }
+
+    function cleanBaseScript(raw) {
+        let s = String(raw || '').trim().toUpperCase();
+        s = s.replace(/^\^/, '').replace(/\.NS$/i, '').replace(/_INR$/i, '');
+        if (s === 'NSEI' || s === 'NIFTY 50' || s === 'NIFTY50' || s === 'NIFTY') return 'NIFTY50';
+        if (s === 'NSEBANK' || s === 'BANK NIFTY' || s === 'BANKNIFTY') return 'BANKNIFTY';
+        if (s === 'BSESN' || s === 'SENSEX') return 'SENSEX';
+        if (s === 'GOLD MINI' || s === 'GOLDM') return 'GOLDM';
+        if (s === 'SILVER MINI' || s === 'SILVERM') return 'SILVERM';
+        const firstToken = s.split(/\s+/)[0] || s;
+        return firstToken.replace(/[^A-Z0-9&_-]/g, '') || s;
+    }
+
+    function resolveLotSize(scriptBase, explicitLot) {
+        const num = Number(explicitLot);
+        if (Number.isFinite(num) && num > 0) return Math.round(num);
+        const eng = global.RfAiChartsEngine;
+        if (eng && typeof eng.getLotSizeForSymbol === 'function') {
+            const found = Number(eng.getLotSizeForSymbol(scriptBase));
+            if (Number.isFinite(found) && found > 0) return Math.round(found);
+        }
+        const aio = global.RfAioStrategyEngine;
+        if (aio && typeof aio.getAioLotSize === 'function') {
+            const found = Number(aio.getAioLotSize(scriptBase));
+            if (Number.isFinite(found) && found > 0) return Math.round(found);
+        }
+        return DEFAULT_LOTS[cleanBaseScript(scriptBase)] || 1;
+    }
+
+    const MONTHS_SHORT = ['JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN', 'JUL', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC'];
+
+    function isoToExpiryTag(iso) {
+        const m = String(iso || '').trim().match(/^(\d{4})-(\d{2})-(\d{2})$/);
+        if (!m) return '';
+        const monIdx = Number(m[2]) - 1;
+        if (monIdx < 0 || monIdx > 11) return '';
+        return `${m[3]}${MONTHS_SHORT[monIdx]}${m[1]}`;
+    }
+
+    function fallbackScheduleExpiryTag(symbolBase, refMs = Date.now()) {
+        const sym = cleanBaseScript(symbolBase);
+        const istParts = {};
+        const fmt = new Intl.DateTimeFormat('en-CA', {
+            timeZone: 'Asia/Kolkata',
+            year: 'numeric',
+            month: '2-digit',
+            day: '2-digit',
+            weekday: 'short',
+            hour: '2-digit',
+            minute: '2-digit',
+            hour12: false
+        });
+        for (const p of fmt.formatToParts(new Date(Number(refMs) || Date.now()))) istParts[p.type] = p.value;
+        const year = Number(istParts.year);
+        const month = Number(istParts.month);
+        const day = Number(istParts.day);
+        const mins = (Number(istParts.hour === '24' ? 0 : istParts.hour) * 60) + Number(istParts.minute);
+        const dowMap = { Sun: 0, Mon: 1, Tue: 2, Wed: 3, Thu: 4, Fri: 5, Sat: 6 };
+        const dow = dowMap[istParts.weekday] ?? new Date(Date.UTC(year, month - 1, day)).getUTCDay();
+        const isMcx = sym.includes('GOLD') || sym.includes('SILVER');
+        const isSensex = sym === 'SENSEX';
+        const isNifty = sym === 'NIFTY50' || sym === 'NIFTY';
+
+        const lastWeekday = (y, m, targetDow) => {
+            const last = new Date(Date.UTC(y, m, 0));
+            const diff = (last.getUTCDay() - targetDow + 7) % 7;
+            last.setUTCDate(last.getUTCDate() - diff);
+            return last.toISOString().slice(0, 10);
+        };
+
+        if (isMcx) {
+            const mcxDay = sym.includes('SILVER') ? 28 : 29;
+            const lastDay = new Date(Date.UTC(year, month, 0)).getUTCDate();
+            const dNum = Math.min(mcxDay, lastDay);
+            if (day < dNum || (day === dNum && mins <= 1410)) {
+                return isoToExpiryTag(`${year}-${String(month).padStart(2, '0')}-${String(dNum).padStart(2, '0')}`);
+            }
+            const nm = month === 12 ? 1 : month + 1;
+            const ny = month === 12 ? year + 1 : year;
+            const nd = Math.min(mcxDay, new Date(Date.UTC(ny, nm, 0)).getUTCDate());
+            return isoToExpiryTag(`${ny}-${String(nm).padStart(2, '0')}-${String(nd).padStart(2, '0')}`);
+        }
+        if (isNifty || isSensex) {
+            const targetDow = isSensex ? 4 : 2;
+            const d = new Date(Date.UTC(year, month - 1, day));
+            let addDays = (targetDow - dow + 7) % 7;
+            if (addDays === 0 && mins > 930) addDays = 7;
+            d.setUTCDate(d.getUTCDate() + addDays);
+            return isoToExpiryTag(d.toISOString().slice(0, 10));
+        }
+        const curLastTue = lastWeekday(year, month, 2);
+        const curIso = `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+        if (curIso < curLastTue || (curIso === curLastTue && mins <= 930)) {
+            return isoToExpiryTag(curLastTue);
+        }
+        const nm = month === 12 ? 1 : month + 1;
+        const ny = month === 12 ? year + 1 : year;
+        return isoToExpiryTag(lastWeekday(ny, nm, 2));
+    }
+
+    function resolveActiveExpiryTag(symbolBase, refMs = Date.now()) {
+        const eng = global.RfAiChartsEngine;
+        if (eng && typeof eng.resolveCurrentMonthOptionExpiry === 'function') {
+            try {
+                const resolved = eng.resolveCurrentMonthOptionExpiry(null, '', symbolBase, refMs);
+                if (typeof resolved === 'string') {
+                    const asTag = isoToExpiryTag(resolved) || (resolved.match(/\b(\d{2}[A-Z]{3}\d{4})\b/i)?.[1] || '').toUpperCase();
+                    if (asTag) return asTag;
+                } else if (resolved && resolved.expiryTag) {
+                    return String(resolved.expiryTag).toUpperCase();
+                }
+            } catch (_) {}
+        }
+        return fallbackScheduleExpiryTag(symbolBase, refMs);
+    }
+
+    function parseContractParts(entry) {
+        const rawText = String(entry.contractLabel || entry.scriptName || entry.symbol || '').toUpperCase();
+        const base = cleanBaseScript(entry.symbolCode || entry.symbol || rawText);
+        let side = String(entry.optionType || entry.side || entry.direction || '').toUpperCase();
+        if (side.includes('PUT') || side.includes('PE') || side.includes('SELL') || side.includes('SHORT')) side = 'PUT';
+        else side = 'CALL';
+
+        const refMs = Number(entry.createdMs || entry.timestampMs || entry.eventMs || (Number(entry.signalTimeSec) ? Number(entry.signalTimeSec) * 1000 : Date.now())) || Date.now();
+        const rawExpField = String(entry.expiryTag || entry.expiry || '').toUpperCase().trim();
+        const expMatch = rawText.match(/\b(\d{2}[A-Z]{3}\d{4})\b/) || rawExpField.match(/\b(\d{2}[A-Z]{3}\d{4})\b/);
+        let expiryTag = expMatch ? expMatch[1] : isoToExpiryTag(rawExpField);
+        if (!expiryTag || expiryTag === '--') {
+            expiryTag = resolveActiveExpiryTag(base, refMs);
+        }
+
+        let strike = entry.strike ? String(entry.strike).replace(/[^\d.]/g, '') : '';
+        if (!strike) {
+            const m = rawText.match(/\b(\d{3,6}(?:\.\d+)?)\s*(?:CE|PE|CALL|PUT)\b/);
+            if (m) strike = m[1];
+        }
+        if (!strike || strike === '--') {
+            const spot = readLivePriceForSymbol(base)?.price || 0;
+            if (spot > 0) {
+                const step = (base === 'NIFTY50') ? 50
+                    : (base === 'BANKNIFTY' || base === 'SENSEX') ? 100
+                    : (base.includes('GOLD') || base.includes('SILVER')) ? 1000
+                    : (spot >= 2000 ? 20 : spot >= 1000 ? 10 : spot >= 500 ? 5 : 2);
+                strike = String(Math.round(spot / step) * step);
+            }
+        }
+        const lotSize = resolveLotSize(base, entry.lotSize);
+        const expToday = isExpiryToday(expiryTag);
+        return { base, side, expiryTag: expiryTag || '--', strike: strike || '--', lotSize, expToday };
+    }
+
+    function isExpiryToday(expiryTag) {
+        const t = String(expiryTag || '').trim().toUpperCase();
+        const m = t.match(/^(\d{2})([A-Z]{3})(\d{4})$/);
+        if (!m) return false;
+        const now = getIstNowParts();
+        const nowParts = now.dateLabel.toUpperCase().split(/\s+/);
+        return m[1] === nowParts[0] && m[2] === nowParts[1] && m[3] === nowParts[2];
+    }
+
+    function getDedupKey(item) {
+        const modId = normalizeModuleId(item.moduleId || item.module);
+        const base = cleanBaseScript(item.symbolBase || item.symbol || item.scriptName);
+        const strike = String(item.strike || '--');
+        const side = String(item.side || 'CALL').toUpperCase();
+        const dateIso = String(item.dateIso || getIstNowParts(item.createdMs).isoDate);
+        return `${modId}|${dateIso}|${base}|${side}|${strike}`;
+    }
+
+    function getScriptEntryKey(item) {
+        if (!item) return '';
+        const base = cleanBaseScript(item.symbolBase || item.symbol || item.scriptName);
+        const entryNum = roundEntry010(item.entry);
+        if (!base || entryNum <= 0) return '';
+        return `${base}::${entryNum.toFixed(1)}`;
+    }
+
+    function normalizeResultStatus(rawStatus, rawResultText) {
+        const s = `${rawStatus || ''} ${rawResultText || ''}`.toUpperCase();
+        if (s.includes('TGT 2') || s.includes('TGT2') || s.includes('TARGET 2')) return 'TGT_2_HIT';
+        if (s.includes('SL HIT') || s.includes('SL 1 HIT') || s.includes('SL 2 HIT') || s.includes('SL_HIT') || s.includes('STOP LOSS')) return 'SL_HIT';
+        if (s.includes('TGT 1') || s.includes('TGT1') || s.includes('TARGET 1') || s.includes('TARGET_HIT')) return 'TGT_1_HIT';
+        return 'OPEN';
+    }
+
+    function statusDisplayText(status) {
+        if (status === 'TGT_2_HIT') return 'Tgt 2 Hit';
+        if (status === 'TGT_1_HIT') return 'Tgt 1 Hit';
+        if (status === 'SL_HIT') return 'SL Hit';
+        return 'OPEN';
+    }
+
+    function computeRowPnl(entry) {
+        const e = Number(entry.entry) || 0;
+        const ltp = Number(entry.liveLtp) || e;
+        const lot = Math.max(1, Number(entry.lotSize) || 1);
+        if (e <= 0 || ltp <= 0) return 0;
+        return Math.round((ltp - e) * lot);
+    }
+
+    function normalizeRecord(raw) {
+        if (!raw || typeof raw !== 'object') return null;
+        const modMeta = getModuleMeta(raw.moduleId || raw.module || raw.source);
+        const createdMs = Number(raw.createdMs || raw.timestampMs || (Number(raw.signalTimeSec) ? Number(raw.signalTimeSec) * 1000 : Date.now())) || Date.now();
+        const dt = getIstNowParts(createdMs);
+        const parsed = parseContractParts(raw);
+
+        const entry = roundEntry010(raw.entry ?? raw.optEntry ?? raw.entryPrice ?? 0);
+        const liveLtpRaw = parsePriceNum(raw.liveLtp ?? raw.ltp ?? raw.currentLtp ?? entry);
+        const liveLtp = Number.isFinite(liveLtpRaw) && liveLtpRaw > 0 ? liveLtpRaw : entry;
+
+        const target1 = parsePriceNum(raw.target1 ?? raw.tgt1 ?? raw.optTarget1 ?? 0) || 0;
+        const target2 = parsePriceNum(raw.target2 ?? raw.tgt2 ?? raw.optTarget2 ?? 0) || 0;
+        const rawSl = parsePriceNum(raw.sl ?? raw.sl1 ?? raw.stopLoss ?? raw.optSl ?? raw.optSl1 ?? 0) || 0;
+        const sl = rawSl > 0 ? roundSlInt(rawSl) : (entry > 0 ? roundSlInt(entry * 0.85) : 0);
+
+        let status = normalizeResultStatus(raw.status, raw.resultText);
+        // Never allow market-close expiry text to become SL unless price actually breached SL
+        if (String(raw.resultText || '').toUpperCase().includes('MARKET CLOSE') && !(liveLtp > 0 && sl > 0 && liveLtp <= sl)) {
+            status = 'OPEN';
+        }
+        // Auto-repair stuck OPEN rows whose live LTP already breached SL
+        if (status === 'OPEN' && liveLtp > 0 && sl > 0 && liveLtp <= sl) {
+            status = 'SL_HIT';
+        }
+        if (status !== 'TGT_2_HIT' && target2 > 0 && liveLtp >= target2 && entry > 0 && liveLtp > entry) {
+            status = 'TGT_2_HIT';
+        } else if (status === 'OPEN' && target1 > 0 && liveLtp >= target1 && entry > 0 && liveLtp > entry) {
+            status = 'TGT_1_HIT';
+        }
+
+        const id = String(raw.id || `${modMeta.id}_${dt.isoDate}_${parsed.base}_${parsed.side}_${parsed.strike}_${Math.round(entry)}`);
+        return {
+            id,
+            moduleId: modMeta.id,
+            moduleLabel: modMeta.label,
+            source: modMeta.id,
+            symbol: String(raw.symbolCode || raw.symbol || parsed.base),
+            symbolBase: parsed.base,
+            side: parsed.side,
+            optionType: parsed.side === 'PUT' ? 'PE' : 'CE',
+            expiryTag: parsed.expiryTag,
+            expToday: parsed.expToday,
+            strike: parsed.strike,
+            lotSize: parsed.lotSize,
+            contractLabel: `${parsed.base} ${parsed.expiryTag} ${parsed.strike} ${parsed.side === 'PUT' ? 'PE' : 'CE'} (Lot = ${parsed.lotSize})`,
+            createdMs,
+            dateIso: String(raw.dateIso || dt.isoDate),
+            dateLabel: String(raw.dateLabel || dt.dateLabel),
+            time12: String(raw.time12 || dt.time12),
+            entry,
+            liveLtp,
+            target1,
+            target2,
+            sl,
+            status,
+            resultText: statusDisplayText(status),
+            chancePct: Number.isFinite(Number(raw.chancePct ?? raw.possibilityPct)) ? Math.round(Number(raw.chancePct ?? raw.possibilityPct)) : 70,
+            pinned: Boolean(raw.pinned),
+            interval: String(raw.interval || '5m').toLowerCase(),
+            sigId: raw.sigId || null,
+            signalTimeSec: Number(raw.signalTimeSec) || Math.floor(createdMs / 1000)
+        };
+    }
+
+    function dedupKeepEarliest(list, tsField = 'createdMs') {
+        if (!Array.isArray(list) || list.length === 0) return [];
+        const sortedAsc = [...list].filter(Boolean).sort((a, b) => {
+            const ta = Number(a[tsField]) || 0;
+            const tb = Number(b[tsField]) || 0;
+            if (ta !== tb) return ta - tb;
+            return String(a.id || a.eventKey || '').localeCompare(String(b.id || b.eventKey || ''));
+        });
+        const out = [];
+        const byScriptEntry = new Map();
+        const byModKey = new Map();
+        const byId = new Set();
+
+        for (const item of sortedAsc) {
+            const uid = item.id || item.eventKey || '';
+            if (uid && byId.has(uid)) continue;
+
+            const seKey = getScriptEntryKey(item);
+            if (seKey && byScriptEntry.has(seKey)) {
+                const kept = byScriptEntry.get(seKey);
+                kept.pinned = Boolean(kept.pinned || item.pinned);
+                if (Number(item.liveLtp) > 0) kept.liveLtp = item.liveLtp;
+                if (item.target1 > 0 && !(kept.target1 > 0)) kept.target1 = item.target1;
+                if (item.target2 > 0 && !(kept.target2 > 0)) kept.target2 = item.target2;
+                if (item.sl > 0 && !(kept.sl > 0)) kept.sl = item.sl;
+                if (kept.status === 'OPEN' && item.status && item.status !== 'OPEN') {
+                    kept.status = item.status;
+                    kept.resultText = statusDisplayText(item.status);
+                } else if (item.status === 'TGT_2_HIT' || item.status === 'SL_HIT') {
+                    kept.status = item.status;
+                    kept.resultText = statusDisplayText(item.status);
+                }
+                continue;
+            }
+
+            if (tsField === 'createdMs') {
+                const mk = getDedupKey(item);
+                const prevSameMk = byModKey.get(mk);
+                if (prevSameMk && Math.abs((Number(prevSameMk.entry) || 0) - (Number(item.entry) || 0)) <= 50) {
+                    prevSameMk.pinned = Boolean(prevSameMk.pinned || item.pinned);
+                    if (Number(item.liveLtp) > 0) prevSameMk.liveLtp = item.liveLtp;
+                    if (prevSameMk.status === 'OPEN' && item.status && item.status !== 'OPEN') {
+                        prevSameMk.status = item.status;
+                        prevSameMk.resultText = statusDisplayText(item.status);
+                    }
+                    continue;
+                }
+                if (!prevSameMk) byModKey.set(mk, item);
+            }
+
+            if (uid) byId.add(uid);
+            if (seKey) byScriptEntry.set(seKey, item);
+            out.push(item);
+        }
+        return out;
+    }
+
+    function dedupEventsKeepEarliest(list) {
+        if (!Array.isArray(list) || list.length === 0) return [];
+        const sortedAsc = [...list].filter(Boolean).sort((a, b) => (Number(a.eventMs) || 0) - (Number(b.eventMs) || 0));
+        const out = [];
+        const bySe = new Map();
+        const byKey = new Map();
+        for (const ev of sortedAsc) {
+            const ek = String(ev.eventKey || '');
+            const seKey = getScriptEntryKey(ev);
+            const existing = (seKey && bySe.get(seKey)) || (ek && byKey.get(ek)) || null;
+            if (existing) {
+                if (Number(ev.liveLtp) > 0) existing.liveLtp = ev.liveLtp;
+                if (existing.status === 'OPEN' && ev.status && ev.status !== 'OPEN') {
+                    existing.status = ev.status;
+                    existing.resultText = statusDisplayText(ev.status);
+                } else if (ev.status === 'TGT_2_HIT' || ev.status === 'SL_HIT') {
+                    existing.status = ev.status;
+                    existing.resultText = statusDisplayText(ev.status);
+                }
+                continue;
+            }
+            if (seKey) bySe.set(seKey, ev);
+            if (ek) byKey.set(ek, ev);
+            out.push(ev);
+        }
+        out.sort((a, b) => (Number(b.eventMs) || 0) - (Number(a.eventMs) || 0));
+        return out.slice(0, MAX_EVENT_ROWS);
+    }
+
+    function isDeletedRecord(rec) {
+        if (!rec) return false;
+        const id = String(rec.id || rec.recId || '');
+        if (id && state.deletedIds.has(id)) return true;
+        const se = getScriptEntryKey(rec);
+        if (se && state.deletedSeKeys.has(se)) return true;
+        return false;
+    }
+
+    function loadPersisted() {
+        try {
+            const rawDel = localStorage.getItem(DELETED_KEY);
+            if (rawDel) {
+                const parsedDel = JSON.parse(rawDel);
+                if (Array.isArray(parsedDel.ids)) state.deletedIds = new Set(parsedDel.ids.filter(Boolean).map(String));
+                if (Array.isArray(parsedDel.seKeys)) state.deletedSeKeys = new Set(parsedDel.seKeys.filter(Boolean).map(String));
+            }
+        } catch (_) {}
+        try {
+            const raw = localStorage.getItem(STORE_KEY);
+            if (raw) {
+                const parsed = JSON.parse(raw);
+                if (Array.isArray(parsed.entries)) {
+                    state.entries = parsed.entries.map(normalizeRecord).filter(r => r && !isDeletedRecord(r));
+                }
+                if (Array.isArray(parsed.archive)) {
+                    state.archive = parsed.archive.map(normalizeRecord).filter(r => r && !isDeletedRecord(r));
+                }
+            }
+        } catch (_) {}
+        try {
+            const rawLife = localStorage.getItem(LIFETIME_KEY);
+            if (rawLife) {
+                const parsed = JSON.parse(rawLife);
+                MODULES.forEach(m => {
+                    if (parsed && parsed[m.id]) {
+                        state.lifetime[m.id] = {
+                            tgt1: Number(parsed[m.id].tgt1) || 0,
+                            tgt2: Number(parsed[m.id].tgt2) || 0,
+                            sl: Number(parsed[m.id].sl) || 0,
+                            totalProfit: Number(parsed[m.id].totalProfit) || 0,
+                            totalLoss: Number(parsed[m.id].totalLoss) || 0,
+                            settledIds: (parsed[m.id].settledIds && typeof parsed[m.id].settledIds === 'object') ? parsed[m.id].settledIds : {}
+                        };
+                    }
+                });
+            }
+        } catch (_) {}
+        try {
+            const rawEvents = localStorage.getItem(NOTIF_EVENTS_KEY);
+            if (rawEvents) {
+                const parsed = JSON.parse(rawEvents);
+                if (Array.isArray(parsed)) {
+                    const repaired = parsed
+                        .filter(e => e && typeof e === 'object' && e.eventKey && !isDeletedRecord(e))
+                        .map(e => {
+                            const expRaw = String(e.expiryTag || '').trim().toUpperCase();
+                            const validExp = expRaw.match(/^\d{2}[A-Z]{3}\d{4}$/) ? expRaw : (isoToExpiryTag(expRaw) || resolveActiveExpiryTag(e.symbolBase || e.symbol, e.eventMs));
+                            return { ...e, expiryTag: validExp || '--', expToday: isExpiryToday(validExp) };
+                        });
+                    state.notifEvents = dedupEventsKeepEarliest(repaired);
+                }
+            }
+        } catch (_) {}
+    }
+
+    function savePersisted() {
+        try {
+            localStorage.setItem(DELETED_KEY, JSON.stringify({
+                ids: Array.from(state.deletedIds).slice(-2000),
+                seKeys: Array.from(state.deletedSeKeys).slice(-2000)
+            }));
+        } catch (_) {}
+        try {
+            localStorage.setItem(STORE_KEY, JSON.stringify({
+                entries: state.entries.slice(0, MAX_ACTIVE_ROWS),
+                archive: state.archive.slice(0, MAX_ARCHIVE_ROWS)
+            }));
+        } catch (_) {}
+        try {
+            localStorage.setItem(LIFETIME_KEY, JSON.stringify(state.lifetime));
+        } catch (_) {}
+        try {
+            localStorage.setItem(NOTIF_EVENTS_KEY, JSON.stringify(state.notifEvents.slice(0, MAX_EVENT_ROWS)));
+        } catch (_) {}
+    }
+
+    function recordNotificationEvent(rec, eventTag = 'NEW', tsOverrideMs) {
+        if (!rec || !rec.id) return;
+        const eventKey = `${rec.id}::${eventTag}`;
+        const seKey = getScriptEntryKey(rec);
+        const existingIdx = state.notifEvents.findIndex(e =>
+            e.eventKey === eventKey || (seKey && getScriptEntryKey(e) === seKey)
+        );
+        const eventMs = Number(tsOverrideMs) > 0 ? Number(tsOverrideMs) : (rec.createdMs || Date.now());
+        const ist = getIstNowParts(eventMs);
+        const payload = {
+            eventKey,
+            eventTag,
+            recId: rec.id,
+            moduleId: rec.moduleId,
+            moduleLabel: rec.moduleLabel,
+            symbol: rec.symbol,
+            symbolBase: rec.symbolBase,
+            side: rec.side,
+            optionType: rec.optionType,
+            expiryTag: rec.expiryTag,
+            expToday: Boolean(rec.expToday),
+            strike: rec.strike,
+            lotSize: rec.lotSize,
+            entry: rec.entry,
+            liveLtp: rec.liveLtp,
+            target1: rec.target1,
+            target2: rec.target2,
+            sl: rec.sl,
+            status: rec.status,
+            resultText: statusDisplayText(rec.status),
+            eventMs,
+            dateLabel: ist.dateLabel,
+            time12: ist.time12,
+            sigId: rec.sigId || null,
+            signalTimeSec: rec.signalTimeSec,
+            interval: rec.interval || '5m'
+        };
+        if (existingIdx !== -1) {
+            const prev = state.notifEvents[existingIdx];
+            const keepPrevTime = (Number(prev.eventMs) || Infinity) <= eventMs;
+            state.notifEvents[existingIdx] = {
+                ...prev,
+                liveLtp: Number(rec.liveLtp) > 0 ? rec.liveLtp : prev.liveLtp,
+                target1: rec.target1 > 0 ? rec.target1 : prev.target1,
+                target2: rec.target2 > 0 ? rec.target2 : prev.target2,
+                sl: rec.sl > 0 ? rec.sl : prev.sl,
+                status: (prev.status === 'OPEN' || rec.status === 'TGT_2_HIT' || rec.status === 'SL_HIT') ? rec.status : prev.status,
+                resultText: statusDisplayText((prev.status === 'OPEN' || rec.status === 'TGT_2_HIT' || rec.status === 'SL_HIT') ? rec.status : prev.status),
+                eventMs: keepPrevTime ? prev.eventMs : eventMs,
+                dateLabel: keepPrevTime ? prev.dateLabel : ist.dateLabel,
+                time12: keepPrevTime ? prev.time12 : ist.time12
+            };
+        } else {
+            state.notifEvents.unshift(payload);
+        }
+        state.notifEvents = dedupEventsKeepEarliest(state.notifEvents);
+    }
+
+    function seedNotificationEventsIfNeeded() {
+        const combined = [...state.entries, ...state.archive];
+        if (!combined.length) return;
+        let added = false;
+        const seen = new Set(state.notifEvents.map(e => e.recId));
+        for (const rec of combined) {
+            if (!rec || !rec.id) continue;
+            if (!seen.has(rec.id)) {
+                recordNotificationEvent(rec, rec.status || 'NEW', rec.createdMs);
+                seen.add(rec.id);
+                added = true;
+            }
+        }
+        if (added) {
+            state.notifEvents.sort((a, b) => (b.eventMs || 0) - (a.eventMs || 0));
+        }
+    }
+
+    function registerLifetimeOutcome(rec) {
+        if (!rec || !state.lifetime[rec.moduleId]) return;
+        const bucket = state.lifetime[rec.moduleId];
+        if (!bucket.settledIds) bucket.settledIds = {};
+        if (rec.status !== 'TGT_2_HIT' && rec.status !== 'SL_HIT') return;
+        if (bucket.settledIds[rec.id]) return;
+        bucket.settledIds[rec.id] = rec.status;
+        const pnl = computeRowPnl(rec);
+        if (rec.status === 'TGT_2_HIT') {
+            bucket.tgt2 += 1;
+            if (pnl >= 0) bucket.totalProfit += pnl;
+            else bucket.totalLoss += Math.abs(pnl);
+        } else if (rec.status === 'SL_HIT') {
+            bucket.sl += 1;
+            if (pnl < 0) bucket.totalLoss += Math.abs(pnl);
+            else bucket.totalProfit += pnl;
+        }
+    }
+
+    function dedupList(list) {
+        return dedupKeepEarliest(list, 'createdMs');
+    }
+
+    function enforceContractOverTransitions() {
+        const combined = dedupKeepEarliest([...state.entries, ...state.archive], 'createdMs');
+        const stay = [];
+        const moved = [];
+        for (const rec of combined) {
+            if (rec.status === 'OPEN' && rec.liveLtp > 0 && rec.sl > 0 && rec.liveLtp <= rec.sl) {
+                rec.status = 'SL_HIT';
+                rec.resultText = 'SL Hit';
+            }
+            if (!rec.pinned && (rec.status === 'TGT_2_HIT' || rec.status === 'SL_HIT')) {
+                registerLifetimeOutcome(rec);
+                moved.push(rec);
+            } else {
+                if (rec.status === 'TGT_2_HIT' || rec.status === 'SL_HIT') {
+                    registerLifetimeOutcome(rec);
+                }
+                stay.push(rec);
+            }
+        }
+        state.entries = stay.slice(0, MAX_ACTIVE_ROWS);
+        state.archive = moved.slice(0, MAX_ARCHIVE_ROWS);
+        state.notifEvents = dedupEventsKeepEarliest(state.notifEvents);
+        sortEntriesInPlace(state.entries);
+        sortEntriesInPlace(state.archive);
+    }
+
+    function sortEntriesInPlace(arr) {
+        arr.sort((a, b) => {
+            if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
+            const aOpen = a.status === 'OPEN' || a.status === 'TGT_1_HIT';
+            const bOpen = b.status === 'OPEN' || b.status === 'TGT_1_HIT';
+            if (aOpen !== bOpen) return aOpen ? -1 : 1;
+            return (b.createdMs || 0) - (a.createdMs || 0);
+        });
+    }
+
+    function upsertSignal(raw, opts = {}) {
+        const rec = normalizeRecord(raw);
+        if (!rec || isDeletedRecord(rec)) return null;
+
+        // Check existing in entries or archive (exact id, same script+entry price, or same module/date/script/side/strike)
+        const key = getDedupKey(rec);
+        const seKey = getScriptEntryKey(rec);
+        const isMatch = r =>
+            r.id === rec.id ||
+            (seKey && getScriptEntryKey(r) === seKey) ||
+            (getDedupKey(r) === key && Math.abs((r.entry || 0) - (rec.entry || 0)) <= 50);
+
+        let foundIn = state.entries;
+        let idx = state.entries.findIndex(isMatch);
+        if (idx === -1) {
+            idx = state.archive.findIndex(isMatch);
+            if (idx !== -1) foundIn = state.archive;
+        }
+
+        if (idx !== -1) {
+            const existing = foundIn[idx];
+            const prevStatus = existing.status;
+            existing.liveLtp = rec.liveLtp > 0 ? rec.liveLtp : existing.liveLtp;
+            if (rec.target1 > 0) existing.target1 = rec.target1;
+            if (rec.target2 > 0) existing.target2 = rec.target2;
+            if (rec.sl > 0) existing.sl = rec.sl;
+            if (rec.status !== 'OPEN' && existing.status === 'OPEN') {
+                existing.status = rec.status;
+                existing.resultText = statusDisplayText(rec.status);
+            } else if (rec.status === 'TGT_2_HIT' || rec.status === 'SL_HIT') {
+                existing.status = rec.status;
+                existing.resultText = statusDisplayText(rec.status);
+            }
+            if (existing.pinned) existing.pinned = true;
+            // Sync live fields into matching notification event log entries
+            if (existing.status !== prevStatus && (existing.status === 'TGT_1_HIT' || existing.status === 'TGT_2_HIT' || existing.status === 'SL_HIT')) {
+                recordNotificationEvent(existing, existing.status, Date.now());
+                if (state.hydrated && !opts.silent) {
+                    playNewSuggestionBeep();
+                }
+            }
+        } else {
+            state.entries.unshift(rec);
+            recordNotificationEvent(rec, 'NEW', state.hydrated ? Date.now() : (rec.createdMs || Date.now()));
+            if (state.hydrated && !opts.silent) {
+                playNewSuggestionBeep();
+            }
+        }
+
+        enforceContractOverTransitions();
+        savePersisted();
+
+        if (!opts.skipRender) {
+            scheduleRender();
+        }
+        return rec;
+    }
+
+    function ingestAidLedgerArray(list, opts = {}) {
+        if (!Array.isArray(list)) return;
+        for (const item of list.slice(0, 250)) {
+            if (!item || typeof item !== 'object') continue;
+            const srcRaw = String(item.source || '').toLowerCase();
+            const modLabel = srcRaw.includes('candle')
+                ? 'CANDLE CHART BASIC'
+                : (srcRaw.includes('chart') ? 'AI CHARTS' : 'AI DIGITAL');
+            const entryNum = parsePriceNum(item.entry);
+            if (entryNum <= 0) continue;
+            upsertSignal({
+                id: `aid_${srcRaw || 'ai'}_${item.id || item.sigId || ''}`,
+                module: modLabel,
+                symbol: item.scriptCode || item.symbol,
+                symbolCode: item.scriptCode || item.symbol,
+                contractLabel: item.contractLabel || item.pipeLabel || item.symbol,
+                direction: item.direction,
+                optionType: item.optType || item.optionType || item.direction,
+                expiryTag: item.expiryTag,
+                strike: item.optStrike || item.strike,
+                lotSize: item.lotSize,
+                entry: entryNum,
+                liveLtp: parsePriceNum(item.liveLtp) > 0 ? parsePriceNum(item.liveLtp) : entryNum,
+                target1: parsePriceNum(item.tgt1 ?? item.target1),
+                target2: parsePriceNum(item.tgt2 ?? item.target2),
+                sl: parsePriceNum(item.sl ?? item.sl1),
+                status: item.status,
+                resultText: item.resultText,
+                chancePct: item.possibilityPct,
+                signalTimeSec: Number(item.signalTimeSec) || (Number(item.timestamp) ? Math.floor(Number(item.timestamp) / 1000) : 0),
+                timestampMs: Number(item.timestamp || item.createdAt) || 0,
+                interval: item.interval || '5m',
+                sigId: item.sigId || item.id
+            }, { skipRender: true });
+        }
+        if (!opts.skipRender) {
+            enforceContractOverTransitions();
+            savePersisted();
+            scheduleRender();
+        }
+    }
+
+    function syncFromExistingLedgers() {
+        // 1. Sync AI DIGITAL / AI CHARTS / Candle Chart Basic ledger (v2 is active; keep legacy fallbacks)
+        try {
+            const aidKeys = [
+                'rf_ai_digital_master_ledger_v2',
+                'rf_ai_digital_master_ledger_v1',
+                'rf_ai_digital_ledger_v1'
+            ];
+            for (const k of aidKeys) {
+                const rawAid = localStorage.getItem(k);
+                if (!rawAid) continue;
+                const list = JSON.parse(rawAid);
+                if (Array.isArray(list) && list.length > 0) {
+                    ingestAidLedgerArray(list, { skipRender: true });
+                }
+            }
+        } catch (_) {}
+
+        // 2. Sync All-in-One Terminal Master Signal Log (date-keyed object map rf_aio_locked_signals_v6_YYYY-MM-DD)
+        try {
+            const aioItems = [];
+            for (let i = 0; i < localStorage.length; i++) {
+                const k = localStorage.key(i);
+                if (!k) continue;
+                if (k.startsWith('rf_aio_locked_signals_v6_') || k === 'rf_aio_master_signal_log_v1' || k === 'rf_aio_signal_log_v1') {
+                    const rawAio = localStorage.getItem(k);
+                    if (!rawAio) continue;
+                    const parsed = JSON.parse(rawAio);
+                    if (Array.isArray(parsed)) {
+                        aioItems.push(...parsed);
+                    } else if (parsed && typeof parsed === 'object') {
+                        aioItems.push(...Object.values(parsed));
+                    }
+                }
+            }
+            for (const item of aioItems.slice(0, 200)) {
+                if (!item || typeof item !== 'object') continue;
+                const entryNum = parsePriceNum(item.entry);
+                if (entryNum <= 0) continue;
+                upsertSignal({
+                    id: `aio_${item.id || ''}`,
+                    module: 'ALL-IN-ONE TERMINAL',
+                    symbol: item.symbolCode || item.symbol,
+                    symbolCode: item.symbolCode || item.symbol,
+                    contractLabel: item.scriptName || item.contractLabel,
+                    direction: item.actionLabel || item.direction,
+                    optionType: item.optType || item.optionType || item.actionLabel,
+                    expiryTag: item.expiryTag,
+                    strike: item.optStrike || item.strike,
+                    lotSize: item.lotSize,
+                    entry: entryNum,
+                    liveLtp: parsePriceNum(item.liveLtp) > 0 ? parsePriceNum(item.liveLtp) : entryNum,
+                    target1: parsePriceNum(item.tgt1 ?? item.target1),
+                    target2: parsePriceNum(item.tgt2 ?? item.target2),
+                    sl: parsePriceNum(item.sl ?? item.sl1),
+                    status: item.status,
+                    resultText: item.resultText || item.status,
+                    chancePct: item.possibilityPct ?? item.chancePct ?? 74,
+                    timestampMs: item.timestampMs || item.createdAtMs || (Number(item.signalTime) ? Number(item.signalTime) * 1000 : Date.now()),
+                    sigId: item.id
+                }, { skipRender: true });
+            }
+        } catch (_) {}
+
+        // 3. Also pull live in-memory All-in-One signals if exposed
+        try {
+            if (Array.isArray(global.RahulAllInOneTerminal?.getSignals?.())) {
+                for (const item of global.RahulAllInOneTerminal.getSignals()) {
+                    if (!item) continue;
+                    upsertSignal({ ...item, module: 'ALL-IN-ONE TERMINAL' }, { skipRender: true });
+                }
+            }
+        } catch (_) {}
+
+        enforceContractOverTransitions();
+        savePersisted();
+        scheduleRender();
+    }
+
+    // Background Candle Chart Basic scanner using segment SuperTrend + VWAP + ADX(14)>22
+    const CCB_SCAN_SCRIPTS = [
+        { oc: 'NIFTY', chart: '^NSEI' },
+        { oc: 'SENSEX', chart: '^BSESN' },
+        { oc: 'BANKNIFTY', chart: '^NSEBANK' },
+        { oc: 'GOLDM', chart: 'GOLDM_INR' },
+        { oc: 'SILVERM', chart: 'SILVERM_INR' },
+        { oc: 'RELIANCE', chart: 'RELIANCE.NS' },
+        { oc: 'TCS', chart: 'TCS.NS' },
+        { oc: 'HDFCBANK', chart: 'HDFCBANK.NS' },
+        { oc: 'ICICIBANK', chart: 'ICICIBANK.NS' },
+        { oc: 'INFY', chart: 'INFY.NS' }
+    ];
+    let ccbScanInFlight = false;
+    let ccbLastScanAt = 0;
+
+    function parseYahooBars(yData) {
+        if (Array.isArray(yData?.candles) && yData.candles.length > 0) {
+            const raw = yData.candles;
+            return (global.RfTvCharts && typeof global.RfTvCharts.sanitizeCandlesForTv === 'function')
+                ? global.RfTvCharts.sanitizeCandlesForTv(raw)
+                : raw.filter(c => c && Number.isFinite(Number(c.time)) && Number(c.close) > 0);
+        }
+        const res = yData?.chart?.result?.[0];
+        const ts = res?.timestamp;
+        const q = res?.indicators?.quote?.[0];
+        if (!Array.isArray(ts) || !q || !Array.isArray(q.close)) return [];
+        const bars = [];
+        for (let i = 0; i < ts.length; i++) {
+            const c = Number(q.close[i]);
+            const o = Number(q.open?.[i] ?? c);
+            const h = Number(q.high?.[i] ?? c);
+            const l = Number(q.low?.[i] ?? c);
+            if (!Number.isFinite(c) || c <= 0) continue;
+            bars.push({
+                time: Number(ts[i]),
+                open: Number.isFinite(o) ? o : c,
+                high: Number.isFinite(h) ? h : c,
+                low: Number.isFinite(l) ? l : c,
+                close: c,
+                volume: Number(q.volume?.[i]) || 0
+            });
+        }
+        return bars;
+    }
+
+    async function scanCandleChartBasicSignals(force = false) {
+        const eng = global.RfAiChartsEngine;
+        if (!eng || typeof eng.generateCandleChartBasicSignals !== 'function') return;
+        if (ccbScanInFlight) return;
+        if (!force && (Date.now() - ccbLastScanAt) < 55000) return;
+
+        ccbScanInFlight = true;
+        try {
+            const todayIso = getIstNowParts().isoDate;
+            for (const sc of CCB_SCAN_SCRIPTS) {
+                try {
+                    const [yRes, oRes] = await Promise.all([
+                        fetch(`/api/yahoo?symbol=${encodeURIComponent(sc.chart)}&interval=5m`, { cache: 'no-store' }),
+                        fetch(`/api/option-chain?symbol=${encodeURIComponent(sc.oc)}&full=1`, { cache: 'no-store' })
+                    ]);
+                    if (!yRes.ok) continue;
+                    const yData = await yRes.json();
+                    const bars = parseYahooBars(yData);
+                    if (bars.length < 32) continue;
+                    let ocData = null;
+                    if (oRes.ok) {
+                        try {
+                            const parsed = await oRes.json();
+                            if (parsed && Array.isArray(parsed.rows) && parsed.rows.length > 0) ocData = parsed;
+                        } catch (_) {}
+                    }
+                    const gen = eng.generateCandleChartBasicSignals(bars, { symbol: sc.chart, interval: '5m' });
+                    if (!gen || !Array.isArray(gen.signals) || gen.signals.length === 0) continue;
+
+                    // Focus on today's signals (and latest 2 recent signals if none today)
+                    const todaySigs = gen.signals.filter(s => getIstNowParts((s.signalTime || s.time) * 1000).isoDate === todayIso);
+                    const picked = (todaySigs.length > 0 ? todaySigs : gen.signals.slice(-2));
+                    const planMap = new Map();
+
+                    for (const sig of picked) {
+                        const plan = (typeof eng.buildOptionSuggestionPlan === 'function')
+                            ? eng.buildOptionSuggestionPlan(sig, ocData, sc.chart, sc.oc, undefined, sig.entry)
+                            : null;
+                        if (plan) planMap.set(sig.id, plan);
+                        const entryVal = plan ? Number(plan.optEntry) : Number(sig.entry);
+                        const t1Val = plan ? Number(plan.optTgt1) : Number(sig.tgt1);
+                        const t2Val = plan ? Number(plan.optTgt2) : Number(sig.tgt2);
+                        const slVal = plan ? Number(plan.optSl ?? plan.optSl1) : Number(sig.sl);
+                        const liveVal = (plan && Number(plan.liveAtmPrice) > 0) ? Number(plan.liveAtmPrice) : entryVal;
+                        upsertSignal({
+                            id: `ccb_${sig.id}`,
+                            module: 'CANDLE CHART BASIC',
+                            symbol: sc.oc,
+                            symbolCode: sc.oc,
+                            contractLabel: plan?.unifiedContractLabel || plan?.contractLabel || `${sc.oc} ${sig.direction === 'SELL' ? 'PE' : 'CE'}`,
+                            direction: sig.direction,
+                            optionType: plan?.optType || (sig.direction === 'SELL' ? 'PE' : 'CE'),
+                            expiryTag: plan?.expiryTag,
+                            strike: plan?.atmStrike,
+                            lotSize: plan?.lotSize,
+                            entry: entryVal,
+                            liveLtp: liveVal,
+                            target1: t1Val,
+                            target2: t2Val,
+                            sl: slVal,
+                            status: sig.status === 'TARGET_HIT' ? 'TGT 2 HIT' : (sig.status === 'SL_HIT' ? 'SL HIT' : 'OPEN'),
+                            chancePct: sig.strengthScore || 75,
+                            signalTimeSec: sig.signalTime || sig.time,
+                            interval: '5m',
+                            sigId: sig.id
+                        }, { skipRender: true });
+                    }
+
+                    // Also record into AI DIGITAL LIST with flag 'Candle Chart Basic'
+                    if (typeof global.recordAiDigitalSignalsForLedger === 'function' && picked.length > 0) {
+                        global.recordAiDigitalSignalsForLedger(sc.oc, picked, planMap, {
+                            source: 'candle_chart_basic',
+                            interval: '5m',
+                            silent: true,
+                            skipRender: true
+                        });
+                    }
+                } catch (_) {}
+            }
+            ccbLastScanAt = Date.now();
+            enforceContractOverTransitions();
+            savePersisted();
+            scheduleRender();
+            if (typeof global.renderAiDigitalListTable === 'function') {
+                global.renderAiDigitalListTable({ skipAutoScan: true, skipPaneSync: true });
+            }
+        } finally {
+            ccbScanInFlight = false;
+        }
+    }
+
+    function triggerAllModuleScans(force = false) {
+        syncFromExistingLedgers();
+        try {
+            if (typeof global.scanAiDigitalScriptsForLedger === 'function') {
+                global.scanAiDigitalScriptsForLedger('indices', Boolean(force), { silent: true });
+                global.scanAiDigitalScriptsForLedger('stocks', Boolean(force), { silent: true });
+            }
+        } catch (_) {}
+        scanCandleChartBasicSignals(Boolean(force));
+    }
+
+    function readLivePriceForSymbol(sym) {
+        const clean = cleanBaseScript(sym);
+        // Check global live price caches first (no network thrash)
+        const lm = global.__rfLiveMarketSnapshot || global.lastLiveMarketData;
+        if (lm && typeof lm === 'object') {
+            const aliases = [sym, clean, `^${clean}`, `${clean}_INR`];
+            for (const a of aliases) {
+                if (lm[a] && Number(lm[a].price || lm[a].ltp) > 0) {
+                    return {
+                        price: Number(lm[a].price || lm[a].ltp),
+                        chg: Number(lm[a].change ?? lm[a].chg ?? 0),
+                        chgPct: Number(lm[a].changePct ?? lm[a].pct ?? 0)
+                    };
+                }
+            }
+            // Also check arrays inside live-market response
+            const arr = lm.indices || lm.items || lm.quotes;
+            if (Array.isArray(arr)) {
+                for (const item of arr) {
+                    const ic = cleanBaseScript(item.symbol || item.name || '');
+                    if (ic === clean && Number(item.price || item.ltp) > 0) {
+                        return {
+                            price: Number(item.price || item.ltp),
+                            chg: Number(item.change ?? 0),
+                            chgPct: Number(item.changePct ?? item.pct ?? 0)
+                        };
+                    }
+                }
+            }
+        }
+        // Check DOM price badges populated by main app
+        const domMap = {
+            NIFTY50: ['aio-tick-nifty', 'hero-nifty-price', 'mc-nifty-price'],
+            SENSEX: ['aio-tick-sensex', 'hero-sensex-price', 'mc-sensex-price'],
+            BANKNIFTY: ['aio-tick-banknifty', 'hero-banknifty-price'],
+            GOLDM: ['aio-tick-goldm', 'hero-goldm-price'],
+            SILVERM: ['aio-tick-silverm', 'hero-silverm-price']
+        };
+        const ids = domMap[clean] || [];
+        for (const id of ids) {
+            const el = document.getElementById(id);
+            if (!el) continue;
+            const parsed = Number(String(el.textContent || '').replace(/[^0-9.-]/g, ''));
+            if (Number.isFinite(parsed) && parsed > 0) {
+                return { price: parsed, chg: 0, chgPct: 0 };
+            }
+        }
+        return state.lastPriceCache[clean] || null;
+    }
+
+    function tickLivePricesFast() {
+        const panel = document.getElementById('notification-msg-tab-content');
+        if (!panel || panel.classList.contains('hidden')) return;
+
+        // 1. Update fullscreen 5-ticker strip (NIFTY 50, SENSEX, BANK NIFTY, SILVER MINI, GOLD MINI)
+        if (state.isFullscreen) {
+            for (const tk of FULLSCREEN_TICKERS) {
+                const quote = readLivePriceForSymbol(tk.id);
+                if (!quote) continue;
+                state.lastTickerSnapshot[tk.id] = quote;
+                const valEl = document.getElementById(`notif-fs-tick-${tk.id}`);
+                if (valEl) {
+                    const prev = Number(valEl.dataset.lastVal || 0);
+                    const formatted = fmtNum(quote.price, tk.id.includes('GOLD') || tk.id.includes('SILVER') ? 0 : 2);
+                    if (valEl.textContent !== formatted) {
+                        valEl.textContent = formatted;
+                        valEl.dataset.lastVal = String(quote.price);
+                        if (prev > 0 && quote.price !== prev) {
+                            valEl.classList.remove('is-tick-up', 'is-tick-down');
+                            valEl.classList.add(quote.price > prev ? 'is-tick-up' : 'is-tick-down');
+                        }
+                    }
+                }
+            }
+        }
+
+        // 2. Patch visible row LTP & P/L cells in place (4–5x/s without full DOM rebuild)
+        const nowMs = Date.now();
+        let mutatedState = false;
+        let runningPnlTotal = 0;
+
+        for (const rec of getFilteredRows()) {
+            const liveQuote = readLivePriceForSymbol(rec.contractLabel) || readLivePriceForSymbol(rec.symbolBase);
+            // Only overwrite option LTP if quote is reasonably in option price range (avoid writing spot 25000 into ₹150 option)
+            if (liveQuote && liveQuote.price > 0) {
+                const ref = rec.entry || rec.liveLtp || 1;
+                if (liveQuote.price <= ref * 6 && liveQuote.price >= ref * 0.05) {
+                    if (Math.abs(liveQuote.price - rec.liveLtp) > 0.005) {
+                        rec.liveLtp = liveQuote.price;
+                        mutatedState = true;
+                    }
+                }
+            }
+
+            // Re-evaluate SL / TGT transitions strictly on price breach
+            if (rec.status === 'OPEN' && rec.liveLtp > 0) {
+                if (rec.sl > 0 && rec.liveLtp <= rec.sl) {
+                    rec.status = 'SL_HIT';
+                    rec.resultText = 'SL Hit';
+                    mutatedState = true;
+                } else if (rec.target2 > 0 && rec.liveLtp >= rec.target2) {
+                    rec.status = 'TGT_2_HIT';
+                    rec.resultText = 'Tgt 2 Hit';
+                    mutatedState = true;
+                } else if (rec.target1 > 0 && rec.liveLtp >= rec.target1) {
+                    rec.status = 'TGT_1_HIT';
+                    rec.resultText = 'Tgt 1 Hit';
+                    mutatedState = true;
+                }
+            } else if (rec.status === 'TGT_1_HIT' && rec.target2 > 0 && rec.liveLtp >= rec.target2) {
+                rec.status = 'TGT_2_HIT';
+                rec.resultText = 'Tgt 2 Hit';
+                mutatedState = true;
+            }
+
+            const pnl = computeRowPnl(rec);
+            runningPnlTotal += pnl;
+
+            const cached = state.rowDomMap.get(rec.id);
+            if (cached) {
+                const ltpStr = `₹${fmtNum(rec.liveLtp, 2)}`;
+                if (cached.ltpEl && cached.ltpEl.textContent !== ltpStr) {
+                    cached.ltpEl.textContent = ltpStr;
+                }
+                const pnlStr = fmtInr(pnl, 0);
+                if (cached.pnlEl && cached.pnlEl.textContent !== pnlStr) {
+                    cached.pnlEl.textContent = pnlStr;
+                    cached.pnlEl.classList.toggle('is-pos', pnl > 0);
+                    cached.pnlEl.classList.toggle('is-neg', pnl < 0);
+                }
+                const ageStr = `${rec.time12} ${formatAgeSuffix(rec.createdMs, nowMs)}`;
+                if (cached.timeEl && cached.timeEl.textContent !== ageStr) {
+                    cached.timeEl.textContent = ageStr;
+                }
+            }
+        }
+
+        const totalEl = document.getElementById('notif-total-pnl-val');
+        if (totalEl) {
+            const totalStr = fmtInr(runningPnlTotal, 0);
+            if (totalEl.textContent !== totalStr) {
+                totalEl.textContent = totalStr;
+                totalEl.classList.toggle('is-pos', runningPnlTotal > 0);
+                totalEl.classList.toggle('is-neg', runningPnlTotal < 0);
+            }
+        }
+
+        // Also keep Notifications tab live P/L, Min Ago & totals footer ticking smoothly
+        if (state.activeView === 'notifications' && state.eventRowDomMap.size > 0) {
+            const liveById = new Map();
+            for (const r of state.entries) liveById.set(r.id, r);
+            for (const r of state.archive) if (!liveById.has(r.id)) liveById.set(r.id, r);
+            let evProfit = 0;
+            let evLoss = 0;
+            for (const ev of state.notifEvents) {
+                const liveRec = liveById.get(ev.recId) || ev;
+                const merged = {
+                    ...ev,
+                    entry: Number(ev.entry) > 0 ? ev.entry : liveRec.entry,
+                    liveLtp: (Number(liveRec.liveLtp) > 0 ? liveRec.liveLtp : ev.liveLtp),
+                    status: liveRec.status || ev.status
+                };
+                const evPnl = computeRowPnl(merged);
+                if (evPnl >= 0) evProfit += evPnl;
+                else evLoss += Math.abs(evPnl);
+                const cachedEv = state.eventRowDomMap.get(ev.eventKey);
+                if (!cachedEv) continue;
+                const evLtpStr = `₹${fmtNum(merged.liveLtp, 2)}`;
+                if (cachedEv.ltpEl && cachedEv.ltpEl.textContent !== evLtpStr) {
+                    cachedEv.ltpEl.textContent = evLtpStr;
+                }
+                const evPnlStr = fmtInr(evPnl, 0);
+                if (cachedEv.pnlEl && cachedEv.pnlEl.textContent !== evPnlStr) {
+                    cachedEv.pnlEl.textContent = evPnlStr;
+                    cachedEv.pnlEl.classList.toggle('is-pos', evPnl > 0);
+                    cachedEv.pnlEl.classList.toggle('is-neg', evPnl < 0);
+                }
+                const evTimeStr = `${ev.time12} ${formatMinAgoSuffix(ev.eventMs, nowMs)}`;
+                if (cachedEv.timeEl && cachedEv.timeEl.textContent !== evTimeStr) {
+                    cachedEv.timeEl.textContent = evTimeStr;
+                }
+            }
+            const evP = Math.round(evProfit);
+            const evL = Math.round(evLoss);
+            const evNet = evP - evL;
+            const evProfEl = document.getElementById('notif-events-total-profit');
+            if (evProfEl) evProfEl.textContent = `Profit: ₹${evP.toLocaleString('en-IN')}`;
+            const evLossEl = document.getElementById('notif-events-total-loss');
+            if (evLossEl) evLossEl.textContent = `Loss: -₹${evL.toLocaleString('en-IN')}`;
+            const evTotEl = document.getElementById('notif-events-total-pnl');
+            if (evTotEl) {
+                const s = fmtInr(evNet, 0);
+                if (evTotEl.textContent !== s) {
+                    evTotEl.textContent = s;
+                    evTotEl.classList.toggle('is-pos', evNet > 0);
+                    evTotEl.classList.toggle('is-neg', evNet < 0);
+                }
+            }
+        }
+
+        if (mutatedState) {
+            enforceContractOverTransitions();
+            savePersisted();
+            scheduleRender();
+        }
+    }
+
+    function getFilteredRows() {
+        const src = state.activeView === 'contract_over' ? state.archive : state.entries;
+        if (state.selectedModules.has('all')) return src;
+        return src.filter(r => state.selectedModules.has(r.moduleId));
+    }
+
+    function computeModuleStats() {
+        const stats = {};
+        MODULES.forEach(m => {
+            const life = state.lifetime[m.id] || { tgt1: 0, tgt2: 0, sl: 0, totalProfit: 0, totalLoss: 0 };
+            let activeProfit = 0;
+            let activeLoss = 0;
+            let wins = life.tgt2;
+            let losses = life.sl;
+            let openCnt = 0;
+
+            for (const r of state.entries) {
+                if (r.moduleId !== m.id) continue;
+                const pnl = computeRowPnl(r);
+                if (pnl >= 0) activeProfit += pnl;
+                else activeLoss += Math.abs(pnl);
+                if (r.status === 'OPEN' || r.status === 'TGT_1_HIT') openCnt += 1;
+            }
+
+            const totalProfit = Math.round(life.totalProfit + activeProfit);
+            const totalLoss = Math.round(life.totalLoss + activeLoss);
+            const settled = wins + losses;
+            const winRate = settled > 0 ? Math.round((wins / settled) * 100) : 0;
+            stats[m.id] = {
+                meta: m,
+                wins,
+                losses,
+                settled,
+                openCnt,
+                winRate,
+                totalProfit,
+                totalLoss,
+                netPnl: totalProfit - totalLoss
+            };
+        });
+        return stats;
+    }
+
+    function renderLifetimeMeter() {
+        const grid = document.getElementById('notification-meter-grid');
+        if (!grid) return;
+        const stats = computeModuleStats();
+        grid.innerHTML = MODULES.map(m => {
+            const s = stats[m.id];
+            const pct = s.winRate;
+            const netCls = s.netPnl >= 0 ? 'is-pos' : 'is-neg';
+            return `
+                <div class="notif-meter-card" data-mod="${m.id}">
+                    <div class="notif-meter-gauge-wrap" title="${escapeHtml(m.label)} Win Rate: ${pct}%">
+                        ${buildFiveSegmentGaugeSvg(pct)}
+                        <span class="notif-meter-gauge-pct">${pct}%</span>
+                    </div>
+                    <div class="notif-meter-body">
+                        <div class="notif-meter-title" style="color:${m.color}">${escapeHtml(m.label)}</div>
+                        <div class="notif-meter-counts">
+                            <span class="is-win">TGT : ${s.wins}</span>
+                            <span class="is-sep">/</span>
+                            <span class="is-loss">SL : ${s.losses}</span>
+                            <span class="is-sep">/</span>
+                            <span class="is-open">Open: ${s.openCnt}</span>
+                        </div>
+                        <div class="notif-meter-pnl-stack">
+                            <span class="is-pos">Profit: ${escapeHtml(fmtInr(s.totalProfit, 0))}</span>
+                            <span class="is-neg">Loss: -₹${Math.abs(s.totalLoss).toLocaleString('en-IN')}</span>
+                            <strong class="notif-meter-net ${netCls}">Net: ${escapeHtml(fmtInr(s.netPnl, 0))}</strong>
+                        </div>
+                    </div>
+                </div>
+            `;
+        }).join('');
+    }
+
+    function renderContractOverPlPanel() {
+        const panel = document.getElementById('notification-contract-over-pl-panel');
+        if (!panel) return;
+        if (state.activeView !== 'contract_over') {
+            panel.classList.add('hidden');
+            return;
+        }
+        panel.classList.remove('hidden');
+        const byMod = {};
+        MODULES.forEach(m => { byMod[m.id] = { profit: 0, loss: 0, wins: 0, losses: 0 }; });
+        for (const r of state.archive) {
+            const b = byMod[r.moduleId] || byMod.ai_charts;
+            const pnl = computeRowPnl(r);
+            if (pnl >= 0) b.profit += pnl;
+            else b.loss += Math.abs(pnl);
+            if (r.status === 'TGT_2_HIT') b.wins += 1;
+            if (r.status === 'SL_HIT') b.losses += 1;
+        }
+        panel.innerHTML = MODULES.map(m => {
+            const b = byMod[m.id];
+            const net = Math.round(b.profit - b.loss);
+            return `
+                <div class="notif-co-pl-card">
+                    <div class="notif-co-pl-title" style="color:${m.color}">${escapeHtml(m.label)}</div>
+                    <div class="notif-co-pl-nums">
+                        <span class="is-pos">Total Profit: ₹${Math.round(b.profit).toLocaleString('en-IN')}</span>
+                        <span class="is-neg">Total Loss: -₹${Math.round(b.loss).toLocaleString('en-IN')}</span>
+                        <strong class="${net >= 0 ? 'is-pos' : 'is-neg'}">Net P/L: ${escapeHtml(fmtInr(net, 0))}</strong>
+                    </div>
+                    <div class="notif-co-pl-wl">Tgt 2 Hit: ${b.wins} · SL Hit: ${b.losses}</div>
+                </div>
+            `;
+        }).join('');
+    }
+
+    function renderNotificationsEventsPanel() {
+        const panel = document.getElementById('notification-events-panel');
+        const tbody = document.getElementById('notification-events-tbody');
+        const tfoot = document.getElementById('notification-events-tfoot');
+        if (!panel || !tbody) return;
+        state.eventRowDomMap.clear();
+        if (state.activeView !== 'notifications') {
+            panel.classList.add('hidden');
+            return;
+        }
+        panel.classList.remove('hidden');
+
+        // Build lookup map to always show freshest live LTP / status
+        const liveById = new Map();
+        for (const r of state.entries) liveById.set(r.id, r);
+        for (const r of state.archive) if (!liveById.has(r.id)) liveById.set(r.id, r);
+
+        const list = dedupEventsKeepEarliest(state.notifEvents);
+        if (!list.length) {
+            tbody.innerHTML = '<tr><td colspan="15" class="notif-empty-cell">No notifications generated yet.</td></tr>';
+            if (tfoot) tfoot.innerHTML = '';
+            syncSelectionControls();
+            return;
+        }
+
+        const nowMs = Date.now();
+        let totalProfit = 0;
+        let totalLoss = 0;
+        const frag = document.createDocumentFragment();
+        for (const ev of list) {
+            const liveRec = liveById.get(ev.recId) || ev;
+            const mod = getModuleMeta(ev.moduleId);
+            const rawExp = String(ev.expiryTag || liveRec.expiryTag || '').trim().toUpperCase();
+            const safeExpiryTag = rawExp.match(/^\d{2}[A-Z]{3}\d{4}$/) ? rawExp : (isoToExpiryTag(rawExp) || resolveActiveExpiryTag(ev.symbolBase || ev.symbol, ev.eventMs));
+            const merged = {
+                ...ev,
+                expiryTag: safeExpiryTag || '--',
+                expToday: isExpiryToday(safeExpiryTag),
+                entry: Number(ev.entry) > 0 ? ev.entry : liveRec.entry,
+                liveLtp: (Number(liveRec.liveLtp) > 0 ? liveRec.liveLtp : ev.liveLtp),
+                status: liveRec.status || ev.status,
+                resultText: statusDisplayText(liveRec.status || ev.status)
+            };
+            const pnl = computeRowPnl(merged);
+            if (pnl >= 0) totalProfit += pnl;
+            else totalLoss += Math.abs(pnl);
+            const sideCls = merged.side === 'PUT' ? 'is-put' : 'is-call';
+            const resCls = merged.status === 'TGT_2_HIT' || merged.status === 'TGT_1_HIT'
+                ? 'is-res-tgt'
+                : (merged.status === 'SL_HIT' ? 'is-res-sl' : 'is-res-open');
+            const expTodayHtml = merged.expToday ? `<span class="notif-exp-today">Exp. Today</span>` : '';
+            const timeStr = `${ev.time12} ${formatMinAgoSuffix(ev.eventMs, nowMs)}`;
+            const tgtPtsInfo = computeTgtPointsInfo(merged);
+            const isSel = state.selectedEventKeys.has(ev.eventKey);
+
+            const tr = document.createElement('tr');
+            tr.className = `notif-row notif-event-row${isSel ? ' is-selected' : ''}`;
+            tr.dataset.eventKey = ev.eventKey;
+            tr.title = 'Double-click to open chart with this suggestion box';
+            tr.innerHTML = `
+                <td class="notif-td-date" data-label="Date">${escapeHtml(ev.dateLabel)}</td>
+                <td class="notif-td-time" data-role="time" data-label="Time">${escapeHtml(timeStr)}</td>
+                <td class="notif-td-mod" data-label="Module"><span class="notif-mod-badge" style="--mod-color:${mod.color}">${escapeHtml(mod.label)}</span></td>
+                <td class="notif-td-side" data-label="Type"><span class="np-side ${sideCls}">${escapeHtml(merged.side)}</span></td>
+                <td class="notif-td-sym" data-label="Script"><span class="np-sym">${escapeHtml(merged.symbolBase)}</span></td>
+                <td class="notif-td-exp" data-label="Expiry"><span class="np-exp">${escapeHtml(merged.expiryTag)}</span>${expTodayHtml}</td>
+                <td class="notif-td-strike" data-label="Strike"><span class="np-strike">${escapeHtml(merged.strike)}</span></td>
+                <td class="notif-td-num notif-td-entry" data-label="Entry">₹${fmtNum(merged.entry, 2)}</td>
+                <td class="notif-td-num notif-td-ltp" data-role="ltp" data-label="Live LTP">₹${fmtNum(merged.liveLtp, 2)}</td>
+                <td class="notif-td-num notif-td-tgtpts ${tgtPtsInfo.pos ? 'is-pos' : ''}" data-label="Tgt Points" title="${escapeHtml(tgtPtsInfo.title)}">${escapeHtml(tgtPtsInfo.text)}</td>
+                <td class="notif-td-num notif-td-tgts" data-label="Target 1 / 2">₹${fmtNum(merged.target1, 2)} / ₹${fmtNum(merged.target2, 2)}</td>
+                <td class="notif-td-num notif-td-sl" data-label="Stop Loss">₹${fmtNum(merged.sl, 0)}</td>
+                <td class="notif-td-num notif-td-pnl ${pnl > 0 ? 'is-pos' : (pnl < 0 ? 'is-neg' : '')}" data-role="pnl" data-label="Profit / Loss">${escapeHtml(fmtInr(pnl, 0))}</td>
+                <td class="notif-td-res" data-label="Result"><span class="notif-res-badge ${resCls}">${escapeHtml(merged.resultText)}</span></td>
+                <td class="notif-td-sel" data-label="Delete"><label class="notif-inline-chk-lbl" title="Select to delete"><span class="notif-chk-mob-tag is-del">Del</span><input type="checkbox" class="notif-sel-chk" ${isSel ? 'checked' : ''} aria-label="Select notification ${escapeHtml(merged.symbolBase)}"></label></td>
+            `;
+            const selTd = tr.querySelector('.notif-td-sel');
+            const selChk = tr.querySelector('.notif-sel-chk');
+            if (selTd) {
+                selTd.addEventListener('click', e => e.stopPropagation());
+                selTd.addEventListener('dblclick', e => e.stopPropagation());
+            }
+            if (selChk) {
+                selChk.addEventListener('change', e => {
+                    if (e.target.checked) state.selectedEventKeys.add(ev.eventKey);
+                    else state.selectedEventKeys.delete(ev.eventKey);
+                    tr.classList.toggle('is-selected', e.target.checked);
+                    syncSelectionControls();
+                });
+            }
+            tr.addEventListener('dblclick', () => openRowChartFullscreen(merged));
+            frag.appendChild(tr);
+            state.eventRowDomMap.set(ev.eventKey, {
+                ltpEl: tr.querySelector('[data-role="ltp"]'),
+                pnlEl: tr.querySelector('[data-role="pnl"]'),
+                timeEl: tr.querySelector('[data-role="time"]')
+            });
+        }
+        tbody.innerHTML = '';
+        tbody.appendChild(frag);
+        syncSelectionControls();
+
+        if (tfoot) {
+            const p = Math.round(totalProfit);
+            const l = Math.round(totalLoss);
+            const net = p - l;
+            const cls = net > 0 ? 'is-pos' : (net < 0 ? 'is-neg' : '');
+            tfoot.innerHTML = `
+                <tr class="notif-total-row">
+                    <td colspan="12" class="notif-total-label">
+                        Total Suggestions: <strong>${list.length}</strong>
+                        <span class="notif-tot-sep">·</span>
+                        <span id="notif-events-total-profit" class="is-pos">Profit: ₹${p.toLocaleString('en-IN')}</span>
+                        <span class="notif-tot-sep">·</span>
+                        <span id="notif-events-total-loss" class="is-neg">Loss: -₹${l.toLocaleString('en-IN')}</span>
+                        <span class="notif-tot-sep">·</span>
+                        <span>Net P/L:</span>
+                    </td>
+                    <td id="notif-events-total-pnl" class="notif-td-num notif-td-pnl ${cls}">${escapeHtml(fmtInr(net, 0))}</td>
+                    <td colspan="2"></td>
+                </tr>
+            `;
+        }
+    }
+
+    function renderTipsCountPanel() {
+        const panel = document.getElementById('notification-tips-count-panel');
+        const tableWrap = document.getElementById('notification-msg-table-wrap');
+        if (!panel || !tableWrap) return;
+        const hideMainTable = state.activeView === 'tips_count' || state.activeView === 'notifications';
+        tableWrap.classList.toggle('hidden', hideMainTable);
+        if (state.activeView !== 'tips_count') {
+            panel.classList.add('hidden');
+            return;
+        }
+        panel.classList.remove('hidden');
+
+        const allRecords = [...state.entries, ...state.archive];
+        const byMod = {};
+        MODULES.forEach(m => { byMod[m.id] = Object.create(null); });
+        let grandOk = 0;
+        let grandFail = 0;
+        let grandOpen = 0;
+        for (const r of allRecords) {
+            const bucket = byMod[r.moduleId] || byMod.ai_charts;
+            const script = r.symbolBase || 'NIFTY50';
+            if (!bucket[script]) bucket[script] = { ok: 0, fail: 0, open: 0 };
+            if (r.status === 'TGT_2_HIT' || r.status === 'TGT_1_HIT') { bucket[script].ok += 1; grandOk += 1; }
+            else if (r.status === 'SL_HIT') { bucket[script].fail += 1; grandFail += 1; }
+            else { bucket[script].open += 1; grandOpen += 1; }
+        }
+        const grandTotals = computeListTotals(allRecords);
+        const netCls = grandTotals.net > 0 ? 'is-pos' : (grandTotals.net < 0 ? 'is-neg' : '');
+
+        panel.innerHTML = `<div class="notif-tips-grid">${MODULES.map(m => {
+            const scripts = Object.keys(byMod[m.id]).sort();
+            let sumOk = 0;
+            let sumFail = 0;
+            const rowsHtml = scripts.length
+                ? scripts.map(sc => {
+                    const c = byMod[m.id][sc];
+                    sumOk += c.ok;
+                    sumFail += c.fail;
+                    return `<tr><td class="notif-tips-script" title="${escapeHtml(sc)}">${escapeHtml(sc)}</td><td class="is-pos">${c.ok}</td><td class="is-neg">${c.fail}</td></tr>`;
+                }).join('')
+                : `<tr><td colspan="3" class="notif-tips-empty">No signals yet</td></tr>`;
+            const footHtml = scripts.length
+                ? `<tfoot><tr class="notif-tips-total-row"><td>Total</td><td class="is-pos">${sumOk}</td><td class="is-neg">${sumFail}</td></tr></tfoot>`
+                : '';
+            return `
+                <div class="notif-tips-card">
+                    <div class="notif-tips-head" style="border-left:3px solid ${m.color}">${escapeHtml(m.label)}</div>
+                    <div class="notif-tips-tbl-wrap">
+                        <table class="notif-tips-tbl">
+                            <colgroup>
+                                <col class="notif-tips-col-script">
+                                <col class="notif-tips-col-num">
+                                <col class="notif-tips-col-num">
+                            </colgroup>
+                            <thead><tr><th>Script</th><th class="is-num-head">Success</th><th class="is-num-head">Unsuccess</th></tr></thead>
+                            <tbody>${rowsHtml}</tbody>
+                            ${footHtml}
+                        </table>
+                    </div>
+                </div>
+            `;
+        }).join('')}</div>
+        <div class="notif-tips-summary-bar" role="status">
+            <span>Total Suggestions: <strong>${grandTotals.count}</strong></span>
+            <span class="is-pos">Success: ${grandOk}</span>
+            <span class="is-neg">Unsuccess: ${grandFail}</span>
+            <span class="is-open">Open: ${grandOpen}</span>
+            <span class="notif-sum-divider" aria-hidden="true">|</span>
+            <span class="is-pos">Total Profit: ₹${grandTotals.profit.toLocaleString('en-IN')}</span>
+            <span class="is-neg">Total Loss: -₹${grandTotals.loss.toLocaleString('en-IN')}</span>
+            <strong class="${netCls}">Net P/L: ${escapeHtml(fmtInr(grandTotals.net, 0))}</strong>
+        </div>`;
+    }
+
+    function openRowChartFullscreen(rec) {
+        if (!rec) return;
+        global.__aioReturnToNotificationOnExit = true;
+        global.__aidReturnToListOnExit = false;
+        if (rec.moduleId === 'aio') {
+            if (typeof global.openAioChartFullscreen === 'function') {
+                global.openAioChartFullscreen(rec.symbol, rec);
+                return;
+            }
+            const tabBtn = document.getElementById('tab-all-in-one');
+            if (tabBtn) tabBtn.click();
+            return;
+        }
+        if (rec.moduleId === 'candle_chart_basic') {
+            const tabBtn = document.getElementById('tab-candle-chart');
+            if (tabBtn) tabBtn.click();
+            setTimeout(() => {
+                const inp = document.getElementById('cc-symbol-input');
+                const loadBtn = document.getElementById('cc-load-btn');
+                if (inp) inp.value = rec.symbolBase || rec.symbol;
+                if (loadBtn) loadBtn.click();
+                const fsBtn = document.getElementById('cc-fullscreen-toggle-btn');
+                if (fsBtn && !document.body.classList.contains('cc-fullscreen-mode')) fsBtn.click();
+            }, 120);
+            return;
+        }
+        if (typeof global.openAidChartFullscreenForScript === 'function') {
+            global.openAidChartFullscreenForScript(rec.symbol, {
+                source: rec.moduleId === 'ai_digital' ? 'ai_digital' : 'ai_charts',
+                sigId: rec.sigId,
+                signalTimeSec: rec.signalTimeSec,
+                interval: rec.interval || '5m',
+                returnToNotification: true
+            });
+            return;
+        }
+    }
+
+    function renderTable() {
+        const tbody = document.getElementById('notification-msg-tbody');
+        const tfoot = document.getElementById('notification-msg-tfoot');
+        if (!tbody) return;
+        state.rowDomMap.clear();
+
+        renderLifetimeMeter();
+        renderContractOverPlPanel();
+        renderNotificationsEventsPanel();
+        renderTipsCountPanel();
+
+        // Update filter button counts
+        const countElMap = {
+            all: state.entries.length,
+            aio: state.entries.filter(r => r.moduleId === 'aio').length,
+            candle_chart_basic: state.entries.filter(r => r.moduleId === 'candle_chart_basic').length,
+            ai_digital: state.entries.filter(r => r.moduleId === 'ai_digital').length,
+            ai_charts: state.entries.filter(r => r.moduleId === 'ai_charts').length,
+            contract_over: state.archive.length,
+            notifications: state.notifEvents.length
+        };
+        Object.keys(countElMap).forEach(k => {
+            const el = document.getElementById(`notif-cnt-${k}`);
+            if (el) el.textContent = String(countElMap[k]);
+        });
+
+        if (state.activeView === 'tips_count' || state.activeView === 'notifications') {
+            syncSelectionControls();
+            return;
+        }
+
+        const rows = getFilteredRows();
+        if (!rows.length) {
+            const msg = state.activeView === 'contract_over'
+                ? 'Contract Over archive is empty. Settled Tgt 2 Hit and SL Hit signals appear here permanently.'
+                : 'No active signals yet. Live signals from All-in-One Terminal, Candle Chart Basic, AI DIGITAL, and AI CHARTS appear here automatically.';
+            tbody.innerHTML = `<tr><td colspan="14" class="notif-empty-cell">${escapeHtml(msg)}</td></tr>`;
+            if (tfoot) tfoot.innerHTML = '';
+            syncSelectionControls();
+            return;
+        }
+
+        const nowMs = Date.now();
+        let totalPnl = 0;
+        const frag = document.createDocumentFragment();
+
+        for (const rec of rows) {
+            const mod = getModuleMeta(rec.moduleId);
+            const pnl = computeRowPnl(rec);
+            totalPnl += pnl;
+            const isSel = state.selectedIds.has(rec.id);
+            const tr = document.createElement('tr');
+            tr.className = `notif-row${rec.pinned ? ' is-pinned' : ''}${isSel ? ' is-selected' : ''}`;
+            tr.dataset.notifId = rec.id;
+
+            const sideCls = rec.side === 'PUT' ? 'is-put' : 'is-call';
+            const resCls = rec.status === 'TGT_2_HIT' || rec.status === 'TGT_1_HIT'
+                ? 'is-res-tgt'
+                : (rec.status === 'SL_HIT' ? 'is-res-sl' : 'is-res-open');
+            const expTodayHtml = rec.expToday ? `<span class="notif-exp-today">Exp. Today</span>` : '';
+            const ageStr = `${rec.time12} ${formatAgeSuffix(rec.createdMs, nowMs)}`;
+            const tgtPtsInfo = computeTgtPointsInfo(rec);
+
+            tr.innerHTML = `
+                <td class="notif-td-date" data-label="Date">${escapeHtml(rec.dateLabel)}</td>
+                <td class="notif-td-time" data-role="time" data-label="Time">${escapeHtml(ageStr)}</td>
+                <td class="notif-td-mod" data-label="Module"><span class="notif-mod-badge" style="--mod-color:${mod.color}">${escapeHtml(mod.label)}</span></td>
+                <td class="notif-td-script" data-label="Contract">
+                    <div class="notif-pipe-grid">
+                        <span class="np-side ${sideCls}">${escapeHtml(rec.side)}</span>
+                        <span class="np-sep">|</span>
+                        <span class="np-sym">${escapeHtml(rec.symbolBase)}</span>
+                        <span class="np-sep">|</span>
+                        <span class="np-exp">${escapeHtml(rec.expiryTag)}</span>
+                        <span class="np-sep">|</span>
+                        <span class="np-strike">${escapeHtml(rec.strike)}</span>
+                        <span class="np-sep">|</span>
+                        <span class="np-lot">Lot = ${escapeHtml(String(rec.lotSize))}</span>
+                        ${expTodayHtml}
+                    </div>
+                </td>
+                <td class="notif-td-pin" data-label="Pin">
+                    <label class="notif-inline-chk-lbl" title="Pin signal"><span class="notif-chk-mob-tag is-pin">Pin</span><input type="checkbox" class="notif-pin-chk" ${rec.pinned ? 'checked' : ''} aria-label="Pin signal ${escapeHtml(rec.symbolBase)}"></label>
+                </td>
+                <td class="notif-td-num notif-td-entry" data-label="Entry">₹${fmtNum(rec.entry, 2)}</td>
+                <td class="notif-td-num notif-td-ltp" data-role="ltp" data-label="Live LTP">₹${fmtNum(rec.liveLtp, 2)}</td>
+                <td class="notif-td-num notif-td-tgtpts ${tgtPtsInfo.pos ? 'is-pos' : ''}" data-label="Tgt Points" title="${escapeHtml(tgtPtsInfo.title)}">${escapeHtml(tgtPtsInfo.text)}</td>
+                <td class="notif-td-num notif-td-tgts" data-label="Target 1 / 2">₹${fmtNum(rec.target1, 2)} / ₹${fmtNum(rec.target2, 2)}</td>
+                <td class="notif-td-num notif-td-sl" data-label="Stop Loss">₹${fmtNum(rec.sl, 0)}</td>
+                <td class="notif-td-num notif-td-pnl ${pnl > 0 ? 'is-pos' : (pnl < 0 ? 'is-neg' : '')}" data-role="pnl" data-label="P/L (1 Lot)">${escapeHtml(fmtInr(pnl, 0))}</td>
+                <td class="notif-td-res" data-label="Result"><span class="notif-res-badge ${resCls}">${escapeHtml(rec.resultText)}</span></td>
+                <td class="notif-td-chance" data-label="Chance">${escapeHtml(String(rec.chancePct))}%</td>
+                <td class="notif-td-sel" data-label="Delete"><label class="notif-inline-chk-lbl" title="Select to delete"><span class="notif-chk-mob-tag is-del">Del</span><input type="checkbox" class="notif-sel-chk" ${isSel ? 'checked' : ''} aria-label="Select ${escapeHtml(rec.symbolBase)}"></label></td>
+            `;
+
+            const pinTd = tr.querySelector('.notif-td-pin');
+            const pinChk = tr.querySelector('.notif-pin-chk');
+            if (pinTd) {
+                pinTd.addEventListener('click', ev => ev.stopPropagation());
+                pinTd.addEventListener('dblclick', ev => ev.stopPropagation());
+            }
+            if (pinChk) {
+                pinChk.addEventListener('click', ev => ev.stopPropagation());
+                pinChk.addEventListener('change', ev => {
+                    rec.pinned = Boolean(ev.target.checked);
+                    sortEntriesInPlace(state.entries);
+                    sortEntriesInPlace(state.archive);
+                    savePersisted();
+                    renderTable();
+                });
+            }
+
+            const selTd = tr.querySelector('.notif-td-sel');
+            const selChk = tr.querySelector('.notif-sel-chk');
+            if (selTd) {
+                selTd.addEventListener('click', ev => ev.stopPropagation());
+                selTd.addEventListener('dblclick', ev => ev.stopPropagation());
+            }
+            if (selChk) {
+                selChk.addEventListener('change', ev => {
+                    if (ev.target.checked) state.selectedIds.add(rec.id);
+                    else state.selectedIds.delete(rec.id);
+                    tr.classList.toggle('is-selected', ev.target.checked);
+                    syncSelectionControls();
+                });
+            }
+
+            tr.title = 'Double-click to open chart with this suggestion box';
+            tr.addEventListener('dblclick', () => openRowChartFullscreen(rec));
+            frag.appendChild(tr);
+            state.rowDomMap.set(rec.id, {
+                ltpEl: tr.querySelector('[data-role="ltp"]'),
+                pnlEl: tr.querySelector('[data-role="pnl"]'),
+                timeEl: tr.querySelector('[data-role="time"]')
+            });
+        }
+
+        tbody.innerHTML = '';
+        tbody.appendChild(frag);
+        syncSelectionControls();
+
+        if (tfoot) {
+            const tTotals = computeListTotals(rows);
+            const cls = tTotals.net > 0 ? 'is-pos' : (tTotals.net < 0 ? 'is-neg' : '');
+            tfoot.innerHTML = `
+                <tr class="notif-total-row">
+                    <td colspan="10" class="notif-total-label">
+                        Total Suggestions: <strong>${tTotals.count}</strong>
+                        <span class="notif-tot-sep">·</span>
+                        <span class="is-pos">Profit: ₹${tTotals.profit.toLocaleString('en-IN')}</span>
+                        <span class="notif-tot-sep">·</span>
+                        <span class="is-neg">Loss: -₹${tTotals.loss.toLocaleString('en-IN')}</span>
+                        <span class="notif-tot-sep">·</span>
+                        <span>Net P/L:</span>
+                    </td>
+                    <td id="notif-total-pnl-val" class="notif-td-num notif-td-pnl ${cls}">${escapeHtml(fmtInr(tTotals.net, 0))}</td>
+                    <td colspan="3"></td>
+                </tr>
+            `;
+        }
+    }
+
+    function getActiveSelectableCount() {
+        if (state.activeView === 'tips_count') return { total: 0, selected: 0 };
+        if (state.activeView === 'notifications') {
+            const list = dedupEventsKeepEarliest(state.notifEvents);
+            const selected = list.filter(ev => state.selectedEventKeys.has(ev.eventKey)).length;
+            return { total: list.length, selected };
+        }
+        const rows = getFilteredRows();
+        const selected = rows.filter(r => state.selectedIds.has(r.id)).length;
+        return { total: rows.length, selected };
+    }
+
+    function syncSelectionControls() {
+        const delBtn = document.getElementById('notif-delete-selected-btn');
+        const delCnt = document.getElementById('notif-delete-cnt');
+        const confirmWrap = document.getElementById('notif-delete-confirm-wrap');
+        const { total, selected } = getActiveSelectableCount();
+
+        if (delCnt) delCnt.textContent = String(selected);
+        if (delBtn) {
+            delBtn.classList.toggle('hidden', selected === 0);
+        }
+        if (selected === 0 && confirmWrap) {
+            confirmWrap.classList.add('hidden');
+        }
+
+        const mainChk = document.getElementById('notif-select-all-chk');
+        if (mainChk && state.activeView !== 'notifications' && state.activeView !== 'tips_count') {
+            mainChk.checked = total > 0 && selected === total;
+            mainChk.indeterminate = selected > 0 && selected < total;
+        }
+        const evChk = document.getElementById('notif-events-select-all-chk');
+        if (evChk && state.activeView === 'notifications') {
+            evChk.checked = total > 0 && selected === total;
+            evChk.indeterminate = selected > 0 && selected < total;
+        }
+        const mobBar = document.getElementById('notif-mobile-select-bar');
+        const mobChk = document.getElementById('notif-mobile-select-all-chk');
+        const mobCnt = document.getElementById('notif-mobile-sel-count');
+        const mobDel = document.getElementById('notif-mobile-delete-btn');
+        if (mobBar) mobBar.classList.toggle('is-hidden-view', state.activeView === 'tips_count' || total === 0);
+        if (mobChk) {
+            mobChk.checked = total > 0 && selected === total;
+            mobChk.indeterminate = selected > 0 && selected < total;
+        }
+        if (mobCnt) mobCnt.textContent = selected > 0 ? `${selected} selected` : `${total} items`;
+        if (mobDel) mobDel.classList.toggle('hidden', selected === 0);
+    }
+
+    function permanentlyDeleteSelected() {
+        const idsToDelete = new Set();
+        const seKeysToDelete = new Set();
+
+        if (state.activeView === 'notifications') {
+            const list = dedupEventsKeepEarliest(state.notifEvents);
+            const targetEvents = list.filter(ev => state.selectedEventKeys.has(ev.eventKey));
+            for (const ev of targetEvents) {
+                if (ev.recId) idsToDelete.add(String(ev.recId));
+                const sk = getScriptEntryKey(ev);
+                if (sk) seKeysToDelete.add(sk);
+            }
+            state.selectedEventKeys.clear();
+        } else if (state.activeView !== 'tips_count') {
+            const rows = getFilteredRows();
+            const targetRows = rows.filter(r => state.selectedIds.has(r.id));
+            for (const r of targetRows) {
+                if (r.id) idsToDelete.add(String(r.id));
+                const sk = getScriptEntryKey(r);
+                if (sk) seKeysToDelete.add(sk);
+            }
+            state.selectedIds.clear();
+        }
+
+        if (idsToDelete.size === 0 && seKeysToDelete.size === 0) return 0;
+
+        idsToDelete.forEach(id => state.deletedIds.add(id));
+        seKeysToDelete.forEach(sk => state.deletedSeKeys.add(sk));
+
+        const matchesDelete = item => {
+            if (!item) return false;
+            const id = String(item.id || item.recId || '');
+            if (id && idsToDelete.has(id)) return true;
+            const sk = getScriptEntryKey(item);
+            return Boolean(sk && seKeysToDelete.has(sk));
+        };
+
+        const beforeTotal = state.entries.length + state.archive.length + state.notifEvents.length;
+        state.entries = state.entries.filter(r => !matchesDelete(r));
+        state.archive = state.archive.filter(r => !matchesDelete(r));
+        state.notifEvents = state.notifEvents.filter(e => !matchesDelete(e));
+
+        // Clean matching entries from lifetime settledIds so counters stay accurate
+        MODULES.forEach(m => {
+            const settled = state.lifetime[m.id]?.settledIds;
+            if (settled) {
+                idsToDelete.forEach(id => { delete settled[id]; });
+            }
+        });
+
+        // Also purge matching records from persisted AI DIGITAL master ledger so they never reappear
+        try {
+            const aidKey = 'rf_ai_digital_master_ledger_v2';
+            const rawAid = localStorage.getItem(aidKey);
+            if (rawAid) {
+                const parsed = JSON.parse(rawAid);
+                if (Array.isArray(parsed)) {
+                    const filtered = parsed.filter(item => {
+                        if (!item) return false;
+                        const sk = getScriptEntryKey({ symbol: item.scriptCode || item.symbol, entry: item.entry });
+                        const srcRaw = String(item.source || '').toLowerCase();
+                        const aidId = `aid_${srcRaw || 'ai'}_${item.id || item.sigId || ''}`;
+                        return !idsToDelete.has(aidId) && !(sk && seKeysToDelete.has(sk));
+                    });
+                    if (filtered.length !== parsed.length) {
+                        localStorage.setItem(aidKey, JSON.stringify(filtered));
+                    }
+                }
+            }
+        } catch (_) {}
+
+        savePersisted();
+        renderTable();
+        const confirmWrap = document.getElementById('notif-delete-confirm-wrap');
+        if (confirmWrap) confirmWrap.classList.add('hidden');
+        return beforeTotal - (state.entries.length + state.archive.length + state.notifEvents.length);
+    }
+
+    let renderScheduled = false;
+    function scheduleRender() {
+        if (renderScheduled) return;
+        renderScheduled = true;
+        requestAnimationFrame(() => {
+            renderScheduled = false;
+            renderTable();
+        });
+    }
+
+    function setFullscreen(next) {
+        state.isFullscreen = Boolean(next);
+        const shell = document.getElementById('notification-msg-tab-content');
+        const btn = document.getElementById('notif-fullscreen-btn');
+        const meter = document.getElementById('notification-meter-grid');
+        const strip = document.getElementById('notif-fs-ticker-strip');
+        if (shell) shell.classList.toggle('is-notif-fullscreen', state.isFullscreen);
+        document.body.classList.toggle('notif-fullscreen-mode', state.isFullscreen);
+        if (meter) meter.classList.toggle('hidden', state.isFullscreen);
+        if (strip) strip.classList.toggle('hidden', !state.isFullscreen);
+        if (btn) {
+            btn.innerHTML = state.isFullscreen
+                ? '<i class="fa-solid fa-compress"></i> Minimize'
+                : '<i class="fa-solid fa-expand"></i> Maximize';
+        }
+        tickLivePricesFast();
+    }
+
+    function bindUiEvents() {
+        const fsBtn = document.getElementById('notif-fullscreen-btn');
+        if (fsBtn && !fsBtn.dataset.bound) {
+            fsBtn.dataset.bound = '1';
+            fsBtn.addEventListener('click', () => setFullscreen(!state.isFullscreen));
+        }
+
+        const filterBar = document.getElementById('notification-module-filters');
+        if (filterBar && !filterBar.dataset.bound) {
+            filterBar.dataset.bound = '1';
+            filterBar.addEventListener('click', ev => {
+                const btn = ev.target.closest('button[data-notif-filter]');
+                if (!btn) return;
+                const val = btn.dataset.notifFilter;
+                if (val === 'contract_over' || val === 'notifications' || val === 'tips_count') {
+                    state.activeView = val;
+                    filterBar.querySelectorAll('button[data-notif-filter]').forEach(b => {
+                        const bv = b.dataset.notifFilter;
+                        b.classList.toggle('active', bv === val);
+                    });
+                    renderTable();
+                    return;
+                }
+                state.activeView = 'main';
+                if (val === 'all') {
+                    state.selectedModules = new Set(['all']);
+                } else {
+                    state.selectedModules.delete('all');
+                    if (state.selectedModules.has(val)) state.selectedModules.delete(val);
+                    else state.selectedModules.add(val);
+                    if (state.selectedModules.size === 0) state.selectedModules.add('all');
+                }
+                filterBar.querySelectorAll('button[data-notif-filter]').forEach(b => {
+                    const bv = b.dataset.notifFilter;
+                    if (bv === 'contract_over' || bv === 'notifications' || bv === 'tips_count') b.classList.remove('active');
+                    else b.classList.toggle('active', state.selectedModules.has(bv));
+                });
+                renderTable();
+            });
+        }
+
+        const refreshBtn = document.getElementById('notif-refresh-btn');
+        if (refreshBtn && !refreshBtn.dataset.bound) {
+            refreshBtn.dataset.bound = '1';
+            refreshBtn.addEventListener('click', () => {
+                triggerAllModuleScans(true);
+            });
+        }
+
+        const mainSelAll = document.getElementById('notif-select-all-chk');
+        if (mainSelAll && !mainSelAll.dataset.bound) {
+            mainSelAll.dataset.bound = '1';
+            mainSelAll.addEventListener('click', e => e.stopPropagation());
+            mainSelAll.addEventListener('change', e => {
+                const rows = getFilteredRows();
+                if (e.target.checked) rows.forEach(r => state.selectedIds.add(r.id));
+                else rows.forEach(r => state.selectedIds.delete(r.id));
+                renderTable();
+            });
+        }
+
+        const evSelAll = document.getElementById('notif-events-select-all-chk');
+        if (evSelAll && !evSelAll.dataset.bound) {
+            evSelAll.dataset.bound = '1';
+            evSelAll.addEventListener('click', e => e.stopPropagation());
+            evSelAll.addEventListener('change', e => {
+                const list = dedupEventsKeepEarliest(state.notifEvents);
+                if (e.target.checked) list.forEach(ev => state.selectedEventKeys.add(ev.eventKey));
+                else list.forEach(ev => state.selectedEventKeys.delete(ev.eventKey));
+                renderTable();
+            });
+        }
+
+        const delBtn = document.getElementById('notif-delete-selected-btn');
+        const confirmWrap = document.getElementById('notif-delete-confirm-wrap');
+        const confirmText = document.getElementById('notif-delete-confirm-text');
+        const confirmYes = document.getElementById('notif-delete-confirm-yes');
+        const confirmNo = document.getElementById('notif-delete-confirm-no');
+
+        if (delBtn && !delBtn.dataset.bound) {
+            delBtn.dataset.bound = '1';
+            delBtn.addEventListener('click', () => {
+                const { selected } = getActiveSelectableCount();
+                if (selected <= 0) return;
+                if (confirmText) confirmText.textContent = `Permanently delete ${selected} ${selected === 1 ? 'entry' : 'entries'}?`;
+                if (confirmWrap) confirmWrap.classList.remove('hidden');
+            });
+        }
+        if (confirmYes && !confirmYes.dataset.bound) {
+            confirmYes.dataset.bound = '1';
+            confirmYes.addEventListener('click', () => {
+                permanentlyDeleteSelected();
+            });
+        }
+        if (confirmNo && !confirmNo.dataset.bound) {
+            confirmNo.dataset.bound = '1';
+            confirmNo.addEventListener('click', () => {
+                if (confirmWrap) confirmWrap.classList.add('hidden');
+            });
+        }
+
+        const mobSelAll = document.getElementById('notif-mobile-select-all-chk');
+        if (mobSelAll && !mobSelAll.dataset.bound) {
+            mobSelAll.dataset.bound = '1';
+            mobSelAll.addEventListener('change', e => {
+                if (state.activeView === 'notifications') {
+                    const list = dedupEventsKeepEarliest(state.notifEvents);
+                    if (e.target.checked) list.forEach(ev => state.selectedEventKeys.add(ev.eventKey));
+                    else list.forEach(ev => state.selectedEventKeys.delete(ev.eventKey));
+                } else if (state.activeView !== 'tips_count') {
+                    const rows = getFilteredRows();
+                    if (e.target.checked) rows.forEach(r => state.selectedIds.add(r.id));
+                    else rows.forEach(r => state.selectedIds.delete(r.id));
+                }
+                renderTable();
+            });
+        }
+        const mobDelBtn = document.getElementById('notif-mobile-delete-btn');
+        if (mobDelBtn && !mobDelBtn.dataset.bound) {
+            mobDelBtn.dataset.bound = '1';
+            mobDelBtn.addEventListener('click', () => {
+                const { selected } = getActiveSelectableCount();
+                if (selected <= 0) return;
+                if (confirmText) confirmText.textContent = `Permanently delete ${selected} ${selected === 1 ? 'entry' : 'entries'}?`;
+                if (confirmWrap) {
+                    confirmWrap.classList.remove('hidden');
+                    confirmWrap.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+                }
+            });
+        }
+
+        if (!global.__rfNotifEscBound) {
+            global.__rfNotifEscBound = true;
+            document.addEventListener('keydown', ev => {
+                if (ev.key === 'Escape' && state.isFullscreen) {
+                    setFullscreen(false);
+                }
+            });
+        }
+    }
+
+    function init() {
+        // Unlock Web Audio on first user interaction so alert beeps play seamlessly
+        const unlockAudio = () => {
+            getBeepAudioCtx();
+            document.removeEventListener('pointerdown', unlockAudio);
+            document.removeEventListener('keydown', unlockAudio);
+        };
+        document.addEventListener('pointerdown', unlockAudio, { passive: true, once: true });
+        document.addEventListener('keydown', unlockAudio, { passive: true, once: true });
+
+        loadPersisted();
+        bindUiEvents();
+        syncFromExistingLedgers();
+        seedNotificationEventsIfNeeded();
+        savePersisted();
+        renderTable();
+        // Only play beep alerts for genuinely NEW suggestions arriving after initial load
+        setTimeout(() => { state.hydrated = true; }, 3000);
+
+        // Trigger initial live scans across AI DIGITAL, AI CHARTS, and Candle Chart Basic
+        setTimeout(() => { triggerAllModuleScans(false); }, 1800);
+
+        if (!state.liveTimer) {
+            state.liveTimer = setInterval(tickLivePricesFast, LIVE_TICK_MS);
+        }
+        if (!state.scanTimer) {
+            state.scanTimer = setInterval(() => {
+                syncFromExistingLedgers();
+                if ((Date.now() - ccbLastScanAt) >= 60000) {
+                    scanCandleChartBasicSignals(false);
+                }
+            }, 15000);
+        }
+    }
+
+    // Public hooks called from rf-ai-charts.js, rf-all-in-one.js, rf-push.js, app.js
+    global.appendNotificationMsgLog = function (payload) {
+        return upsertSignal(payload);
+    };
+
+    global.syncAidLedgerToNotifHub = function (list) {
+        ingestAidLedgerArray(list);
+    };
+
+    global.syncAioSignalsToNotifHub = function (signals) {
+        if (!Array.isArray(signals)) return;
+        for (const s of signals) {
+            upsertSignal({ ...s, module: 'ALL-IN-ONE TERMINAL' }, { skipRender: true });
+        }
+        scheduleRender();
+    };
+
+    function openNotificationMsgAllTab() {
+        document.querySelectorAll('.nav-btn').forEach(b => b.classList.remove('active'));
+        document.querySelectorAll('#main-app div[id$="-tab-content"], #main-app section[id$="-tab-content"]').forEach(el => el.classList.add('hidden'));
+        const tabBtn = document.getElementById('tab-notification-msg');
+        const tabPane = document.getElementById('notification-msg-tab-content');
+        if (tabBtn) tabBtn.classList.add('active');
+        if (tabPane) tabPane.classList.remove('hidden');
+        state.activeView = 'main';
+        state.selectedModules = new Set(['all']);
+        const filterBar = document.getElementById('notification-module-filters');
+        if (filterBar) {
+            filterBar.querySelectorAll('button[data-notif-filter]').forEach(b => {
+                b.classList.toggle('active', b.dataset.notifFilter === 'all');
+            });
+        }
+        bindUiEvents();
+        renderTable();
+        global.RfTerminalUI?.updateActiveWorkspaceTitle?.();
+    }
+
+    global.openNotificationMsgAllTab = openNotificationMsgAllTab;
+
+    global.renderNotificationMsgTab = function () {
+        bindUiEvents();
+        syncFromExistingLedgers();
+        renderTable();
+    };
+
+    global.RfNotifHub = {
+        init,
+        upsertSignal,
+        renderTable,
+        syncFromExistingLedgers,
+        triggerAllModuleScans,
+        scanCandleChartBasicSignals,
+        setFullscreen,
+        playBeep: playNewSuggestionBeep,
+        getEntries: () => [...state.entries],
+        getArchive: () => [...state.archive],
+        getEvents: () => [...state.notifEvents],
+        getLifetimeStats: () => computeModuleStats()
+    };
+
+    if (document.readyState === 'loading') {
+        document.addEventListener('DOMContentLoaded', init);
+    } else {
+        setTimeout(init, 50);
+    }
+})(window);

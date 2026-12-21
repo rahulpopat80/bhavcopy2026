@@ -1,5 +1,4 @@
 import http from 'http';
-import zlib from 'zlib';
 import express from 'express';
 import path from 'path';
 import { fileURLToPath } from 'url';
@@ -23,110 +22,6 @@ const __dirname = path.dirname(__filename);
 
 const app = express();
 const PORT = Number(process.env.PORT) || 3000;
-
-// Zero-dependency gzip compression for JS/CSS/HTML/JSON payloads (>1KB)
-// Shrinks the ~2.7MB initial bundle by ~75-80% for dramatically faster open times.
-app.use((req, res, next) => {
-  const acceptEnc = String(req.headers['accept-encoding'] || '');
-  if (
-    !acceptEnc.includes('gzip') ||
-    req.method === 'HEAD' ||
-    req.path === '/api/health' ||
-    req.path === '/api/samco-proxy' ||
-    req.path === '/api/wa-proxy' ||
-    /\.(png|jpe?g|gif|webp|avif|ico|woff2?|ttf|eot|mp[34]|wav|ogg|pdf|zip|gz|svgz)$/i.test(req.path)
-  ) {
-    return next();
-  }
-  const origWrite = res.write.bind(res);
-  const origEnd = res.end.bind(res);
-  const chunks = [];
-  let bypassed = false;
-  let totalBytes = 0;
-
-  const isCompressible = () => {
-    const ct = String(res.getHeader('Content-Type') || '');
-    return /text\/|javascript|json|svg|xml/i.test(ct);
-  };
-
-  const toBuf = (chunk, encoding) => {
-    if (Buffer.isBuffer(chunk)) return chunk;
-    if (chunk instanceof Uint8Array) return Buffer.from(chunk);
-    const enc = typeof encoding === 'string' && Buffer.isEncoding(encoding) ? encoding : undefined;
-    return Buffer.from(String(chunk), enc);
-  };
-
-  res.write = (chunk, encoding, cb) => {
-    if (typeof encoding === 'function') {
-      cb = encoding;
-      encoding = undefined;
-    }
-    if (bypassed || res.headersSent || res.getHeader('Content-Encoding')) {
-      return origWrite(chunk, encoding, cb);
-    }
-    if (chunk !== undefined && chunk !== null) {
-      const b = toBuf(chunk, encoding);
-      chunks.push(b);
-      totalBytes += b.length;
-    }
-    if (typeof cb === 'function') cb();
-    return true;
-  };
-
-  res.end = (chunk, encoding, cb) => {
-    if (typeof encoding === 'function') {
-      cb = encoding;
-      encoding = undefined;
-    }
-    if (typeof chunk === 'function') {
-      cb = chunk;
-      chunk = undefined;
-    }
-    if (bypassed || res.destroyed || res.writableEnded || res.headersSent || res.getHeader('Content-Encoding')) {
-      return origEnd(chunk, encoding, cb);
-    }
-    if (chunk !== undefined && chunk !== null) {
-      const b = toBuf(chunk, encoding);
-      chunks.push(b);
-      totalBytes += b.length;
-    }
-    const buf = chunks.length > 0 ? Buffer.concat(chunks, totalBytes) : Buffer.alloc(0);
-    chunks.length = 0;
-    if (buf.length < 1024 || !isCompressible()) {
-      bypassed = true;
-      return origEnd(buf, undefined, cb);
-    }
-    zlib.gzip(buf, { level: zlib.constants.Z_BEST_SPEED }, (err, compressed) => {
-      if (res.destroyed || res.writableEnded) {
-        if (typeof cb === 'function') cb();
-        return;
-      }
-      bypassed = true;
-      if (err || !compressed || compressed.length >= buf.length || res.headersSent) {
-        try { return origEnd(buf, undefined, cb); } catch (_) { return; }
-      }
-      try {
-        res.setHeader('Content-Encoding', 'gzip');
-        res.setHeader('Vary', 'Accept-Encoding');
-        res.setHeader('Content-Length', String(compressed.length));
-        return origEnd(compressed, undefined, cb);
-      } catch (_) {
-        try { return origEnd(buf, undefined, cb); } catch (__) { return; }
-      }
-    });
-    return res;
-  };
-  next();
-});
-
-// Priority zero-overhead connectivity probe (mounted before proxy & body parsers so it never blocks)
-app.get('/api/health', (req, res) => {
-  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
-  res.setHeader('Pragma', 'no-cache');
-  res.setHeader('Expires', '0');
-  res.setHeader('Content-Type', 'application/json; charset=utf-8');
-  res.status(200).end(JSON.stringify({ ok: true, ts: Date.now() }));
-});
 
 // Mount /api/samco-proxy and /api/wa-proxy BEFORE express.json() so raw/encrypted payloads pass untouched.
 app.all('/api/samco-proxy', async (req, res) => {
@@ -152,6 +47,14 @@ app.all('/api/wa-proxy', async (req, res) => {
 });
 
 app.use(express.json());
+
+// Lightweight real-time connectivity probe (never cached)
+app.get('/api/health', (req, res) => {
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+  res.setHeader('Pragma', 'no-cache');
+  res.setHeader('Expires', '0');
+  res.status(200).json({ ok: true, ts: Date.now() });
+});
 
 // Server-side FCM Web Push Notification routes (all signed-in devices, even when closed)
 mountPushRoutes(app);
@@ -246,32 +149,24 @@ app.all('/api/option-tips', async (req, res) => {
   }
 });
 
-// Serve verified browser library bundles cleanly with long-term caching (never re-downloaded on every tablet open)
-const setVendorCache = (res) => {
-  res.setHeader('Cache-Control', 'public, max-age=604800, immutable');
-};
+// Serve verified browser library bundles cleanly without external CDN fragility
 app.get('/vendor/lightweight-charts.standalone.production.js', (req, res) => {
-  setVendorCache(res);
   res.sendFile(path.join(__dirname, 'node_modules/lightweight-charts/dist/lightweight-charts.standalone.production.js'));
 });
 app.get('/vendor/echarts.min.js', (req, res) => {
-  setVendorCache(res);
   res.sendFile(path.join(__dirname, 'node_modules/echarts/dist/echarts.min.js'));
 });
 app.get('/vendor/lucide.min.js', (req, res) => {
-  setVendorCache(res);
   res.sendFile(path.join(__dirname, 'node_modules/lucide/dist/umd/lucide.min.js'));
 });
-app.use('/vendor/tanstack-table-core', express.static(path.join(__dirname, 'node_modules/@tanstack/table-core/dist'), { maxAge: '7d', immutable: true }));
-app.use('/vendor/tanstack-store', express.static(path.join(__dirname, 'node_modules/@tanstack/store/dist'), { maxAge: '7d', immutable: true }));
+app.use('/vendor/tanstack-table-core', express.static(path.join(__dirname, 'node_modules/@tanstack/table-core/dist')));
+app.use('/vendor/tanstack-store', express.static(path.join(__dirname, 'node_modules/@tanstack/store/dist')));
 
 // Serve static frontend files cleanly with revalidation so browsers never run mismatched cached JS/HTML
 app.use(express.static(__dirname, {
   index: 'index.html',
   setHeaders(res, filePath) {
-    if (/\.(png|jpe?g|webp|svg|ico|woff2?)$/i.test(filePath)) {
-      res.setHeader('Cache-Control', 'public, max-age=604800');
-    } else if (/\.(html|js|css|json)$/i.test(filePath)) {
+    if (/\.(html|js|css|json)$/i.test(filePath)) {
       res.setHeader('Cache-Control', 'no-cache');
     }
   }
@@ -300,15 +195,6 @@ const wss = new WebSocketServer({ noServer: true, maxPayload: 64 * 1024 * 1024 }
 const marketStreamClients = new Set();
 let marketBroadcastTimer = null;
 let marketBroadcastRunning = false;
-let lastBroadcastMsg = '';
-let lastBroadcastUpdatedAt = '';
-let lastBroadcastSentMs = 0;
-
-function isAnyMarketOpen(payload) {
-  const states = payload?.exchangeStates;
-  if (!states || typeof states !== 'object') return true;
-  return Object.values(states).some(st => st === 'OPEN' || st === 'PRE' || st === 'POST');
-}
 
 function ensureMarketBroadcastLoop() {
   if (marketBroadcastRunning) return;
@@ -320,21 +206,12 @@ function ensureMarketBroadcastLoop() {
       return;
     }
     const startedAt = Date.now();
-    let anyOpen = true;
     try {
       const payload = await getLiveMarketSnapshot();
-      anyOpen = isAnyMarketOpen(payload);
-      const stamp = String(payload?.updatedAt || '');
-      // Send full payload when updated OR every 3s as a lightweight keepalive so WS health stays green
-      if (!lastBroadcastMsg || stamp !== lastBroadcastUpdatedAt || (Date.now() - lastBroadcastSentMs) >= 3000) {
-        const msg = JSON.stringify({ type: 'market_tick', data: payload });
-        lastBroadcastMsg = msg;
-        lastBroadcastUpdatedAt = stamp;
-        lastBroadcastSentMs = Date.now();
-        for (const ws of marketStreamClients) {
-          if (ws.readyState === WebSocket.OPEN) {
-            ws.send(msg);
-          }
+      const msg = JSON.stringify({ type: 'market_tick', data: payload });
+      for (const ws of marketStreamClients) {
+        if (ws.readyState === WebSocket.OPEN) {
+          ws.send(msg);
         }
       }
     } catch (err) {
@@ -346,8 +223,7 @@ function ensureMarketBroadcastLoop() {
       return;
     }
     const elapsed = Date.now() - startedAt;
-    const targetCadence = anyOpen ? 450 : 3000;
-    const nextDelay = Math.max(80, targetCadence - elapsed);
+    const nextDelay = Math.max(40, 210 - elapsed);
     marketBroadcastTimer = setTimeout(step, nextDelay);
   };
   marketBroadcastTimer = setTimeout(step, 120);
@@ -366,14 +242,6 @@ server.on('upgrade', (req, socket, head) => {
     wss.handleUpgrade(req, socket, head, async (clientWs) => {
       marketStreamClients.add(clientWs);
       ensureMarketBroadcastLoop();
-      clientWs.on('message', (raw) => {
-        try {
-          const msg = JSON.parse(String(raw || ''));
-          if (msg && msg.type === 'ping' && clientWs.readyState === WebSocket.OPEN) {
-            clientWs.send(JSON.stringify({ type: 'pong', ts: msg.ts, serverTs: Date.now() }));
-          }
-        } catch (_) {}
-      });
       clientWs.on('close', () => {
         marketStreamClients.delete(clientWs);
       });
@@ -526,10 +394,6 @@ server.on('upgrade', (req, socket, head) => {
     clientWs.on('close', (code, reason) => closeBoth(code, reason));
     clientWs.on('error', () => closeBoth());
   });
-});
-
-process.on('unhandledRejection', (reason) => {
-  console.error('[Server] Unhandled promise rejection:', reason?.message || reason);
 });
 
 server.listen(PORT, '0.0.0.0', () => {

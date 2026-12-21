@@ -131,8 +131,8 @@
             aic_sig_pts_targeted: 'Points Targeted',
             aic_sig_tgt1: 'Tgt 1',
             aic_sig_tgt2: 'Tgt 2',
-            aic_sig_sl1: 'Stop Loss',
-            aic_sig_sl2: 'Stop Loss',
+            aic_sig_sl1: 'Sl 1',
+            aic_sig_sl2: 'Sl 2',
             aic_sig_results: 'Results',
             aic_pts_unit: 'pts',
             aic_sig_atm_call: 'ATM CALL',
@@ -184,13 +184,7 @@
             aid_single_fs_title: 'AI DIGITAL — Single (1×1) Full Screen (Double-Click or ESC to Exit)',
             aid_split_fs_title: 'AI DIGITAL — Split (2) Full Screen (Double-Click or ESC to Exit)',
             aid_grid_fs_title: 'AI DIGITAL — Grid (2×2) Full Screen (Double-Click or ESC to Exit)',
-            aid_cascade_fs_title: 'AI DIGITAL — Cascade Full Screen (Double-Click or ESC to Exit)',
-            // Candle Chart Basic Workspace
-            ccb_single_fs_title: 'Candle Chart Basic — Single (1×1) Full Screen (Double-Click or ESC to Exit)',
-            ccb_split_fs_title: 'Candle Chart Basic — Split (2) Full Screen (Double-Click or ESC to Exit)',
-            ccb_grid_fs_title: 'Candle Chart Basic — Grid (2×2) Full Screen (Double-Click or ESC to Exit)',
-            ccb_cascade_fs_title: 'Candle Chart Basic — Cascade Full Screen (Double-Click or ESC to Exit)',
-            ccb_ind_adx: 'ADX (14 >22)'
+            aid_cascade_fs_title: 'AI DIGITAL — Cascade Full Screen (Double-Click or ESC to Exit)'
         },
         gu: {
             brand_sub: 'ટ્રેડિંગ ટર્મિનલ',
@@ -303,8 +297,8 @@
             aic_sig_pts_targeted: 'ટાર્ગેટ પોઈન્ટ',
             aic_sig_tgt1: 'ટાર્ગેટ 1',
             aic_sig_tgt2: 'ટાર્ગેટ 2',
-            aic_sig_sl1: 'સ્ટોપલોસ',
-            aic_sig_sl2: 'સ્ટોપલોસ',
+            aic_sig_sl1: 'SL 1',
+            aic_sig_sl2: 'SL 2',
             aic_sig_results: 'પરિણામ',
             aic_pts_unit: 'પોઈન્ટ',
             aic_sig_atm_call: 'ATM કોલ',
@@ -356,13 +350,7 @@
             aid_single_fs_title: 'AI DIGITAL — સિંગલ (1×1) ફુલ સ્ક્રીન (બહાર નીકળવા ડબલ-ક્લિક અથવા ESC)',
             aid_split_fs_title: 'AI DIGITAL — સ્પ્લિટ (2) ફુલ સ્ક્રીન (બહાર નીકળવા ડબલ-ક્લિક અથવા ESC)',
             aid_grid_fs_title: 'AI DIGITAL — ગ્રિડ (2×2) ફુલ સ્ક્રીન (બહાર નીકળવા ડબલ-ક્લિક અથવા ESC)',
-            aid_cascade_fs_title: 'AI DIGITAL — કેસ્કેડ ફુલ સ્ક્રીન (બહાર નીકળવા ડબલ-ક્લિક અથવા ESC)',
-            // Candle Chart Basic Workspace
-            ccb_single_fs_title: 'Candle Chart Basic — સિંગલ (1×1) ફુલ સ્ક્રીન (બહાર નીકળવા ડબલ-ક્લિક અથવા ESC)',
-            ccb_split_fs_title: 'Candle Chart Basic — સ્પ્લિટ (2) ફુલ સ્ક્રીન (બહાર નીકળવા ડબલ-ક્લિક અથવા ESC)',
-            ccb_grid_fs_title: 'Candle Chart Basic — ગ્રિડ (2×2) ફુલ સ્ક્રીન (બહાર નીકળવા ડબલ-ક્લિક અથવા ESC)',
-            ccb_cascade_fs_title: 'Candle Chart Basic — કેસ્કેડ ફુલ સ્ક્રીન (બહાર નીકળવા ડબલ-ક્લિક અથવા ESC)',
-            ccb_ind_adx: 'ADX (14 >22)'
+            aid_cascade_fs_title: 'AI DIGITAL — કેસ્કેડ ફુલ સ્ક્રીન (બહાર નીકળવા ડબલ-ક્લિક અથવા ESC)'
         }
     };
 
@@ -882,7 +870,7 @@
     let scheduledPass = null;
 
     const SKIP_TAGS = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'CODE', 'PRE', 'TEXTAREA', 'CANVAS', 'SVG', 'DATALIST']);
-    const SKIP_SELECTOR = '.no-i18n, [data-i18n-skip="1"], .index-label, .index-val, .index-chg, .rf-lang-switch, .sym-cell, .stock-symbol, .ticker-symbol, .oc-strike-cell, .aic-ticker-sym, #rf-net-health-beacon, .tv-lightweight-charts, .rf-st72-arrows-svg, .notif-pl-val, .aid-ltp-val, .live-price-cell, .live-price-cell-results, .morning-live-cell, .advice-live-cell, .oc-ltp-cell';
+    const SKIP_SELECTOR = '.no-i18n, [data-i18n-skip="1"], .index-label, .index-val, .index-chg, .rf-lang-switch, .sym-cell, .stock-symbol, .ticker-symbol, .oc-strike-cell, .aic-ticker-sym';
 
     function shouldSkipElement(el) {
         if (!el || el.nodeType !== 1) return true;
@@ -929,11 +917,9 @@
             cur = walker.nextNode();
         }
 
-        // 2. Attributes (placeholder, title) on non-data-i18n-placeholder elements (skip querySelectorAll on leaf elements!)
+        // 2. Attributes (placeholder, title) on non-data-i18n-placeholder elements
         const elems = rootNode.nodeType === 1
-            ? (rootNode.childElementCount > 0
-                ? [rootNode, ...rootNode.querySelectorAll('input[placeholder], textarea[placeholder], [title]')]
-                : [rootNode])
+            ? [rootNode, ...rootNode.querySelectorAll('input[placeholder], textarea[placeholder], [title]')]
             : [];
         for (let i = 0; i < elems.length; i++) {
             const el = elems[i];
@@ -1006,53 +992,46 @@
             return;
         }
         if (observer) return;
-        let pendingDirty = new Set();
         observer = new MutationObserver((mutations) => {
             if (isApplyingDom || currentLang !== 'gu') return;
+            const dirtyNodes = new Set();
             for (let i = 0; i < mutations.length; i++) {
                 const m = mutations[i];
                 if (m.type === 'childList') {
                     for (let j = 0; j < m.addedNodes.length; j++) {
                         const n = m.addedNodes[j];
-                        if (n.nodeType === 1) {
-                            if (!shouldSkipElement(n)) pendingDirty.add(n);
-                        } else if (n.nodeType === 3 && n.parentElement) {
-                            const val = n.nodeValue || '';
-                            if (/[A-Za-z]{2,}/.test(val) && !shouldSkipElement(n.parentElement)) {
-                                pendingDirty.add(n.parentElement);
-                            }
-                        }
+                        if (n.nodeType === 1) dirtyNodes.add(n);
+                        else if (n.nodeType === 3 && n.parentElement) dirtyNodes.add(n.parentElement);
                     }
                 } else if (m.type === 'characterData' && m.target && m.target.parentElement) {
-                    const val = m.target.nodeValue || '';
-                    if (!/[A-Za-z]{2,}/.test(val)) continue;
                     const parent = m.target.parentElement;
                     if (!shouldSkipElement(parent)) {
-                        originalTextMap.set(m.target, val);
-                        pendingDirty.add(parent);
+                        // Dynamic update changed text node content -> update source baseline
+                        const val = m.target.nodeValue || '';
+                        if (/[A-Za-z]/.test(val)) {
+                            originalTextMap.set(m.target, val);
+                            dirtyNodes.add(parent);
+                        }
                     }
                 }
             }
-            if (pendingDirty.size === 0 || scheduledPass) return;
+            if (dirtyNodes.size === 0) return;
+            if (scheduledPass) return;
             const run = () => {
                 scheduledPass = null;
-                if (currentLang !== 'gu') {
-                    pendingDirty.clear();
-                    return;
-                }
-                const batch = Array.from(pendingDirty);
-                pendingDirty.clear();
+                if (currentLang !== 'gu') return;
                 isApplyingDom = true;
                 try {
-                    for (let i = 0; i < batch.length; i++) {
-                        const node = batch[i];
-                        if (node && node.isConnected) walkAndTranslateSubtree(node, 'gu');
-                    }
+                    dirtyNodes.forEach(node => {
+                        if (node.isConnected) walkAndTranslateSubtree(node, 'gu');
+                    });
                 } finally {
                     isApplyingDom = false;
                 }
             };
-            scheduledPass = setTimeout(run, 150);
+            scheduledPass = typeof requestAnimationFrame === 'function'
+                ? requestAnimationFrame(run)
+                : setTimeout(run, 16);
         });
         observer.observe(document.body, {
             childList: true,

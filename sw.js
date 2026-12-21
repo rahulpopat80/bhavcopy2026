@@ -4,13 +4,10 @@
 // read-only market API snapshots for genuine offline viewing, and supports
 // Periodic Background Sync / Background Sync when online.
 // =========================================================================
-const SHELL_CACHE = 'rahul-finance-shell-v82-20261220i';
-const API_CACHE = 'rahul-finance-api-v82-20261220i';
-const ASSET_CACHE = 'rahul-finance-assets-v82-20261220i';
-const PUSH_INBOX_CACHE = 'rf-push-inbox-v1';
-const ACTIVE_CACHES = [SHELL_CACHE, API_CACHE, ASSET_CACHE, PUSH_INBOX_CACHE];
-const apiCacheWriteTs = new Map();
-const API_CACHE_WRITE_THROTTLE_MS = 10000;
+const SHELL_CACHE = 'rahul-finance-shell-v88-20261221o';
+const API_CACHE = 'rahul-finance-api-v88-20261221o';
+const ASSET_CACHE = 'rahul-finance-assets-v88-20261221o';
+const ACTIVE_CACHES = [SHELL_CACHE, API_CACHE, ASSET_CACHE];
 
 const SHELL_ASSETS = [
   '/',
@@ -21,6 +18,7 @@ const SHELL_ASSETS = [
   '/ai-digital-engine.js',
   '/aio-strategy-engine.js',
   '/rf-all-in-one.js',
+  '/rf-notif-hub.js',
   '/rf-ai-charts.js',
   '/rf-net-health.js',
   '/rf-push.js',
@@ -126,19 +124,16 @@ async function prefetchMarketSnapshots() {
   try {
     const cache = await caches.open(API_CACHE);
     const savedAt = new Date().toISOString();
-    for (let i = 0; i < BACKGROUND_SNAPSHOT_URLS.length; i += 2) {
-      const chunk = BACKGROUND_SNAPSHOT_URLS.slice(i, i + 2);
-      await Promise.allSettled(
-        chunk.map(async (url) => {
-          try {
-            const resp = await fetch(url, { cache: 'no-store' });
-            if (resp && resp.ok) {
-              await cache.put(url, resp.clone());
-            }
-          } catch (_) {}
-        })
-      );
-    }
+    await Promise.allSettled(
+      BACKGROUND_SNAPSHOT_URLS.map(async (url) => {
+        try {
+          const resp = await fetch(url, { cache: 'no-store' });
+          if (resp && resp.ok) {
+            await cache.put(url, resp.clone());
+          }
+        } catch (_) {}
+      })
+    );
     // Notify open windows that fresh offline snapshots were saved
     const clients = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
     clients.forEach(c => {
@@ -206,34 +201,6 @@ self.addEventListener('message', (event) => {
   }
 });
 
-async function appendPushToInboxCache(payloadData) {
-  if (!payloadData || typeof payloadData !== 'object') return;
-  if (String(payloadData.type || '').toUpperCase() === 'RF_TEST_PUSH') return;
-  try {
-    const cache = await caches.open(PUSH_INBOX_CACHE);
-    const key = '/_rf_push_inbox.json';
-    let list = [];
-    const existing = await cache.match(key);
-    if (existing) {
-      try {
-        const parsed = await existing.json();
-        if (Array.isArray(parsed)) list = parsed;
-      } catch (_) {}
-    }
-    const id = String(payloadData.signalId || payloadData.rawSigId || payloadData.tag || Date.now());
-    list = [payloadData, ...list.filter(item => item && String(item.signalId || item.rawSigId || item.tag || '') !== id)].slice(0, 40);
-    await cache.put(key, new Response(JSON.stringify(list), { headers: { 'Content-Type': 'application/json' } }));
-  } catch (_) {}
-}
-
-async function savePendingClickToCache(payloadData) {
-  if (!payloadData || typeof payloadData !== 'object') return;
-  try {
-    const cache = await caches.open(PUSH_INBOX_CACHE);
-    await cache.put('/_rf_last_click.json', new Response(JSON.stringify(payloadData), { headers: { 'Content-Type': 'application/json' } }));
-  } catch (_) {}
-}
-
 // =========================================================================
 // Web Push / Firebase Cloud Messaging Background Delivery
 // Fires even when the webapp & browser tabs are completely CLOSED!
@@ -255,13 +222,10 @@ self.addEventListener('push', (event) => {
   const title = String(notif.title || data.title || 'Rahul Finance Signal Alert');
   const body = String(notif.body || data.body || 'New trading alert received.');
   const tag = String(notif.tag || data.tag || data.signalId || `rf-push-${Date.now()}`);
-  const rawUrl = String(data.url || raw.fcmOptions?.link || '/?tab=all-in-one&aioTab=log&openFs=1');
-  const targetUrl = rawUrl.includes('openFs=') ? rawUrl : `${rawUrl}${rawUrl.includes('?') ? '&' : '?'}openFs=1`;
-  const enrichedData = { ...data, url: targetUrl, tag, title, body, openFs: '1' };
+  const targetUrl = String(data.url || raw.fcmOptions?.link || '/?tab=all-in-one&aioTab=log');
 
   event.waitUntil(
     (async () => {
-      await appendPushToInboxCache(enrichedData);
       // Forward live push data to any open window so foreground toast/sound stay synchronized
       const windowClients = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
       const hasFocusedClient = windowClients.some((c) => c.focused && c.visibilityState === 'visible');
@@ -272,7 +236,7 @@ self.addEventListener('push', (event) => {
             type: 'RF_PUSH_RECEIVED',
             title,
             body,
-            data: enrichedData
+            data: { ...data, url: targetUrl, tag }
           });
         } catch (_) {}
       });
@@ -289,7 +253,11 @@ self.addEventListener('push', (event) => {
           renotify: true,
           requireInteraction: true,
           vibrate: [200, 100, 200],
-          data: enrichedData
+          data: {
+            ...data,
+            url: targetUrl,
+            tag
+          }
         });
       }
     })()
@@ -299,14 +267,10 @@ self.addEventListener('push', (event) => {
 self.addEventListener('notificationclick', (event) => {
   event.notification.close();
   const data = event.notification?.data || {};
-  const rawUrl = String(data.url || '/?tab=all-in-one&aioTab=log&openFs=1');
-  const targetUrl = rawUrl.includes('openFs=') ? rawUrl : `${rawUrl}${rawUrl.includes('?') ? '&' : '?'}openFs=1`;
-  const clickData = { ...data, url: targetUrl, openFs: '1' };
+  const targetUrl = String(data.url || '/?tab=all-in-one&aioTab=log');
 
   event.waitUntil(
     (async () => {
-      await appendPushToInboxCache(clickData);
-      await savePendingClickToCache(clickData);
       const resolvedUrl = new URL(targetUrl, self.location.origin).href;
       const windowClients = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
       for (const client of windowClients) {
@@ -315,7 +279,7 @@ self.addEventListener('notificationclick', (event) => {
             await client.focus();
             client.postMessage({
               type: 'RF_PUSH_NOTIFICATION_CLICK',
-              data: clickData
+              data: { ...data, url: targetUrl }
             });
             return;
           } catch (_) {}
@@ -341,34 +305,28 @@ self.addEventListener('fetch', (event) => {
   if (urlObj.protocol !== 'http:' && urlObj.protocol !== 'https:') return;
   if (isBypassedUrl(urlObj)) return;
 
-  // 1. Read-only Market APIs: ALWAYS Network-First (100% live digits!) with throttled, deduplicated offline cache writes
-  // Stripping _t/t prevents thousands of duplicate timestamped entries from filling tablet flash storage.
+  // 1. Read-only Market APIs: Network-First with Cache Fallback (so offline ALWAYS shows last saved prices/charts!)
   if (isCacheableApi(urlObj)) {
-    const cleanUrl = new URL(urlObj.href);
-    cleanUrl.searchParams.delete('_t');
-    cleanUrl.searchParams.delete('t');
-    const cleanKey = cleanUrl.href;
     event.respondWith(
       fetch(event.request)
         .then((response) => {
           if (response && response.ok) {
-            const now = Date.now();
-            const lastWrite = apiCacheWriteTs.get(cleanKey) || 0;
-            if (now - lastWrite >= API_CACHE_WRITE_THROTTLE_MS) {
-              apiCacheWriteTs.set(cleanKey, now);
-              if (apiCacheWriteTs.size > 160) {
-                const oldestKey = apiCacheWriteTs.keys().next().value;
-                if (oldestKey) apiCacheWriteTs.delete(oldestKey);
-              }
-              const copy = response.clone();
-              caches.open(API_CACHE).then((cache) => cache.put(cleanKey, copy)).catch(() => {});
-            }
+            const copy = response.clone();
+            caches.open(API_CACHE).then((cache) => cache.put(event.request, copy)).catch(() => {});
           }
           return response;
         })
         .catch(async () => {
-          const cached = (await caches.match(cleanKey)) || (await caches.match(event.request));
+          const cached = await caches.match(event.request);
           if (cached) return cached;
+          // Try matching by pathname+search without cache-busting `_t` query param
+          if (urlObj.searchParams.has('_t') || urlObj.searchParams.has('t')) {
+            const cleanUrl = new URL(urlObj.href);
+            cleanUrl.searchParams.delete('_t');
+            cleanUrl.searchParams.delete('t');
+            const cleanCached = await caches.match(cleanUrl.href);
+            if (cleanCached) return cleanCached;
+          }
           return new Response(
             JSON.stringify({ offline: true, error: 'Offline cached data unavailable for this script' }),
             { status: 503, headers: { 'Content-Type': 'application/json' } }
@@ -399,41 +357,19 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // 3. Same-origin App Shell, Scripts, Styles, Vendor Bundles & Navigations
+  // 3. Same-origin App Shell, Scripts, Styles, Vendor Bundles & Navigations: Network-First with Full Offline Shell Fallback
   if (urlObj.origin !== self.location.origin) return;
 
   const isNav = event.request.mode === 'navigate';
-  const isAssetFile = !isNav && (
-    urlObj.pathname.startsWith('/vendor/') ||
+  const isCoreFile =
+    isNav ||
+    urlObj.pathname === '/' ||
+    urlObj.pathname.endsWith('.html') ||
     urlObj.pathname.endsWith('.js') ||
-    urlObj.pathname.endsWith('.css') ||
-    /\.(png|jpe?g|webp|svg|ico|woff2?)$/i.test(urlObj.pathname)
-  );
+    urlObj.pathname.endsWith('.css');
 
-  // Instant Stale-While-Revalidate for JS/CSS/vendor/images -> opens in <5ms on repeat tablet visits while staying up-to-date!
-  if (isAssetFile) {
-    event.respondWith(
-      caches.open(SHELL_CACHE).then(async (cache) => {
-        const cached = await cache.match(event.request);
-        const netPromise = fetch(event.request)
-          .then((response) => {
-            if (response && response.status === 200 && response.type === 'basic') {
-              cache.put(event.request, response.clone()).catch(() => {});
-            }
-            return response;
-          })
-          .catch(() => null);
-        if (cached) return cached;
-        const net = await netPromise;
-        return net || new Response('Offline', { status: 503 });
-      })
-    );
-    return;
-  }
-
-  // HTML navigations: Network-First so new deployments always activate immediately, with offline shell fallback
   event.respondWith(
-    fetch(new Request(event.request, { cache: 'no-cache' }))
+    fetch(isCoreFile ? new Request(event.request, { cache: 'no-cache' }) : event.request)
       .then((response) => {
         if (response && response.status === 200 && response.type === 'basic') {
           const copy = response.clone();

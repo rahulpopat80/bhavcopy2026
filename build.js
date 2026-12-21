@@ -13,6 +13,7 @@ const staticFiles = [
   'ai-digital-engine.js',
   'aio-strategy-engine.js',
   'rf-all-in-one.js',
+  'rf-notif-hub.js',
   'rf-ai-charts.js',
   'rf-net-health.js',
   'rf-push.js',

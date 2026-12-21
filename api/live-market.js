@@ -13,6 +13,7 @@ const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML,
 
 let cachedPayload = null;
 let cachedAt = 0;
+let snapshotInFlight = null;
 
 let cachedBreadth = { nseMarket: null, nifty50Breadth: null, nifty50Index: null, ts: 0, inFlight: null };
 let cachedExtraGlobal = {
@@ -25,6 +26,10 @@ const tvScannerCache = new Map(); // market -> { map, ts, backoffUntil }
 const metalPrevCache = {
     'GC=F': { prevClose: null, ts: 0 },
     'SI=F': { prevClose: null, ts: 0 }
+};
+const spotPrevCache = {
+    GOLD: { prevClose: null, ts: 0 },
+    SILVER: { prevClose: null, ts: 0 }
 };
 
 // Track last official MCX snapshot + concurrent (spotUsd * usdInr) parity for seamless 2x/s real ticks per contract
@@ -331,7 +336,7 @@ async function fetchMcxAllContracts(symbol) {
     const cachedMulti = mcxMultiCache[symbol];
     const cachedDateMatches = cachedMulti?.dateIso === todayIso;
     const frontStillValid = Boolean(cachedMulti?.contracts?.[0]?.expiry && isExpiryStillActive(cachedMulti.contracts[0].expiry, 'MCX'));
-    if (cachedDateMatches && frontStillValid && cachedMulti?.contracts?.length > 0 && (now - cachedMulti.ts) < 300) {
+    if (cachedDateMatches && frontStillValid && cachedMulti?.contracts?.length > 0 && (now - cachedMulti.ts) < 210) {
         return cachedMulti.contracts;
     }
 
@@ -431,7 +436,7 @@ async function fetchGrowwIndexFutures(slug, exchange) {
     const todayIso = getIstTodayIso();
     const now = Date.now();
     const cached = growwFuturesCache.get(slug);
-    if (cached && cached.dateIso === todayIso && (now - cached.ts) < 400) {
+    if (cached && cached.dateIso === todayIso && (now - cached.ts) < 220) {
         return cached.data;
     }
     try {
@@ -556,7 +561,7 @@ async function fetchYahooFuturesList(cacheKey, root, deliveryMonths, suffix, exc
     const todayIso = getIstTodayIso();
     const now = Date.now();
     const cached = yahooFuturesContractsCache.get(cacheKey);
-    if (cached && cached.dateIso === todayIso && (now - cached.ts) < 420) {
+    if (cached && cached.dateIso === todayIso && (now - cached.ts) < 250) {
         return cached.contracts;
     }
 
@@ -630,9 +635,9 @@ async function fetchTradingViewScanner(market, tickers, columns = ['close', 'cha
     const cacheKey = `${market}:${tickers.length}`;
     const entry = tvScannerCache.get(cacheKey) || { map: new Map(), ts: 0, backoffUntil: 0 };
     const now = Date.now();
-    const minIntervalMs = 330;
+    const minIntervalMs = 1500;
     if (now < entry.backoffUntil) {
-        return entry.map;
+        return (now - entry.ts) <= 5000 ? entry.map : new Map();
     }
     if (entry.map.size > 0 && (now - entry.ts) < minIntervalMs) {
         return entry.map;
@@ -647,9 +652,9 @@ async function fetchTradingViewScanner(market, tickers, columns = ['close', 'cha
         })
     }, 1500);
     if (r.status === 429 || r.status === 403) {
-        entry.backoffUntil = now + 30000;
+        entry.backoffUntil = now + 20000;
         tvScannerCache.set(cacheKey, entry);
-        return entry.map;
+        return (now - entry.ts) <= 5000 ? entry.map : new Map();
     }
     if (!r.ok) throw new Error(`TV ${market} HTTP ${r.status}`);
     const j = await r.json();
@@ -686,7 +691,7 @@ async function fetchTradingViewScanner(market, tickers, columns = ['close', 'cha
 async function fetchSwissquoteBbo(instrument) {
     const now = Date.now();
     const cached = swissquoteBboCache.get(instrument);
-    if (cached && (now - cached.ts) < 250) {
+    if (cached && (now - cached.ts) < 200) {
         return cached.price;
     }
     try {
@@ -871,7 +876,7 @@ async function fetchMcSensex() {
 let cachedGiftNifty = { data: null, ts: 0 };
 async function fetchGiftNifty() {
     const now = Date.now();
-    if (cachedGiftNifty.data && (now - cachedGiftNifty.ts) < 350) {
+    if (cachedGiftNifty.data && (now - cachedGiftNifty.ts) < 220) {
         return cachedGiftNifty.data;
     }
     try {
@@ -982,7 +987,7 @@ function triggerBackgroundNseBreadth() {
 // Background fetcher for Global Indices (covers Yahoo fallback when TradingView global/scan rate-limits)
 function triggerBackgroundExtraGlobal() {
     const now = Date.now();
-    if (cachedExtraGlobal.inFlight || (now - cachedExtraGlobal.ts) < 1500) return;
+    if (cachedExtraGlobal.inFlight || (now - cachedExtraGlobal.ts) < 1000) return;
 
     cachedExtraGlobal.inFlight = (async () => {
         try {
@@ -1171,29 +1176,24 @@ function decorateWithExchange(item, exchangeCode, fallbackSource = '') {
     };
 }
 
-let snapshotInFlight = null;
-
-function isAnyExchangeOpenFromPayload(payload) {
-    const states = payload?.exchangeStates;
-    if (!states || typeof states !== 'object') return true;
-    return Object.values(states).some(st => st === 'OPEN' || st === 'PRE' || st === 'POST');
-}
-
 export async function getLiveMarketSnapshot() {
-    const ttlMs = cachedPayload && !isAnyExchangeOpenFromPayload(cachedPayload) ? 4000 : 400;
-    if (cachedPayload && (Date.now() - cachedAt) < ttlMs) {
+    const age = cachedPayload ? (Date.now() - cachedAt) : Infinity;
+    if (cachedPayload && age < 120) {
         return cachedPayload;
     }
-    if (snapshotInFlight) {
-        return snapshotInFlight;
+    if (!snapshotInFlight) {
+        snapshotInFlight = refreshLiveMarketSnapshot().finally(() => {
+            snapshotInFlight = null;
+        });
+        snapshotInFlight.catch(() => {});
     }
-    snapshotInFlight = computeLiveMarketSnapshot().finally(() => {
-        snapshotInFlight = null;
-    });
+    if (cachedPayload && age < 10000) {
+        return cachedPayload;
+    }
     return snapshotInFlight;
 }
 
-async function computeLiveMarketSnapshot() {
+async function refreshLiveMarketSnapshot() {
     triggerBackgroundNseBreadth();
     triggerBackgroundExtraGlobal();
 
@@ -1212,6 +1212,7 @@ async function computeLiveMarketSnapshot() {
         mcxSilverAllRes,
         mcxSilverMiniAllRes,
         tvForexRes,
+        tvCfdRes,
         tvFuturesRes,
         tvGlobalRes,
         comexGoldFutRes,
@@ -1234,6 +1235,7 @@ async function computeLiveMarketSnapshot() {
         fetchMcxAllContracts('SILVER'),
         fetchMcxAllContracts('SILVERM'),
         fetchTradingViewScanner('forex', ['FX_IDC:USDINR']),
+        fetchTradingViewScanner('cfd', ['FX_IDC:XAUUSD', 'TVC:GOLD', 'OANDA:XAUUSD', 'FX_IDC:XAGUSD', 'TVC:SILVER', 'OANDA:XAGUSD'], ['close', 'change', 'change_abs']),
         fetchTradingViewScanner('futures', ['COMEX:GC1!', 'COMEX:SI1!', 'MCX:GOLD1!', 'MCX:SILVER1!'], ['close', 'change', 'change_abs']),
         fetchTradingViewScanner('global', [
             'NSE:NIFTY', 'BSE:SENSEX', 'NSE:BANKNIFTY',
@@ -1248,6 +1250,7 @@ async function computeLiveMarketSnapshot() {
     ]);
 
     const tvForex = tvForexRes.status === 'fulfilled' ? tvForexRes.value : new Map();
+    const tvCfd = tvCfdRes.status === 'fulfilled' ? tvCfdRes.value : new Map();
     const tvFutures = tvFuturesRes.status === 'fulfilled' ? tvFuturesRes.value : new Map();
     const tvGlobal = tvGlobalRes.status === 'fulfilled' ? tvGlobalRes.value : new Map();
     const bseOfficial = bseOfficialRes.status === 'fulfilled' ? bseOfficialRes.value : null;
@@ -1265,29 +1268,63 @@ async function computeLiveMarketSnapshot() {
         ? { ...fxRate, symbol: 'INR=X', currency: 'INR', exchange: 'FX', marketState: fxMarketState, source: tvForex.get('FX_IDC:USDINR') ? 'FX Interbank' : 'Yahoo FX' }
         : (cachedPayload?.usdInr || null);
 
-    // 2. GOLD ($ USD) & SILVER ($ USD) — Official COMEX Futures driven live sub-second by Swissquote XAU/XAG
-    const comexGc = tvFutures.get('COMEX:GC1!') || null;
-    const comexSi = tvFutures.get('COMEX:SI1!') || null;
+    // 2. GOLD ($ USD) & SILVER ($ USD) — Real-Time Spot XAU/USD & XAG/USD (Swissquote BBO primary, TV CFD streaming fallback)
+    const tvSpotGold = tvCfd.get('FX_IDC:XAUUSD') || tvCfd.get('TVC:GOLD') || tvCfd.get('OANDA:XAUUSD') || null;
+    const tvSpotSilver = tvCfd.get('FX_IDC:XAGUSD') || tvCfd.get('TVC:SILVER') || tvCfd.get('OANDA:XAGUSD') || null;
+    const comexGc = tvFutures.get('COMEX:GC1!') || cachedExtraGlobal.gc || null;
+    const comexSi = tvFutures.get('COMEX:SI1!') || cachedExtraGlobal.si || null;
 
-    let goldUsd = null;
-    if (comexGc) {
-        goldUsd = { ...comexGc, currency: 'USD', symbol: 'GC=F', unit: '$/oz', exchange: 'COMEX', marketState: fxMarketState, source: 'COMEX Live' };
-    } else if (cachedExtraGlobal.gc) {
-        goldUsd = { ...cachedExtraGlobal.gc, currency: 'USD', symbol: 'GC=F', unit: '$/oz', exchange: 'COMEX', marketState: fxMarketState, source: 'COMEX Yahoo' };
-    } else if (cachedPayload?.goldUsd?.symbol === 'GC=F' && String(cachedPayload?.goldUsd?.source || '').includes('COMEX')) {
-        goldUsd = cachedPayload.goldUsd;
+    if (tvSpotGold?.prevClose > 0) {
+        spotPrevCache.GOLD = { prevClose: tvSpotGold.prevClose, ts: Date.now() };
     }
-    goldUsd = applyComexLiveSpotDelta('GOLD', goldUsd, liveXauSpot, fxMarketState);
+    if (tvSpotSilver?.prevClose > 0) {
+        spotPrevCache.SILVER = { prevClose: tvSpotSilver.prevClose, ts: Date.now() };
+    }
 
-    let silverUsd = null;
-    if (comexSi) {
-        silverUsd = { ...comexSi, currency: 'USD', symbol: 'SI=F', unit: '$/oz', exchange: 'COMEX', marketState: fxMarketState, source: 'COMEX Live' };
-    } else if (cachedExtraGlobal.si) {
-        silverUsd = { ...cachedExtraGlobal.si, currency: 'USD', symbol: 'SI=F', unit: '$/oz', exchange: 'COMEX', marketState: fxMarketState, source: 'COMEX Yahoo' };
-    } else if (cachedPayload?.silverUsd?.symbol === 'SI=F' && String(cachedPayload?.silverUsd?.source || '').includes('COMEX')) {
-        silverUsd = cachedPayload.silverUsd;
-    }
-    silverUsd = applyComexLiveSpotDelta('SILVER', silverUsd, liveXagSpot, fxMarketState);
+    const buildSpotMetal = (symKey, liveBbo, tvSpot, futFallback, decimals, yahooSym) => {
+        const roundFn = (n) => decimals === 3 ? Math.round(n * 1000) / 1000 : round2(n);
+        const liveSpotVal = Number(liveBbo) > 0 ? Number(liveBbo) : (Number(tvSpot?.price) > 0 ? Number(tvSpot.price) : NaN);
+        if (Number.isFinite(liveSpotVal) && liveSpotVal > 0) {
+            const price = roundFn(liveSpotVal);
+            let prev = Number(spotPrevCache[symKey]?.prevClose) > 0 ? Number(spotPrevCache[symKey].prevClose) : null;
+            if (!prev && tvSpot?.prevClose > 0) prev = Number(tvSpot.prevClose);
+            if (!prev && Number.isFinite(Number(futFallback?.changePercent)) && Math.abs(Number(futFallback.changePercent)) < 25) {
+                prev = price / (1 + Number(futFallback.changePercent) / 100);
+            }
+            if (!prev) prev = price;
+            const chg = roundFn(price - prev);
+            const pct = prev > 0 ? round2((chg / prev) * 100) : 0;
+            return {
+                price,
+                prevClose: roundFn(prev),
+                change: chg,
+                changePercent: pct,
+                currency: 'USD',
+                symbol: yahooSym,
+                unit: '$/oz',
+                exchange: 'SPOT',
+                marketState: fxMarketState,
+                source: Number(liveBbo) > 0 ? 'Spot Live (XAU/XAG)' : 'Spot TV Live'
+            };
+        }
+        if (futFallback && Number(futFallback.price) > 0) {
+            return {
+                ...futFallback,
+                currency: 'USD',
+                symbol: yahooSym,
+                unit: '$/oz',
+                exchange: 'COMEX',
+                marketState: fxMarketState,
+                source: 'COMEX Fallback'
+            };
+        }
+        return null;
+    };
+
+    let goldUsd = buildSpotMetal('GOLD', liveXauSpot, tvSpotGold, comexGc, 2, 'GC=F')
+        || (cachedPayload?.goldUsd || null);
+    let silverUsd = buildSpotMetal('SILVER', liveXagSpot, tvSpotSilver, comexSi, 3, 'SI=F')
+        || (cachedPayload?.silverUsd || null);
 
     // 3. NIFTY 50 & SENSEX (Groww real-time primary, Official NSE / BSE / Moneycontrol fallbacks before delayed feeds)
     let nifty = growwNiftyRes.status === 'fulfilled'

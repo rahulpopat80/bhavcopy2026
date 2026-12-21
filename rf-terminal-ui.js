@@ -171,45 +171,37 @@
         try {
             wsConn = new WebSocket(wsUrl);
         } catch (_) {
-            setStreamStatusUi('HTTP Live · 3x/s', false);
+            setStreamStatusUi('HTTP Live · 5x/s', false);
             return;
         }
 
         wsConn.onopen = () => {
             wsConnected = true;
-            setStreamStatusUi('WS Stream · 3x/s', true);
+            setStreamStatusUi('WS Stream · 5x/s', true);
         };
 
         wsConn.onmessage = (evt) => {
             try {
                 const msg = JSON.parse(evt.data);
-                if (msg && msg.type === 'pong') {
-                    lastWsMessageAt = Date.now();
-                    window.RfNetHealth?.reportWsPong?.(msg);
-                    return;
-                }
                 if (msg && msg.type === 'market_tick' && msg.data) {
                     lastWsMessageAt = Date.now();
                     lastLiveSnapshot = msg.data;
-                    window.RfNetHealth?.reportWsTick?.(lastWsMessageAt);
                     if (typeof window.applyLiveMarketPayload === 'function') {
                         window.applyLiveMarketPayload(msg.data);
                     }
-                    if (typeof window.onLiveMarketTickForNotifications === 'function') {
-                        window.onLiveMarketTickForNotifications(msg.data);
-                    }
+                    syncOrderTicketWithLiveData(msg.data);
                 }
             } catch (_) {}
         };
 
         wsConn.onerror = () => {
             wsConnected = false;
-            setStreamStatusUi('HTTPS Live · 3x/s', false);
+            setStreamStatusUi('HTTPS Live · 5x/s', false);
         };
 
         wsConn.onclose = () => {
             wsConnected = false;
-            setStreamStatusUi('HTTPS Live · 3x/s', false);
+            setStreamStatusUi('HTTPS Live · 5x/s', false);
             if (!wsDisabledByUser && !wsReconnectTimer) {
                 wsReconnectTimer = setTimeout(() => {
                     wsReconnectTimer = null;
@@ -217,16 +209,6 @@
                 }, 4000);
             }
         };
-    }
-
-    function pingMarketStream() {
-        if (!wsConn || wsConn.readyState !== WebSocket.OPEN) return false;
-        try {
-            wsConn.send(JSON.stringify({ type: 'ping', ts: Date.now() }));
-            return true;
-        } catch (_) {
-            return false;
-        }
     }
 
     function isMarketStreamWsActive() {
@@ -372,8 +354,167 @@
         return null;
     }
 
-    function updateOrderTicketSymbolContext() {
-        // Order Ticket removed from Candle Chart Terminal; kept as safe no-op for callers.
+    function syncOrderTicketWithLiveData(snapshot) {
+        const ccPane = document.getElementById('candle-chart-tab-content');
+        if (!ccPane || ccPane.classList.contains('hidden')) return;
+        const sym = window.candleTabState?.symbol || '^NSEI';
+        const price = getLiveCmpForCandleSymbol(sym);
+        const cmpEl = document.getElementById('cc-ticket-cmp');
+        if (cmpEl && Number.isFinite(price) && price > 0) {
+            cmpEl.textContent = typeof window.fmtCandlePrice === 'function' ? window.fmtCandlePrice(price, sym) : `₹${price.toFixed(2)}`;
+        }
+        recalcOrderTicketValue();
+    }
+
+    function recalcOrderTicketValue() {
+        const sym = window.candleTabState?.symbol || '^NSEI';
+        const qtyInput = document.getElementById('cc-ticket-qty');
+        const typeSelect = document.getElementById('cc-ticket-type');
+        const limitInput = document.getElementById('cc-ticket-limit-price');
+        const totalEl = document.getElementById('cc-ticket-total');
+        if (!qtyInput || !totalEl) return;
+
+        const qty = Math.max(1, parseInt(qtyInput.value, 10) || 1);
+        const isLimit = typeSelect && typeSelect.value === 'LIMIT';
+        let unitPrice = isLimit && limitInput && Number(limitInput.value) > 0
+            ? Number(limitInput.value)
+            : getLiveCmpForCandleSymbol(sym);
+
+        if (Number.isFinite(unitPrice) && unitPrice > 0) {
+            const total = qty * unitPrice;
+            totalEl.textContent = typeof window.fmtCandlePrice === 'function'
+                ? window.fmtCandlePrice(total, sym)
+                : `₹${total.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+        } else {
+            totalEl.textContent = '--';
+        }
+    }
+
+    function updateOrderTicketSymbolContext(symbol, candles, analysis) {
+        const symBadge = document.getElementById('cc-ticket-symbol');
+        const limitInput = document.getElementById('cc-ticket-limit-price');
+        const cmpEl = document.getElementById('cc-ticket-cmp');
+        const bookEl = document.getElementById('cc-mini-book-body');
+        if (!symBadge) return;
+
+        symBadge.textContent = symbol || '^NSEI';
+        const last = Array.isArray(candles) && candles.length > 0 ? candles[candles.length - 1] : null;
+        if (last && Number.isFinite(Number(last.close))) {
+            if (cmpEl) cmpEl.textContent = typeof window.fmtCandlePrice === 'function' ? window.fmtCandlePrice(last.close, symbol) : last.close.toFixed(2);
+            if (limitInput && !limitInput.matches(':focus') && !limitInput.value) {
+                limitInput.placeholder = Number(last.close).toFixed(2);
+            }
+        }
+        recalcOrderTicketValue();
+
+        // Populate Mini Stats / Levels Book
+        if (bookEl && last) {
+            const ts = analysis?.tradeSignal;
+            const fmt = (v) => (typeof window.fmtCandlePrice === 'function' ? window.fmtCandlePrice(v, symbol) : Number(v).toFixed(2));
+            bookEl.innerHTML = `
+                <div class="cc-book-row"><span>Open / Close</span><strong>${fmt(last.open)} / ${fmt(last.close)}</strong></div>
+                <div class="cc-book-row"><span>Bar High / Low</span><strong>${fmt(last.high)} / ${fmt(last.low)}</strong></div>
+                ${ts ? `
+                    <div class="cc-book-row"><span>Tech Signal</span><strong class="${ts.biasSide === 'SELL' ? 'loss-text' : 'profit-text'}">${escapeSimple(ts.action)}</strong></div>
+                    <div class="cc-book-row"><span>Target 1 / SL</span><strong>${fmt(ts.target1)} / ${fmt(ts.stopLoss)}</strong></div>
+                ` : ''}
+            `;
+        }
+    }
+
+    function initOrderTicket() {
+        const buyBtn = document.getElementById('cc-ticket-side-buy');
+        const sellBtn = document.getElementById('cc-ticket-side-sell');
+        const submitBtn = document.getElementById('cc-ticket-submit');
+        const typeSelect = document.getElementById('cc-ticket-type');
+        const limitWrap = document.getElementById('cc-ticket-limit-wrap');
+        const limitInput = document.getElementById('cc-ticket-limit-price');
+        const qtyInput = document.getElementById('cc-ticket-qty');
+        const samcoBtn = document.getElementById('cc-ticket-samco-btn');
+
+        const syncSide = (side) => {
+            orderSide = side === 'SELL' ? 'SELL' : 'BUY';
+            if (buyBtn) buyBtn.classList.toggle('active', orderSide === 'BUY');
+            if (sellBtn) sellBtn.classList.toggle('active', orderSide === 'SELL');
+            if (submitBtn) {
+                submitBtn.className = `cc-ticket-submit ${orderSide === 'BUY' ? 'is-buy' : 'is-sell'}`;
+                submitBtn.textContent = orderSide === 'BUY' ? 'Log BUY to Portfolio' : 'Log SELL Exit to Portfolio';
+            }
+        };
+
+        if (buyBtn) buyBtn.addEventListener('click', () => syncSide('BUY'));
+        if (sellBtn) sellBtn.addEventListener('click', () => syncSide('SELL'));
+
+        if (typeSelect) {
+            typeSelect.addEventListener('change', () => {
+                if (limitWrap) limitWrap.classList.toggle('hidden', typeSelect.value !== 'LIMIT');
+                recalcOrderTicketValue();
+            });
+        }
+        if (qtyInput) qtyInput.addEventListener('input', recalcOrderTicketValue);
+        if (limitInput) limitInput.addEventListener('input', recalcOrderTicketValue);
+
+        document.querySelectorAll('.cc-qty-chip').forEach(btn => {
+            btn.addEventListener('click', () => {
+                if (!qtyInput) return;
+                const add = parseInt(btn.dataset.add || '0', 10);
+                qtyInput.value = String(Math.max(1, (parseInt(qtyInput.value, 10) || 0) + add));
+                recalcOrderTicketValue();
+            });
+        });
+
+        if (samcoBtn) {
+            samcoBtn.addEventListener('click', () => {
+                document.getElementById('tab-samco-web')?.click();
+            });
+        }
+
+        if (submitBtn) {
+            submitBtn.addEventListener('click', async () => {
+                const sym = (window.candleTabState?.symbol || '^NSEI').replace(/^\^/, '');
+                const qty = Math.max(1, parseInt(qtyInput?.value || '1', 10) || 1);
+                const isLimit = typeSelect && typeSelect.value === 'LIMIT';
+                const price = isLimit && limitInput && Number(limitInput.value) > 0
+                    ? Number(limitInput.value)
+                    : getLiveCmpForCandleSymbol(window.candleTabState?.symbol || '^NSEI');
+
+                if (!Number.isFinite(price) || price <= 0) {
+                    window.showNotification?.('Live price not available yet for order logging.', 'error');
+                    return;
+                }
+
+                const todayIso = new Date().toISOString().slice(0, 10);
+                const payload = {
+                    companySymbol: sym,
+                    buyDate: todayIso,
+                    quantity: qty,
+                    buyRate: Number(price.toFixed(2)),
+                    sellDate: orderSide === 'SELL' ? todayIso : '',
+                    sellRate: orderSide === 'SELL' ? Number(price.toFixed(2)) : null
+                };
+
+                if (typeof window.savePortfolioItem === 'function') {
+                    await window.savePortfolioItem(payload);
+                }
+
+                const recentList = document.getElementById('cc-recent-orders-list');
+                if (recentList) {
+                    const row = document.createElement('div');
+                    row.className = 'cc-recent-order-item';
+                    row.innerHTML = `
+                        <span class="cc-ro-side ${orderSide === 'BUY' ? 'profit-text' : 'loss-text'}">${orderSide}</span>
+                        <strong>${escapeSimple(sym)}</strong>
+                        <span>${qty} @ ${Number(price).toFixed(2)}</span>
+                    `;
+                    recentList.prepend(row);
+                    while (recentList.children.length > 5) {
+                        recentList.lastElementChild?.remove();
+                    }
+                }
+            });
+        }
+
+        syncSide('BUY');
     }
 
     // ---------------------------------------------------------------------
@@ -559,6 +700,7 @@
     document.addEventListener('DOMContentLoaded', () => {
         applyTheme(getSavedTheme());
         initSidebarNavigation();
+        initOrderTicket();
         initCommandPaletteAndSettings();
         updateActiveWorkspaceTitle();
         refreshLucideIcons();
@@ -566,7 +708,6 @@
 
     window.RfTerminalUI = {
         connectMarketStream,
-        pingMarketStream,
         isMarketStreamWsActive,
         renderMarketOverview,
         refreshOverviewWidgets,

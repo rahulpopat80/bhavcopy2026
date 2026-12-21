@@ -11,9 +11,9 @@
 
     const STORAGE_PINS_KEY = 'rf_aio_pinned_ids_v1';
     const STORAGE_SOUND_KEY = 'rf_aio_sound_enabled_v1';
-    const STORAGE_LOCKED_SIGNALS_PREFIX = 'rf_aio_locked_signals_v8_';
+    const STORAGE_LOCKED_SIGNALS_PREFIX = 'rf_aio_locked_signals_v6_';
     const TICK_INTERVAL_MS = 330; // ~3 ticks/sec (ONLY when exchange is OPEN)
-    const OC_LIVE_POLL_MS = 2000; // Paced Option Chain anchor refresh (leaves connection slots free)
+    const OC_LIVE_POLL_MS = 1500; // Fast Option Chain anchor refresh for open segments
     const LIVE_POLL_MS = 15000;   // Periodic fallback live market anchor refresh
 
     const MCX_INSTRUMENTS = {
@@ -85,43 +85,6 @@
         { symbol: 'IRFC', yahooSym: 'IRFC.NS', price: 78.50, prevClose: 78.00, dailyVolume: 14420000, atr14Pct: 2.33, circuitBandPct: 10 }
     ];
 
-    const AIO_IND_VIS_STORAGE_KEY = 'rf_aio_indicator_vis_v1';
-
-    function loadAioIndicatorVis() {
-        const defaults = {
-            showLines: true,
-            bb: false,
-            vwap: true,
-            ema921: true,
-            supertrend: true,
-            pivots: true
-        };
-        try {
-            const raw = localStorage.getItem(AIO_IND_VIS_STORAGE_KEY);
-            if (!raw) return defaults;
-            const parsed = JSON.parse(raw);
-            if (parsed && typeof parsed === 'object') {
-                Object.keys(defaults).forEach(k => {
-                    if (typeof parsed[k] === 'boolean') defaults[k] = parsed[k];
-                });
-            }
-        } catch (_) {}
-        return defaults;
-    }
-
-    function saveAioIndicatorVis(vis) {
-        try {
-            localStorage.setItem(AIO_IND_VIS_STORAGE_KEY, JSON.stringify({
-                showLines: Boolean(vis.showLines),
-                bb: Boolean(vis.bb),
-                vwap: Boolean(vis.vwap),
-                ema921: Boolean(vis.ema921),
-                supertrend: Boolean(vis.supertrend),
-                pivots: Boolean(vis.pivots)
-            }));
-        } catch (_) {}
-    }
-
     const state = {
         initialized: false,
         activeTab: 'mcx',
@@ -134,8 +97,6 @@
         nseModalOpen: false,
         nseLoading: false,
         soundEnabled: true,
-        indicatorVis: loadAioIndicatorVis(),
-        lastRenderByTab: { mcx: null, index: null, nse: null },
         pinnedIds: new Set(),
         candlesByKey: Object.create(null),
         analysesByKey: Object.create(null),
@@ -162,8 +123,7 @@
         pollTimer: null,
         ocRefreshInFlight: false,
         audioCtx: null,
-        dragState: null,
-        stageFs: { mcx: false, index: false }
+        dragState: null
     };
 
     function getHeaderSelectedMcxExpiry(symCode) {
@@ -207,99 +167,29 @@
     }
 
     function loadLockedSignalsStore() {
-        const todayIso = getTodayIstKey();
-        const todayKey = STORAGE_LOCKED_SIGNALS_PREFIX + todayIso;
+        const todayKey = STORAGE_LOCKED_SIGNALS_PREFIX + getTodayIstKey();
         state.lockedSignalsStore = Object.create(null);
         try {
-            const eng = getEngine();
-            const keysToRemove = [];
-            const carriedOpenEntries = {};
-            // Collect stale/previous keys, rescuing any still-OPEN (non-terminal & non-expired) v8 trades across days
+            // Prune stale previous-day & older-version (v3/v4/v5) locked signal keys
             for (let i = localStorage.length - 1; i >= 0; i--) {
                 const k = localStorage.key(i);
-                if (!k) continue;
-                if (
+                if (k && (
                     k.startsWith('rf_aio_locked_signals_v3_') ||
                     k.startsWith('rf_aio_locked_signals_v4_') ||
                     k.startsWith('rf_aio_locked_signals_v5_') ||
-                    k.startsWith('rf_aio_locked_signals_v6_') ||
-                    k.startsWith('rf_aio_locked_signals_v7_')
-                ) {
-                    keysToRemove.push(k);
-                } else if (k.startsWith(STORAGE_LOCKED_SIGNALS_PREFIX) && k !== todayKey) {
-                    try {
-                        const prevRaw = localStorage.getItem(k);
-                        const prevParsed = prevRaw ? JSON.parse(prevRaw) : null;
-                        if (prevParsed && typeof prevParsed === 'object') {
-                            for (const [sigId, prevSig] of Object.entries(prevParsed)) {
-                                if (!prevSig || typeof prevSig !== 'object' || !prevSig.id || !prevSig.isOptionPremium) continue;
-                                const isTerminal = Boolean(
-                                    prevSig.resultLocked === true ||
-                                    (eng && typeof eng.isTerminalLockedStatus === 'function'
-                                        ? eng.isTerminalLockedStatus(prevSig.status)
-                                        : /^(?:SL|TGT\s*2)\b/i.test(String(prevSig.status || '').trim()))
-                                );
-                                if (isTerminal) continue;
-                                const expIso = (eng && typeof eng.parseAnyExpiryToIso === 'function' && prevSig.expiryToken)
-                                    ? eng.parseAnyExpiryToIso(prevSig.expiryToken)
-                                    : '';
-                                if (expIso && expIso < todayIso) continue;
-                                carriedOpenEntries[sigId] = prevSig;
-                            }
-                        }
-                    } catch (_) {}
-                    keysToRemove.push(k);
+                    (k.startsWith(STORAGE_LOCKED_SIGNALS_PREFIX) && k !== todayKey)
+                )) {
+                    localStorage.removeItem(k);
                 }
             }
-            for (const oldKey of keysToRemove) {
-                localStorage.removeItem(oldKey);
-            }
             const raw = localStorage.getItem(todayKey);
-            const parsedToday = raw ? JSON.parse(raw) : {};
-            const parsed = {
-                ...carriedOpenEntries,
-                ...(parsedToday && typeof parsedToday === 'object' ? parsedToday : {})
-            };
-            if (Object.keys(carriedOpenEntries).length > 0) {
-                try {
-                    localStorage.setItem(todayKey, JSON.stringify(parsed));
-                } catch (_) {}
-            }
-            if (raw || Object.keys(carriedOpenEntries).length > 0) {
-                const curMonthPrefix = todayIso.slice(0, 7);
+            if (raw) {
+                const parsed = JSON.parse(raw);
                 if (parsed && typeof parsed === 'object') {
                     for (const [k, v] of Object.entries(parsed)) {
-                        if (!v || typeof v !== 'object' || !v.id || !v.isOptionPremium) continue;
-                        // Reject any stale entry whose expiryToken belongs to a far future month/week while nearer active expiry applies
-                        if (eng && typeof eng.parseAnyExpiryToIso === 'function' && typeof eng.computeScheduledNearestActiveOptionExpiry === 'function' && v.expiryToken) {
-                            const persistedIso = eng.parseAnyExpiryToIso(v.expiryToken);
-                            const vMod = v.module || 'INDEX';
-                            const schedIso = eng.computeScheduledNearestActiveOptionExpiry(vMod, v.symbolCode || '');
-                            if (persistedIso && schedIso) {
-                                const isIdx = vMod === 'INDEX';
-                                const isFarStale = isIdx
-                                    ? (persistedIso > schedIso)
-                                    : (schedIso.slice(0, 7) === curMonthPrefix && persistedIso.slice(0, 7) > schedIso.slice(0, 7));
-                                if (isFarStale) continue;
-                            }
+                        if (v && typeof v === 'object' && v.id && v.isOptionPremium) {
+                            state.lockedSignalsStore[k] = v;
                         }
-                        if (eng && typeof eng.roundEntryPrice010 === 'function') {
-                            v.entry = Number(v.decimals) === 0 ? Math.round(Number(v.entry)) : eng.roundEntryPrice010(v.entry);
-                        }
-                        if (eng && typeof eng.roundStopLossInt === 'function') {
-                            const rSl = eng.roundStopLossInt(v.sl ?? v.sl1 ?? v.sl2);
-                            if (Number.isFinite(rSl) && rSl > 0) {
-                                v.sl = rSl;
-                                v.sl1 = rSl;
-                                v.sl2 = rSl;
-                            }
-                        }
-                        const rawSt = String(v.status || 'RUNNING').toUpperCase();
-                        if (rawSt.includes('SL')) {
-                            v.status = 'SL HIT';
-                            v.outcomeLabel = 'SL HIT';
-                        }
-                        state.lockedSignalsStore[k] = v;
                     }
                 }
             }
@@ -402,7 +292,6 @@
     }
 
     async function refreshOpenOptionChainsFast() {
-        if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
         if (state.ocRefreshInFlight || state.masterSignals.length === 0) return;
         const symsToFetch = new Set();
         for (const sig of state.masterSignals) {
@@ -418,12 +307,7 @@
         if (symsToFetch.size === 0) return;
         state.ocRefreshInFlight = true;
         try {
-            const symList = Array.from(symsToFetch);
-            for (let i = 0; i < symList.length; i += 2) {
-                const chunk = symList.slice(i, i + 2);
-                await Promise.allSettled(chunk.map(s => fetchOptionChainSnapshot(s)));
-            }
-            syncAllSignalsToNotifLog();
+            await Promise.allSettled(Array.from(symsToFetch).map(s => fetchOptionChainSnapshot(s)));
         } finally {
             state.ocRefreshInFlight = false;
         }
@@ -516,28 +400,6 @@
         return Number.isFinite(n) ? `${Math.round(n).toLocaleString('en-IN')}.00` : '--';
     }
 
-    function fmtEntry010(val, decimals = 2) {
-        const eng = getEngine();
-        if (eng && typeof eng.formatEntryPrice010 === 'function') {
-            return eng.formatEntryPrice010(val, decimals);
-        }
-        const n = Number(val);
-        if (!Number.isFinite(n)) return '--';
-        if (decimals === 0) return Math.round(n).toLocaleString('en-IN');
-        const r = Math.round((n + 1e-9) * 10) / 10;
-        return r.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-    }
-
-    function fmtSlInt(val) {
-        const eng = getEngine();
-        if (eng && typeof eng.formatStopLossInt === 'function') {
-            return eng.formatStopLossInt(val);
-        }
-        const n = Number(val);
-        if (!Number.isFinite(n)) return '--';
-        return Math.round(n + 1e-9).toLocaleString('en-IN', { minimumFractionDigits: 0, maximumFractionDigits: 0 });
-    }
-
     function fmtVol(vol) {
         const v = Number(vol || 0);
         if (v >= 10000000) return `${(v / 10000000).toFixed(2)}Cr`;
@@ -612,48 +474,11 @@
 
     async function fetchOptionChainSnapshot(ocSym) {
         try {
-            const clean = String(ocSym || '').trim().toUpperCase();
-            const sharedEng = window.RfAiChartsEngine;
-            const aioEng = getEngine();
-            const targetExp = (sharedEng && typeof sharedEng.resolveCurrentMonthOptionExpiry === 'function')
-                ? sharedEng.resolveCurrentMonthOptionExpiry(null, clean, clean)
-                : ((aioEng && typeof aioEng.resolveCurrentApplicableExpiry === 'function')
-                    ? aioEng.resolveCurrentApplicableExpiry('INDEX', clean)
-                    : '');
-            const url = targetExp
-                ? `/api/option-chain?symbol=${encodeURIComponent(clean)}&expiry=${encodeURIComponent(targetExp)}&full=1`
-                : `/api/option-chain?symbol=${encodeURIComponent(clean)}&full=1`;
-            const res = await fetch(url, { cache: 'no-store' });
+            const res = await fetch(`/api/option-chain?symbol=${encodeURIComponent(ocSym)}&full=1`, { cache: 'no-store' });
             if (!res.ok) return null;
-            let data = await res.json();
+            const data = await res.json();
             if (data && Array.isArray(data.rows) && data.rows.length > 0) {
-                const gotExp = String(data.expiry || '').trim();
-                const isUsd = String(data.currency || '').toUpperCase() === 'USD';
-                const isIndexSym = /^(NIFTY|NIFTY50|SENSEX|BANKNIFTY|FINNIFTY|MIDCPNIFTY|BANKEX)$/i.test(clean);
-                if (!isUsd && targetExp && gotExp !== targetExp && Array.isArray(data.expiries)) {
-                    const activeExps = data.expiries.map(e => String(e || '').trim()).filter(Boolean).sort();
-                    let retryExp = activeExps.includes(targetExp) ? targetExp : '';
-                    if (!retryExp) {
-                        if (isIndexSym) {
-                            retryExp = activeExps[0] || '';
-                        } else {
-                            const targetMo = targetExp.slice(0, 7);
-                            const sameMo = activeExps.filter(e => e.slice(0, 7) === targetMo);
-                            retryExp = sameMo[sameMo.length - 1] || '';
-                        }
-                    }
-                    if (retryExp && retryExp !== gotExp) {
-                        const r2 = await fetch(`/api/option-chain?symbol=${encodeURIComponent(clean)}&expiry=${encodeURIComponent(retryExp)}&full=1`, { cache: 'no-store' });
-                        if (r2.ok) {
-                            const d2 = await r2.json();
-                            if (d2 && Array.isArray(d2.rows) && d2.rows.length > 0) data = d2;
-                        }
-                    }
-                }
                 state.ocByIndex[ocSym] = data;
-                if (typeof window.__rfPublishLiveOptionChain === 'function') {
-                    window.__rfPublishLiveOptionChain(clean, data);
-                }
                 return data;
             }
         } catch (_) { /* ignore */ }
@@ -775,7 +600,6 @@
                 analysis = eng.analyzeMcxIntraday(cfg.code, scaledCandles, {
                     contractName: cfg.contractName,
                     expiry: cfg.expiry,
-                    optionExpiry: ocData?.expiry || '',
                     ocData
                 });
             } else if (state.candlesByKey[key] && state.candlesByKey[key].length >= 30) {
@@ -783,7 +607,6 @@
                 analysis = eng.analyzeMcxIntraday(cfg.code, candles, {
                     contractName: cfg.contractName,
                     expiry: cfg.expiry,
-                    optionExpiry: ocData?.expiry || '',
                     ocData
                 });
             } else {
@@ -795,7 +618,6 @@
             analysis = state.analysesByKey[key] || eng.analyzeMcxIntraday(cfg.code, candles, {
                 contractName: cfg.contractName,
                 expiry: cfg.expiry,
-                optionExpiry: ocData?.expiry || '',
                 ocData
             });
             state.analysesByKey[key] = analysis;
@@ -926,90 +748,6 @@
         }
     }
 
-    function buildAioNotificationTitle(sig, eventType = 'NEW', statusOverride = null) {
-        const engCharts = window.RfAiChartsEngine;
-        const contract = String(sig?.scriptName || sig?.contractLabel || sig?.symbolCode || '').trim();
-        const meta = {
-            ...sig,
-            moduleName: 'All-in-One Terminal',
-            aioModule: sig?.module || ''
-        };
-        const evUp = String(eventType || 'NEW').toUpperCase();
-        if (evUp === 'STATUS' || statusOverride) {
-            const st = statusOverride || sig?.status;
-            if (engCharts && typeof engCharts.formatStandardHitNotificationTitle === 'function') {
-                const hit = engCharts.formatStandardHitNotificationTitle(st, contract, meta);
-                if (hit) return hit;
-            }
-        }
-        if (engCharts && typeof engCharts.formatStandardActionNotificationTitle === 'function') {
-            return engCharts.formatStandardActionNotificationTitle(
-                sig?.optType === 'PE' ? 'BUY PUT (PE)' : 'BUY CALL (CE)',
-                contract,
-                meta
-            );
-        }
-        const sideLbl = sig?.optType === 'PE' ? 'BUY PUT (PE)' : 'BUY CALL (CE)';
-        return `${sideLbl} : ${contract} (ALL-IN-ONE TERMINAL)`;
-    }
-
-    function syncAioSignalToNotifLog(sig, eventType = 'NEW', statusOverride = null) {
-        if (!sig || !sig.id || typeof window.appendNotificationMsgLog !== 'function') return;
-        const d = sig.decimals ?? 2;
-        const effStatus = statusOverride || sig.status || 'RUNNING';
-        const engCharts = window.RfAiChartsEngine;
-        const lotSize = Number(sig.lotSize) > 0
-            ? Math.round(Number(sig.lotSize))
-            : (engCharts?.resolveOptionLotSize?.(sig.symbolCode || sig.scriptName, state.ocByIndex?.[sig.symbolCode]) || 0);
-        const title = buildAioNotificationTitle(sig, eventType, effStatus);
-        const entryStr = fmtEntry010(sig.entry, d);
-        const slStr = fmtSlInt(sig.sl ?? sig.sl1 ?? sig.sl2);
-        const body = String(eventType || '').toUpperCase() === 'STATUS'
-            ? `LTP ₹${fmtNum(sig.liveLtp ?? sig.entry, d)} · Entry ₹${entryStr} · Tgt1 ₹${fmtNum(sig.tgt1, d)} · Tgt2 ₹${fmtNum(sig.tgt2, d)} · SL ₹${slStr}`
-            : `Entry ₹${entryStr} · Tgt1 ₹${fmtNum(sig.tgt1, d)} · Tgt2 ₹${fmtNum(sig.tgt2, d)} · SL ₹${slStr} · AI ${sig.possibilityPct}%`;
-        sig._notifSyncedStatus = effStatus;
-        window.appendNotificationMsgLog({
-            ...sig,
-            sigId: sig.id,
-            lotSize,
-            spotEntry: Number.isFinite(Number(sig.spotEntry)) ? Number(sig.spotEntry) : null,
-            liveLtp: sig.liveLtp ?? sig.entry,
-            aioModule: sig.module,
-            moduleName: 'All-in-One Terminal',
-            signalTimeSec: sig.candleTime,
-            title,
-            body,
-            status: effStatus,
-            resultText: effStatus
-        });
-    }
-
-    function syncAllSignalsToNotifLog(forceAll = false) {
-        if (typeof window.appendNotificationMsgLog !== 'function') return;
-        const eng = getEngine();
-        const isTerminal = (st) => Boolean(eng && typeof eng.isTerminalLockedStatus === 'function' && eng.isTerminalLockedStatus(st));
-        const candidateById = new Map();
-        if (state.lockedSignalsStore && typeof state.lockedSignalsStore === 'object') {
-            for (const sig of Object.values(state.lockedSignalsStore)) {
-                if (sig && sig.id) candidateById.set(sig.id, sig);
-            }
-        }
-        for (const sig of state.signalsById.values()) {
-            if (sig && sig.id) candidateById.set(sig.id, sig);
-        }
-        for (const tabKey of ['mcx', 'index', 'nse']) {
-            const act = state.activeSignalByTab?.[tabKey];
-            if (act && act.id) candidateById.set(act.id, state.signalsById.get(act.id) || act);
-        }
-        for (const sig of candidateById.values()) {
-            const liveRef = state.signalsById.get(sig.id) || sig;
-            const effStatus = liveRef.status || 'RUNNING';
-            if (forceAll || !liveRef._notifSyncedStatus || liveRef._notifSyncedStatus !== effStatus || !isTerminal(effStatus)) {
-                syncAioSignalToNotifLog(liveRef, effStatus !== 'RUNNING' ? 'STATUS' : 'NEW', effStatus);
-            }
-        }
-    }
-
     function registerSignals(newSignals, candles = null) {
         const eng = getEngine();
         if (!Array.isArray(newSignals) || newSignals.length === 0) return;
@@ -1018,32 +756,19 @@
             ? Number(candles[candles.length - 1].close)
             : Number(newSignals[newSignals.length - 1]?.liveLtp || newSignals[newSignals.length - 1]?.entry);
 
-        // Register latest 2 high-conviction AI Confluence signals per instrument PLUS any earlier OPEN (RUNNING) signal
+        // Register up to the latest 2 high-conviction AI Confluence signals per instrument
         const startIdx = Math.max(0, newSignals.length - 2);
-        for (let idx = 0; idx < newSignals.length; idx++) {
+        for (let idx = startIdx; idx < newSignals.length; idx++) {
             const sig = newSignals[idx];
             if (!sig || !sig.id) continue;
-            const isOpenSig = !(eng && typeof eng.isTerminalLockedStatus === 'function' && eng.isTerminalLockedStatus(sig.status));
-            if (idx < startIdx && !isOpenSig) continue;
 
             const existing = state.signalsById.get(sig.id);
-            let persisted = !existing ? state.lockedSignalsStore[sig.id] : null;
-            if (persisted && eng && typeof eng.parseAnyExpiryToIso === 'function') {
-                const pIso = eng.parseAnyExpiryToIso(persisted.expiryToken);
-                const sIso = eng.parseAnyExpiryToIso(sig.expiryToken);
-                if (pIso && sIso && pIso.slice(0, 7) > sIso.slice(0, 7)) {
-                    persisted = null; // Discard stale far-month expiry lock (e.g. 05JAN2027 / 30JUN2027)
-                }
-            }
+            const persisted = !existing ? state.lockedSignalsStore[sig.id] : null;
 
             if (existing) {
                 // STRICT IMMUTABLE LOCK: Once issued, Entry, Targets, Stop Losses, Contract, Time & Locked Result NEVER mutate!
                 if (Number.isFinite(lastBarClose) && lastBarClose > 0) {
                     existing.anchorClose = lastBarClose;
-                }
-                if (!existing._notifSyncedStatus || existing._notifSyncedStatus !== existing.status) {
-                    const isTerm = Boolean(eng && typeof eng.isTerminalLockedStatus === 'function' && eng.isTerminalLockedStatus(existing.status));
-                    syncAioSignalToNotifLog(existing, isTerm ? 'STATUS' : 'NEW');
                 }
                 newSignals[idx] = existing;
                 continue;
@@ -1062,7 +787,6 @@
                 state.signalsById.set(sig.id, restored);
                 newSignals[idx] = restored;
                 addedAny = true;
-                syncAioSignalToNotifLog(restored, (restored.status && restored.status !== 'RUNNING') ? 'STATUS' : 'NEW');
             } else {
                 const lockedNew = {
                     ...sig,
@@ -1076,190 +800,26 @@
                 state.signalsById.set(sig.id, lockedNew);
                 newSignals[idx] = lockedNew;
                 addedAny = true;
-                syncAioSignalToNotifLog(lockedNew, (lockedNew.status && lockedNew.status !== 'RUNNING') ? 'STATUS' : 'NEW');
-                if (idx === newSignals.length - 1) {
-                    if (window.RfPush && typeof window.RfPush.relayLiveSignal === 'function') {
-                        window.RfPush.relayLiveSignal(lockedNew, 'NEW');
-                    }
+                if (typeof window.appendNotificationMsgLog === 'function') {
+                    window.appendNotificationMsgLog({
+                        ...lockedNew,
+                        module: 'ALL-IN-ONE TERMINAL',
+                        symbol: lockedNew.symbolCode,
+                        contractLabel: lockedNew.scriptName,
+                        sl: lockedNew.sl ?? lockedNew.sl1
+                    });
+                }
+                if (idx === newSignals.length - 1 && window.RfPush && typeof window.RfPush.relayLiveSignal === 'function') {
+                    window.RfPush.relayLiveSignal(lockedNew, 'NEW');
                 }
             }
         }
 
         if (addedAny) {
-            state.masterSignals = Array.from(state.signalsById.values()).sort((a, b) => {
-                const ta = Number(a.timestampMs || (Number(a.candleTime) ? Number(a.candleTime) * 1000 : 0) || 0);
-                const tb = Number(b.timestampMs || (Number(b.candleTime) ? Number(b.candleTime) * 1000 : 0) || 0);
-                if (tb !== ta) return tb - ta;
-                const la = Number(a.lockedAt || 0);
-                const lb = Number(b.lockedAt || 0);
-                if (lb !== la) return lb - la;
-                return String(b.id || '').localeCompare(String(a.id || ''));
-            });
+            state.masterSignals = Array.from(state.signalsById.values());
             saveLockedSignalsStore();
             updateTabCounts();
-            renderMasterLog();
         }
-    }
-
-    function parseExternalAioNumber(val) {
-        if (typeof val === 'number' && Number.isFinite(val)) return val;
-        const cleaned = String(val ?? '').replace(/[₹,\s]/g, '');
-        const n = Number(cleaned);
-        return Number.isFinite(n) ? n : NaN;
-    }
-
-    function ingestExternalSignal(rawSignal, opts = {}) {
-        if (!rawSignal || typeof rawSignal !== 'object') return false;
-        const mod = String(rawSignal.aioModule || rawSignal.module || '').toUpperCase().trim();
-        if (!opts.skipNotifLog && typeof window.appendNotificationMsgLog === 'function') {
-            window.appendNotificationMsgLog({
-                ...rawSignal,
-                aioModule: ['MCX', 'INDEX', 'NSE'].includes(mod) ? mod : (rawSignal.aioModule || ''),
-                moduleName: 'All-in-One Terminal'
-            });
-        }
-        const eng = getEngine();
-        if (mod !== 'MCX' && mod !== 'INDEX' && mod !== 'NSE') return false;
-
-        const id = String(rawSignal.signalId || rawSignal.id || '').trim();
-        if (!id) return false;
-
-        const incomingStatus = String(rawSignal.status || 'RUNNING').toUpperCase().trim() || 'RUNNING';
-        const incomingLiveLtp = parseExternalAioNumber(rawSignal.liveLtp ?? rawSignal.entry);
-        const existing = state.signalsById.get(id);
-        if (existing) {
-            let changed = false;
-            if (Number.isFinite(incomingLiveLtp) && incomingLiveLtp > 0) {
-                existing.liveLtp = incomingLiveLtp;
-            }
-            if (incomingStatus && incomingStatus !== existing.status) {
-                const lockedAlready = Boolean(existing.resultLocked || (eng && eng.isTerminalLockedStatus?.(existing.status)));
-                if (!lockedAlready) {
-                    existing.status = incomingStatus;
-                    existing.outcomeLabel = incomingStatus;
-                    if (eng && eng.isTerminalLockedStatus?.(incomingStatus)) {
-                        existing.resultLocked = true;
-                    }
-                    changed = true;
-                }
-            }
-            if (changed) {
-                saveLockedSignalsStore();
-                updateTabCounts();
-                renderMasterLog();
-            }
-            return changed;
-        }
-
-        const symCode = String(rawSignal.symbolCode || rawSignal.symbol || '').toUpperCase().trim();
-        const tabId = String(rawSignal.tabId || (mod === 'MCX' ? 'mcx' : (mod === 'INDEX' ? 'index' : 'nse'))).toLowerCase();
-        const rawEntry = parseExternalAioNumber(rawSignal.entry);
-        if (!Number.isFinite(rawEntry) || rawEntry <= 0) return false;
-
-        const tgt1 = parseExternalAioNumber(rawSignal.tgt1 ?? rawSignal.target1);
-        const tgt2 = parseExternalAioNumber(rawSignal.tgt2 ?? rawSignal.target2);
-        const rawSl = parseExternalAioNumber(rawSignal.sl ?? rawSignal.sl1 ?? rawSignal.sl2);
-        const ptsRaw = parseExternalAioNumber(rawSignal.pointsTargeted);
-        const decimals = Number.isFinite(Number(rawSignal.decimals))
-            ? Number(rawSignal.decimals)
-            : (mod === 'MCX' && Math.abs(rawEntry - Math.round(rawEntry)) < 0.001 ? 0 : 2);
-        const entry = decimals === 0
-            ? Math.round(rawEntry)
-            : (eng && typeof eng.roundEntryPrice010 === 'function' ? eng.roundEntryPrice010(rawEntry) : Math.round((rawEntry + 1e-9) * 10) / 10);
-        const slRounded = Number.isFinite(rawSl)
-            ? (eng && typeof eng.roundStopLossInt === 'function' ? eng.roundStopLossInt(rawSl) : Math.round(rawSl + 1e-9))
-            : Math.round(entry + 1e-9);
-        const tsMs = Number(rawSignal.timestampMs) > 1e11
-            ? Number(rawSignal.timestampMs)
-            : (Number(rawSignal.candleTime) > 1e8 ? Number(rawSignal.candleTime) * 1000 : Date.now());
-        const candleTime = Number(rawSignal.candleTime) > 1e8 ? Number(rawSignal.candleTime) : Math.floor(tsMs / 1000);
-        const ist = eng && typeof eng.getIstParts === 'function' ? eng.getIstParts(tsMs) : null;
-        const optType = (rawSignal.optType === 'CE' || rawSignal.optType === 'PE')
-            ? rawSignal.optType
-            : (String(rawSignal.direction || rawSignal.actionLabel || '').toUpperCase().includes('PE') || String(rawSignal.direction || '').toUpperCase() === 'SELL' ? 'PE' : 'CE');
-        const direction = optType === 'PE' ? 'SELL' : 'BUY';
-
-        let expiryToken = String(rawSignal.expiryToken || '').trim();
-        if (eng && typeof eng.computeScheduledNearestActiveOptionExpiry === 'function' && typeof eng.parseAnyExpiryToIso === 'function') {
-            const schedIso = eng.computeScheduledNearestActiveOptionExpiry(mod, symCode, tsMs);
-            const rawIso = expiryToken ? eng.parseAnyExpiryToIso(expiryToken) : '';
-            const rawDiffDays = (rawIso && schedIso)
-                ? Math.round((new Date(`${rawIso}T00:00:00Z`).getTime() - new Date(`${schedIso}T00:00:00Z`).getTime()) / 86400000)
-                : 999;
-            const keepRawIndexExp = Boolean(
-                mod === 'INDEX' &&
-                rawIso &&
-                typeof eng.isExpiryDateActiveIst === 'function' &&
-                eng.isExpiryDateActiveIst(rawIso, mod, tsMs) &&
-                rawDiffDays >= 0 && rawDiffDays <= 7
-            );
-            if (schedIso && !keepRawIndexExp) {
-                const d = new Date(`${schedIso}T00:00:00Z`);
-                const mons = ['JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN', 'JUL', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC'];
-                expiryToken = `${String(d.getUTCDate()).padStart(2, '0')}${mons[d.getUTCMonth()]}${d.getUTCFullYear()}`;
-            }
-        }
-        const displayTicker = (symCode === 'NIFTY' || symCode === 'NIFTY 50' || symCode === '^NSEI') ? 'NIFTY50' : symCode.replace(/\s+/g, '');
-        const parsedStrike = Number.isFinite(Number(rawSignal.optStrike)) && Number(rawSignal.optStrike) > 0
-            ? Math.round(Number(rawSignal.optStrike))
-            : (() => {
-                const m = String(rawSignal.scriptName || '').match(/([\d,]+)\s*(?:CE|PE)\b/i);
-                const n = m ? Number(m[1].replace(/,/g, '')) : NaN;
-                return Number.isFinite(n) && n > 0 ? Math.round(n) : null;
-            })();
-        const formattedScriptName = [displayTicker, expiryToken, parsedStrike ? String(parsedStrike) : '', optType].filter(Boolean).join(' ')
-            || String(rawSignal.scriptName || displayTicker || 'Signal').trim();
-
-        const record = {
-            id,
-            module: mod,
-            tabId: ['mcx', 'index', 'nse'].includes(tabId) ? tabId : (mod === 'MCX' ? 'mcx' : (mod === 'INDEX' ? 'index' : 'nse')),
-            symbolCode: symCode === 'NIFTY50' ? 'NIFTY' : symCode,
-            scriptName: formattedScriptName,
-            actionLabel: String(rawSignal.actionLabel || `BUY ${optType}`),
-            direction,
-            isOptionPremium: rawSignal.isOptionPremium !== false,
-            optType,
-            optStrike: parsedStrike,
-            expiryToken,
-            spotEntry: Number.isFinite(Number(rawSignal.spotEntry)) ? Number(rawSignal.spotEntry) : null,
-            candleTime,
-            timestampMs: tsMs,
-            dateStr: String(rawSignal.dateStr || ist?.dateStr || ''),
-            timeStr: String(rawSignal.timeStr || ist?.timeStr || ''),
-            entry,
-            liveLtp: Number.isFinite(incomingLiveLtp) && incomingLiveLtp > 0 ? incomingLiveLtp : entry,
-            prevTickLtp: entry,
-            tickDir: 0,
-            tgt1: Number.isFinite(tgt1) ? tgt1 : entry,
-            tgt2: Number.isFinite(tgt2) ? tgt2 : (Number.isFinite(tgt1) ? tgt1 : entry),
-            sl: slRounded,
-            sl1: slRounded,
-            sl2: slRounded,
-            pointsTargeted: Number.isFinite(ptsRaw) ? ptsRaw : (Number.isFinite(tgt1) ? Math.abs(tgt1 - entry) : 0),
-            possibilityPct: Number.isFinite(Number(rawSignal.possibilityPct)) ? Math.round(Number(rawSignal.possibilityPct)) : 75,
-            decimals,
-            status: incomingStatus,
-            outcomeLabel: incomingStatus,
-            paramsLocked: true,
-            resultLocked: Boolean(eng && eng.isTerminalLockedStatus?.(incomingStatus)),
-            lockedAt: Date.now()
-        };
-
-        state.signalsById.set(id, record);
-        state.masterSignals = Array.from(state.signalsById.values()).sort((a, b) => {
-            const ta = Number(a.timestampMs || (Number(a.candleTime) ? Number(a.candleTime) * 1000 : 0) || 0);
-            const tb = Number(b.timestampMs || (Number(b.candleTime) ? Number(b.candleTime) * 1000 : 0) || 0);
-            if (tb !== ta) return tb - ta;
-            const la = Number(a.lockedAt || 0);
-            const lb = Number(b.lockedAt || 0);
-            if (lb !== la) return lb - la;
-            return String(b.id || '').localeCompare(String(a.id || ''));
-        });
-        saveLockedSignalsStore();
-        updateTabCounts();
-        renderMasterLog();
-        return true;
     }
 
     // =========================================================================
@@ -1355,49 +915,24 @@
             title: 'EMA 21'
         });
 
-        const stUpSeries = chart.addSeries(LWC.LineSeries, {
-            color: '#00E676',
-            lineWidth: 2,
-            priceLineVisible: false,
-            lastValueVisible: false,
-            title: 'ST(7,2) Bull'
-        });
-        const stDownSeries = chart.addSeries(LWC.LineSeries, {
-            color: '#FF3D00',
-            lineWidth: 2,
-            priceLineVisible: false,
-            lastValueVisible: false,
-            title: 'ST(7,2) Bear'
-        });
-
-        const bbUpperSeries = chart.addSeries(LWC.LineSeries, {
-            color: '#38BDF8',
-            lineWidth: 2,
-            priceLineVisible: false,
-            lastValueVisible: false,
-            crosshairMarkerVisible: false,
-            visible: Boolean(state.indicatorVis.showLines && state.indicatorVis.bb),
-            title: 'BB Upper'
-        });
-        const bbMiddleSeries = chart.addSeries(LWC.LineSeries, {
-            color: '#F59E0B',
-            lineWidth: 1.5,
-            lineStyle: LWC.LineStyle.Dashed,
-            priceLineVisible: false,
-            lastValueVisible: false,
-            crosshairMarkerVisible: false,
-            visible: Boolean(state.indicatorVis.showLines && state.indicatorVis.bb),
-            title: 'BB Mid'
-        });
-        const bbLowerSeries = chart.addSeries(LWC.LineSeries, {
-            color: '#38BDF8',
-            lineWidth: 2,
-            priceLineVisible: false,
-            lastValueVisible: false,
-            crosshairMarkerVisible: false,
-            visible: Boolean(state.indicatorVis.showLines && state.indicatorVis.bb),
-            title: 'BB Lower'
-        });
+        let stUpSeries = null;
+        let stDownSeries = null;
+        if (tabKey === 'mcx') {
+            stUpSeries = chart.addSeries(LWC.LineSeries, {
+                color: '#00E676',
+                lineWidth: 2,
+                priceLineVisible: false,
+                lastValueVisible: false,
+                title: 'ST(7,2) Bull'
+            });
+            stDownSeries = chart.addSeries(LWC.LineSeries, {
+                color: '#FF3D00',
+                lineWidth: 2,
+                priceLineVisible: false,
+                lastValueVisible: false,
+                title: 'ST(7,2) Bear'
+            });
+        }
 
         const inst = {
             chart,
@@ -1408,9 +943,6 @@
             ema21Series,
             stUpSeries,
             stDownSeries,
-            bbUpperSeries,
-            bbMiddleSeries,
-            bbLowerSeries,
             priceLines: []
         };
 
@@ -1552,180 +1084,10 @@
         inst.priceLines.push(pl);
     }
 
-    function computeAioBollingerBands(candles, period = 20, mult = 2) {
-        if (!Array.isArray(candles) || candles.length === 0) {
-            return { upper: [], middle: [], lower: [] };
-        }
-        if (window.RfAiChartsEngine && typeof window.RfAiChartsEngine.computeBollingerBands === 'function') {
-            return window.RfAiChartsEngine.computeBollingerBands(candles, period, mult);
-        }
-        const n = candles.length;
-        const upper = new Array(n).fill(null);
-        const middle = new Array(n).fill(null);
-        const lower = new Array(n).fill(null);
-        for (let i = period - 1; i < n; i++) {
-            let sum = 0;
-            for (let j = i - period + 1; j <= i; j++) sum += Number(candles[j].close || 0);
-            const mean = sum / period;
-            let sq = 0;
-            for (let j = i - period + 1; j <= i; j++) {
-                const d = Number(candles[j].close || 0) - mean;
-                sq += d * d;
-            }
-            const sd = Math.sqrt(sq / period);
-            middle[i] = mean;
-            upper[i] = mean + mult * sd;
-            lower[i] = mean - mult * sd;
-        }
-        return { upper, middle, lower };
-    }
-
-    function applyAioIndicatorVisibility(tabKey) {
-        const inst = state.charts[tabKey];
-        const cached = state.lastRenderByTab[tabKey];
-        const LWC = window.LightweightCharts;
-        if (!inst || !cached || !cached.candles || !cached.analysis || !LWC) return;
-
-        const { candles, analysis } = cached;
-        const vis = state.indicatorVis;
-        const masterOn = Boolean(vis.showLines);
-
-        const mapSeries = (arr) => {
-            const out = [];
-            for (let i = 0; i < candles.length; i++) {
-                const v = arr?.[i];
-                if (Number.isFinite(v)) out.push({ time: candles[i].time, value: Number(v) });
-            }
-            return out;
-        };
-
-        const applyLine = (series, on, points) => {
-            if (!series) return;
-            try {
-                series.applyOptions({ visible: Boolean(on) });
-                series.setData(on ? points : []);
-            } catch (_) {}
-        };
-
-        applyLine(inst.vwapSeries, masterOn && vis.vwap, mapSeries(analysis.indicators?.vwap));
-        applyLine(inst.ema9Series, masterOn && vis.ema921, mapSeries(analysis.indicators?.ema9));
-        applyLine(inst.ema21Series, masterOn && vis.ema921, mapSeries(analysis.indicators?.ema21));
-
-        // Bollinger Bands (Upper, Middle, Lower)
-        const showBb = Boolean(masterOn && vis.bb);
-        if (showBb) {
-            const bb = computeAioBollingerBands(candles, 20, 2);
-            applyLine(inst.bbUpperSeries, true, mapSeries(bb.upper));
-            applyLine(inst.bbMiddleSeries, true, mapSeries(bb.middle));
-            applyLine(inst.bbLowerSeries, true, mapSeries(bb.lower));
-        } else {
-            applyLine(inst.bbUpperSeries, false, []);
-            applyLine(inst.bbMiddleSeries, false, []);
-            applyLine(inst.bbLowerSeries, false, []);
-        }
-
-        // SuperTrend (7,2) across MCX, INDEX & NSE
-        const showSt = Boolean(masterOn && vis.supertrend);
-        if (showSt && inst.stUpSeries && inst.stDownSeries) {
-            let st = analysis.indicators?.supertrend;
-            if ((!st || !Array.isArray(st.line)) && window.RfAiChartsEngine?.computeSupertrend) {
-                st = window.RfAiChartsEngine.computeSupertrend(candles, 7, 2);
-            }
-            if (st && Array.isArray(st.line)) {
-                const upData = [];
-                const dnData = [];
-                for (let i = 0; i < candles.length; i++) {
-                    const v = st.line[i];
-                    if (!Number.isFinite(v)) continue;
-                    if (st.trend[i] === 1) {
-                        upData.push({ time: candles[i].time, value: Number(v) });
-                        dnData.push({ time: candles[i].time });
-                    } else {
-                        dnData.push({ time: candles[i].time, value: Number(v) });
-                        upData.push({ time: candles[i].time });
-                    }
-                }
-                applyLine(inst.stUpSeries, true, upData);
-                applyLine(inst.stDownSeries, true, dnData);
-            } else {
-                applyLine(inst.stUpSeries, false, []);
-                applyLine(inst.stDownSeries, false, []);
-            }
-        } else {
-            applyLine(inst.stUpSeries, false, []);
-            applyLine(inst.stDownSeries, false, []);
-        }
-
-        // Pivot / CPR / ORB price lines
-        clearPriceLines(inst);
-        if (masterOn && vis.pivots) {
-            const piv = analysis.pivots;
-            if (piv) {
-                addChartPriceLine(inst, piv.P, 'rgba(251, 191, 36, 0.72)', 'Pivot P', LWC.LineStyle.Dotted);
-                addChartPriceLine(inst, piv.R1, 'rgba(0, 230, 118, 0.45)', 'R1', LWC.LineStyle.SparseDotted);
-                addChartPriceLine(inst, piv.S1, 'rgba(255, 82, 82, 0.45)', 'S1', LWC.LineStyle.SparseDotted);
-                if (tabKey === 'index') {
-                    addChartPriceLine(inst, piv.TC, 'rgba(56, 189, 248, 0.65)', 'CPR TC', LWC.LineStyle.Dashed);
-                    addChartPriceLine(inst, piv.BC, 'rgba(56, 189, 248, 0.65)', 'CPR BC', LWC.LineStyle.Dashed);
-                }
-            }
-            if (tabKey === 'nse' && analysis.orb) {
-                addChartPriceLine(inst, analysis.orb.orbHigh, 'rgba(0, 200, 83, 0.78)', '15m ORB High', LWC.LineStyle.Dashed);
-                addChartPriceLine(inst, analysis.orb.orbLow, 'rgba(255, 61, 0, 0.78)', '15m ORB Low', LWC.LineStyle.Dashed);
-            }
-        }
-    }
-
-    function syncAioIndicatorVisUi() {
-        const vis = state.indicatorVis;
-        const on = Boolean(vis.showLines);
-        const activeCount = ['bb', 'vwap', 'ema921', 'supertrend', 'pivots'].filter(k => Boolean(vis[k])).length;
-
-        document.querySelectorAll('[data-aio-ind-eye]').forEach(btn => {
-            btn.classList.toggle('active', on);
-            btn.setAttribute('aria-pressed', on ? 'true' : 'false');
-            btn.title = on
-                ? 'ચાર્ટ પર ઇન્ડિકેટર લાઇન્સ બંધ કરો (ગણતરી ચાલુ રહેશે)'
-                : 'ચાર્ટ પર ઇન્ડિકેટર લાઇન્સ (BB Upper/Mid/Lower વગેરે) બતાવો';
-            btn.innerHTML = on
-                ? '<i class="fa-solid fa-eye" aria-hidden="true"></i><span>Lines ON</span>'
-                : '<i class="fa-solid fa-eye-slash" aria-hidden="true"></i><span>Lines OFF</span>';
-        });
-
-        document.querySelectorAll('[data-aio-ind-toggle]').forEach(btn => {
-            btn.classList.toggle('active', on && activeCount > 0);
-            const cnt = btn.querySelector('.aio-ind-cnt');
-            if (cnt) cnt.textContent = String(activeCount);
-        });
-
-        document.querySelectorAll('.aio-ind-popover').forEach(pop => {
-            const masterCb = pop.querySelector('.aio-ind-vis-master');
-            if (masterCb) {
-                masterCb.checked = on;
-                const row = masterCb.closest('.aio-ind-vis-row');
-                if (row) row.classList.toggle('is-on', on);
-            }
-            pop.querySelectorAll('input[data-aio-ind-key]').forEach(cb => {
-                const k = cb.getAttribute('data-aio-ind-key');
-                const checked = Boolean(vis[k]);
-                cb.checked = checked;
-                const lbl = cb.closest('.aio-ind-item');
-                if (lbl) lbl.classList.toggle('is-active', checked);
-            });
-        });
-    }
-
-    function applyAllAioIndicatorVisibility() {
-        saveAioIndicatorVis(state.indicatorVis);
-        syncAioIndicatorVisUi();
-        ['mcx', 'index', 'nse'].forEach(k => applyAioIndicatorVisibility(k));
-    }
-
     function renderChartForTab(tabKey, candles, analysis) {
         const inst = ensureChartInstance(tabKey);
+        const LWC = window.LightweightCharts;
         if (!inst || !candles || candles.length === 0 || !analysis) return;
-
-        state.lastRenderByTab[tabKey] = { candles, analysis };
 
         const w = Math.max(320, inst.container.clientWidth || 900);
         const h = Math.max(320, inst.container.clientHeight || 490);
@@ -1739,7 +1101,53 @@
             close: c.close
         })));
 
-        applyAioIndicatorVisibility(tabKey);
+        const mapSeries = (arr) => {
+            const out = [];
+            for (let i = 0; i < candles.length; i++) {
+                const v = arr?.[i];
+                if (Number.isFinite(v)) out.push({ time: candles[i].time, value: Number(v) });
+            }
+            return out;
+        };
+
+        inst.vwapSeries.setData(mapSeries(analysis.indicators?.vwap));
+        inst.ema9Series.setData(mapSeries(analysis.indicators?.ema9));
+        inst.ema21Series.setData(mapSeries(analysis.indicators?.ema21));
+
+        if (tabKey === 'mcx' && inst.stUpSeries && inst.stDownSeries && analysis.indicators?.supertrend) {
+            const st = analysis.indicators.supertrend;
+            const upData = [];
+            const dnData = [];
+            for (let i = 0; i < candles.length; i++) {
+                const v = st.line[i];
+                if (!Number.isFinite(v)) continue;
+                if (st.trend[i] === 1) {
+                    upData.push({ time: candles[i].time, value: Number(v) });
+                    dnData.push({ time: candles[i].time });
+                } else {
+                    dnData.push({ time: candles[i].time, value: Number(v) });
+                    upData.push({ time: candles[i].time });
+                }
+            }
+            inst.stUpSeries.setData(upData);
+            inst.stDownSeries.setData(dnData);
+        }
+
+        clearPriceLines(inst);
+        const piv = analysis.pivots;
+        if (piv) {
+            addChartPriceLine(inst, piv.P, 'rgba(251, 191, 36, 0.72)', 'Pivot P', LWC.LineStyle.Dotted);
+            addChartPriceLine(inst, piv.R1, 'rgba(0, 230, 118, 0.45)', 'R1', LWC.LineStyle.SparseDotted);
+            addChartPriceLine(inst, piv.S1, 'rgba(255, 82, 82, 0.45)', 'S1', LWC.LineStyle.SparseDotted);
+            if (tabKey === 'index') {
+                addChartPriceLine(inst, piv.TC, 'rgba(56, 189, 248, 0.65)', 'CPR TC', LWC.LineStyle.Dashed);
+                addChartPriceLine(inst, piv.BC, 'rgba(56, 189, 248, 0.65)', 'CPR BC', LWC.LineStyle.Dashed);
+            }
+        }
+        if (tabKey === 'nse' && analysis.orb) {
+            addChartPriceLine(inst, analysis.orb.orbHigh, 'rgba(0, 200, 83, 0.78)', '15m ORB High', LWC.LineStyle.Dashed);
+            addChartPriceLine(inst, analysis.orb.orbLow, 'rgba(255, 61, 0, 0.78)', '15m ORB Low', LWC.LineStyle.Dashed);
+        }
 
         inst.chart.timeScale().fitContent();
         // Focus nicely on today's intraday session so entry & outcome candles are clearly visible on the right
@@ -1762,7 +1170,8 @@
         const lockTag = locked ? ' (Locked)' : '';
         if (s.includes('TGT 2')) return `Target 2 Achieved${lockTag}`;
         if (s.includes('TGT 1')) return `Target 1 Achieved${lockTag}`;
-        if (s.includes('SL')) return `SL Hit${lockTag}`;
+        if (s.includes('SL 2')) return `SL 2 Hit${lockTag}`;
+        if (s.includes('SL 1')) return `SL 1 Hit${lockTag}`;
         return 'Running (Live)';
     }
 
@@ -1795,12 +1204,7 @@
             return;
         }
 
-        const eng = getEngine();
         const liveSig = state.signalsById.get(signal.id) || signal;
-        if (!liveSig._notifSyncedStatus || liveSig._notifSyncedStatus !== liveSig.status) {
-            liveSig._notifSyncedStatus = liveSig.status;
-            syncAioSignalToNotifLog(liveSig, (liveSig.status && liveSig.status !== 'RUNNING') ? 'STATUS' : 'NEW');
-        }
         const isCallSide = liveSig.optType ? liveSig.optType === 'CE' : (liveSig.direction === 'BUY');
         const d = liveSig.decimals ?? 2;
         const minimized = Boolean(state.cardMinimized[tabKey]);
@@ -1828,8 +1232,6 @@
         const shortTime = String(liveSig.timeStr || '').replace(/\s*IST$/i, '').slice(0, 5);
         const ltpLabel = marketOpen ? 'Live LTP (ATM):' : 'Live LTP (CLOSED):';
 
-        const badgeDate = liveSig.dateStr || (liveSig.signalTimeSec ? new Date(liveSig.signalTimeSec * 1000).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric', timeZone: 'Asia/Kolkata' }) : '');
-        const expPillText = expToken ? `EXP: ${expToken}` : badgeDate;
         card.innerHTML = `
             <div class="rf-ai-win-inner" data-aio-drag-handle="${tabKey}" title="Drag anywhere to move suggestion window">
                 <div class="rf-ai-win-head">
@@ -1845,11 +1247,11 @@
                     </span>
                 </div>
                 <div class="rf-ai-win-optbar">
-                    <span class="rf-ai-opt-tag ${isCallSide ? 'is-ce' : 'is-pe'}">${escapeHtml(badge)}${expPillText ? `<em class="rf-ai-opt-exp" id="aio-card-exp-${tabKey}" title="Target Expiry &amp; Signal Date">${escapeHtml(expPillText)}</em>` : ''}</span>
+                    <span class="rf-ai-opt-tag ${isCallSide ? 'is-ce' : 'is-pe'}">${escapeHtml(badge)}${expToken ? `<em class="rf-ai-opt-exp" id="aio-card-exp-${tabKey}">${escapeHtml(expToken)}</em>` : ''}</span>
                     <strong class="rf-ai-opt-contract" id="aio-card-contract-${tabKey}">${escapeHtml(contractLabel)}</strong>
                 </div>
                 <div class="rf-ai-win-sec is-entry-sec rf-ai-win-pair-flex">
-                    <div class="rf-ai-win-row is-entry"><span>ATM Entry:</span><strong>${pfx}${fmtEntry010(liveSig.entry, d)}</strong></div>
+                    <div class="rf-ai-win-row is-entry"><span>ATM Entry:</span><strong>${pfx}${fmtRounded(liveSig.entry)}</strong></div>
                     <div class="rf-ai-win-row is-pts"><span>Points Targeted:</span><strong>${escapeHtml(ptsText)}</strong></div>
                 </div>
                 <div class="rf-ai-win-sec is-ltp-sec">
@@ -1864,7 +1266,8 @@
                         <div class="rf-ai-win-row is-target"><span>Target 2:</span><strong>${pfx}${fmtRounded(liveSig.tgt2)}</strong></div>
                     </div>
                     <div class="rf-ai-win-col is-sl-col">
-                        <div class="rf-ai-win-row is-sl"><span>Stop Loss:</span><strong>${pfx}${fmtSlInt(liveSig.sl ?? liveSig.sl1 ?? liveSig.sl2)}</strong></div>
+                        <div class="rf-ai-win-row is-sl"><span>SL 1:</span><strong>${pfx}${fmtRounded(liveSig.sl1)}</strong></div>
+                        <div class="rf-ai-win-row is-sl"><span>SL 2:</span><strong>${pfx}${fmtRounded(liveSig.sl2)}</strong></div>
                     </div>
                 </div>
                 <div class="rf-ai-win-sec is-result-sec">
@@ -1925,22 +1328,17 @@
             const ds = state.dragState;
             if (!ds) return;
             const card = document.getElementById(`aio-card-${ds.tabKey}`);
-            const stage = document.getElementById(`aio-stage-${ds.tabKey}`);
             if (!card) return;
             const dx = e.clientX - ds.startX;
             const dy = e.clientY - ds.startY;
-            const liveStageW = stage ? stage.clientWidth : ds.stageW;
-            const liveStageH = stage ? stage.clientHeight : ds.stageH;
-            const liveCardW = card.offsetWidth || ds.cardW;
-            const liveCardH = card.offsetHeight || ds.cardH;
-            const maxLeft = Math.max(6, liveStageW - liveCardW - 6);
-            const maxTop = Math.max(6, liveStageH - liveCardH - 6);
+            const maxLeft = Math.max(6, ds.stageW - ds.cardW - 6);
+            const maxTop = Math.max(6, ds.stageH - ds.cardH - 6);
             const nextLeft = Math.max(6, Math.min(maxLeft, Math.round(ds.origLeft + dx)));
             const nextTop = Math.max(6, Math.min(maxTop, Math.round(ds.origTop + dy)));
             state.cardPosByTab[ds.tabKey] = { left: nextLeft, top: nextTop };
             card.style.left = `${nextLeft}px`;
             card.style.top = `${nextTop}px`;
-            drawSvgConnectors(ds.tabKey);
+            scheduleConnectorRedraw(ds.tabKey);
         });
 
         const endDrag = () => {
@@ -2030,147 +1428,78 @@
 
         // 1) LINE 1 (ORIGIN): Cyan/Blue (#00B0FF) -> Exact Entry Candle center
         const originBar = findNearestCandle(candles, sig.candleTime);
-        const rawSpotEntry = Number(sig.spotEntry);
-        const originPrice = (originBar && Number.isFinite(rawSpotEntry) && rawSpotEntry >= originBar.low * 0.96 && rawSpotEntry <= originBar.high * 1.04)
-            ? rawSpotEntry
-            : Number(originBar?.close ?? rawSpotEntry ?? sig.entry);
+        const originPrice = Number.isFinite(Number(sig.spotEntry)) ? Number(sig.spotEntry) : Number(originBar?.close ?? sig.entry);
         let originX = originBar ? ts.timeToCoordinate(originBar.time) : null;
-        let originY = originBar ? cs.priceToCoordinate(originPrice) : null;
-        const originVisible = originBar !== null && originX !== null && Number.isFinite(originX) && originX >= 0 && originX <= plotMaxX && originY !== null && Number.isFinite(originY);
-        if (originVisible) {
-            originX = Math.max(8, Math.min(plotMaxX, originX));
-            originY = Math.max(14, Math.min(stageH - 22, originY));
+        let originY = cs.priceToCoordinate(originPrice);
+        if (originX === null || !Number.isFinite(originX)) {
+            originX = Math.max(cardRect.right + 48, plotMaxX * 0.62);
         }
+        if (originY === null || !Number.isFinite(originY)) {
+            originY = stageH * 0.52;
+        }
+        originX = Math.max(12, Math.min(plotMaxX, originX));
+        originY = Math.max(18, Math.min(stageH - 30, originY));
+
+        const a1 = eng.computeNearestCardAnchor(cardRect, originX, originY);
+        const cp1x = (a1.x + originX) / 2;
 
         // 2) LINE 2 (OUTCOME): Running -> Live Candle (dashed cyan); TGT HIT -> Solid Green; SL HIT -> Solid Red
         const lastBar = candles[candles.length - 1];
         const statusStr = String(sig.status || 'RUNNING').toUpperCase();
-        const isTgt = statusStr.includes('TGT') || statusStr.includes('TARGET');
+        const isTgt = statusStr.includes('TGT');
         const isSl = statusStr.includes('SL');
-        const isCallSig = sig.optType ? sig.optType === 'CE' : (sig.direction === 'BUY');
 
-        let outcomeBar = (isTgt || isSl) && sig.outcomeCandleTime
+        const outcomeBar = (isTgt || isSl) && sig.outcomeCandleTime
             ? findNearestCandle(candles, sig.outcomeCandleTime)
-            : null;
-        if (outcomeBar && originBar && outcomeBar.time < originBar.time) {
-            outcomeBar = null;
-        }
-        if ((isTgt || isSl) && !outcomeBar && candles.length > 0) {
-            // Chronologically locate the EXACT FIRST candle after signal creation where Target or SL triggered
-            const originIdx = originBar ? candles.findIndex(c => c.time >= originBar.time) : candles.findIndex(c => c.time >= (sig.candleTime || 0));
-            const startIdx = originIdx >= 0 ? originIdx + 1 : 0;
-            const originClose = Number(originBar?.close ?? sig.spotEntry ?? 0);
-            const entryPrem = Number(sig.entry);
-            const tgtTargetVal = statusStr.includes('2') && Number.isFinite(Number(sig.tgt2)) ? Number(sig.tgt2) : Number(sig.tgt1);
-            const slTargetVal = Number(sig.sl ?? sig.sl1 ?? sig.sl2);
-            const deltaApprox = 0.52;
-            let matchedBar = null;
-            for (let i = startIdx; i < candles.length; i++) {
-                const b = candles[i];
-                if (!b) continue;
-                if (sig.isOptionPremium && Number.isFinite(entryPrem) && originClose > 0) {
-                    const favSpotMove = isCallSig ? (b.high - originClose) : (originClose - b.low);
-                    const advSpotMove = isCallSig ? (b.low - originClose) : (originClose - b.high);
-                    const estHighPrem = entryPrem + favSpotMove * deltaApprox;
-                    const estLowPrem = entryPrem + advSpotMove * deltaApprox;
-                    if (isTgt && Number.isFinite(tgtTargetVal) && estHighPrem >= tgtTargetVal) {
-                        matchedBar = b;
-                        break;
-                    }
-                    if (isSl && Number.isFinite(slTargetVal) && estLowPrem <= slTargetVal) {
-                        matchedBar = b;
-                        break;
-                    }
-                } else {
-                    if (isTgt && Number.isFinite(tgtTargetVal) && ((isCallSig && b.high >= tgtTargetVal) || (!isCallSig && b.low <= tgtTargetVal))) {
-                        matchedBar = b;
-                        break;
-                    }
-                    if (isSl && Number.isFinite(slTargetVal) && ((isCallSig && b.low <= slTargetVal) || (!isCallSig && b.high >= slTargetVal))) {
-                        matchedBar = b;
-                        break;
-                    }
-                }
-            }
-            if (!matchedBar) {
-                let bestBar = lastBar;
-                let bestExcursion = -Infinity;
-                for (let i = startIdx; i < candles.length; i++) {
-                    const b = candles[i];
-                    const move = isTgt
-                        ? (isCallSig ? (b.high - originClose) : (originClose - b.low))
-                        : (isCallSig ? (originClose - b.low) : (b.high - originClose));
-                    if (move > bestExcursion) {
-                        bestExcursion = move;
-                        bestBar = b;
-                    }
-                }
-                matchedBar = bestBar || lastBar;
-            }
-            outcomeBar = matchedBar;
-        }
-        if (!outcomeBar) outcomeBar = lastBar;
+            : lastBar;
+        const targetPrice = (isTgt || isSl) && Number.isFinite(Number(sig.outcomePrice)) && !sig.isOptionPremium
+            ? Number(sig.outcomePrice)
+            : Number(outcomeBar.close);
 
-        const rawOutcomePrice = Number(sig.outcomePrice);
-        const outcomePriceInCandle = outcomeBar && !sig.isOptionPremium && Number.isFinite(rawOutcomePrice)
-            && rawOutcomePrice >= outcomeBar.low * 0.98 && rawOutcomePrice <= outcomeBar.high * 1.02;
-        const targetPrice = outcomePriceInCandle
-            ? rawOutcomePrice
-            : (isTgt
-                ? (isCallSig ? Number(outcomeBar.high) : Number(outcomeBar.low))
-                : (isSl
-                    ? (isCallSig ? Number(outcomeBar.low) : Number(outcomeBar.high))
-                    : Number(outcomeBar.close)));
-
-        let outX = outcomeBar ? ts.timeToCoordinate(outcomeBar.time) : null;
-        let outY = outcomeBar ? cs.priceToCoordinate(targetPrice) : null;
-        const outcomeVisible = outcomeBar !== null && outX !== null && Number.isFinite(outX) && outX >= 0 && outX <= plotMaxX && outY !== null && Number.isFinite(outY);
-        if (outcomeVisible) {
-            outX = Math.max(8, Math.min(plotMaxX, outX));
-            outY = Math.max(14, Math.min(stageH - 22, outY));
+        let outX = ts.timeToCoordinate(outcomeBar.time);
+        let outY = cs.priceToCoordinate(targetPrice);
+        if (outX === null || !Number.isFinite(outX)) {
+            outX = Math.min(plotMaxX, Math.max(originX + 36, plotMaxX * 0.88));
         }
+        if (outY === null || !Number.isFinite(outY)) {
+            outY = cs.priceToCoordinate(lastBar.close) ?? (stageH * 0.45);
+        }
+        outX = Math.max(14, Math.min(plotMaxX, outX));
+        outY = Math.max(18, Math.min(stageH - 30, outY));
+
+        const a2 = eng.computeNearestCardAnchor(cardRect, outX, outY);
+        const cp2x = (a2.x + outX) / 2;
 
         const outLineClass = isTgt ? 'aio-line-outcome-tgt' : (isSl ? 'aio-line-outcome-sl' : 'aio-line-outcome-active');
         const outColor = isTgt ? '#00E676' : (isSl ? '#FF1744' : '#00B0FF');
         const outTagText = isTgt ? 'TGT HIT' : (isSl ? 'SL HIT' : 'LIVE LTP');
 
-        let markup = '';
-        if (originVisible) {
-            const a1 = eng.computeNearestCardAnchor(cardRect, originX, originY);
-            const cp1x = (a1.x + originX) / 2;
-            const d1 = `M ${a1.x.toFixed(1)} ${a1.y.toFixed(1)} C ${cp1x.toFixed(1)} ${a1.y.toFixed(1)}, ${cp1x.toFixed(1)} ${originY.toFixed(1)}, ${originX.toFixed(1)} ${originY.toFixed(1)}`;
-            markup += `
-                <path class="aio-line-origin" data-connector="origin" d="${d1}" />
-                <circle cx="${a1.x.toFixed(1)}" cy="${a1.y.toFixed(1)}" r="3.5" fill="#00B0FF" />
-                <circle class="aio-svg-pulse" cx="${originX.toFixed(1)}" cy="${originY.toFixed(1)}" r="7" fill="none" stroke="#00B0FF" stroke-width="1.6" />
-                <circle cx="${originX.toFixed(1)}" cy="${originY.toFixed(1)}" r="4.5" fill="#00B0FF" stroke="#0B0E14" stroke-width="1.5" />
-                <g transform="translate(${Math.max(8, originX - 24).toFixed(1)}, ${Math.min(stageH - 22, originY + 11).toFixed(1)})">
-                    <rect width="48" height="17" rx="3" fill="#0D1726" stroke="#00B0FF" stroke-width="1" />
-                    <text x="24" y="12" fill="#40C4FF" font-size="9.5" font-weight="800" font-family="JetBrains Mono, monospace" text-anchor="middle">ENTRY</text>
-                </g>
-            `;
-        }
+        const d1 = `M ${a1.x.toFixed(1)} ${a1.y.toFixed(1)} C ${cp1x.toFixed(1)} ${a1.y.toFixed(1)}, ${cp1x.toFixed(1)} ${originY.toFixed(1)}, ${originX.toFixed(1)} ${originY.toFixed(1)}`;
+        const d2 = `M ${a2.x.toFixed(1)} ${a2.y.toFixed(1)} C ${cp2x.toFixed(1)} ${a2.y.toFixed(1)}, ${cp2x.toFixed(1)} ${outY.toFixed(1)}, ${outX.toFixed(1)} ${outY.toFixed(1)}`;
 
-        if (outcomeVisible) {
-            const a2 = eng.computeNearestCardAnchor(cardRect, outX, outY);
-            const cp2x = (a2.x + outX) / 2;
-            const d2 = `M ${a2.x.toFixed(1)} ${a2.y.toFixed(1)} C ${cp2x.toFixed(1)} ${a2.y.toFixed(1)}, ${cp2x.toFixed(1)} ${outY.toFixed(1)}, ${outX.toFixed(1)} ${outY.toFixed(1)}`;
-            const tagW = isTgt || isSl ? 58 : 62;
-            const tagX = (outX + 10 + tagW <= plotMaxX + 12) ? (outX + 10) : Math.max(8, outX - tagW - 10);
-            const tagY = Math.max(12, outY - 11);
-            markup += `
-                <path class="${outLineClass}" data-connector="outcome" d="${d2}" />
-                <circle cx="${a2.x.toFixed(1)}" cy="${a2.y.toFixed(1)}" r="3.5" fill="${outColor}" />
-                <circle class="aio-svg-pulse" cx="${outX.toFixed(1)}" cy="${outY.toFixed(1)}" r="7.5" fill="none" stroke="${outColor}" stroke-width="1.7" />
-                <circle cx="${outX.toFixed(1)}" cy="${outY.toFixed(1)}" r="4.8" fill="${outColor}" stroke="#0B0E14" stroke-width="1.5" />
-                <g transform="translate(${tagX.toFixed(1)}, ${tagY.toFixed(1)})">
-                    <rect width="${tagW}" height="18" rx="3" fill="#0D141F" stroke="${outColor}" stroke-width="1.1" />
-                    <text x="${(tagW / 2).toFixed(1)}" y="12.5" fill="${outColor}" font-size="9.5" font-weight="800" font-family="JetBrains Mono, monospace" text-anchor="middle">${outTagText}</text>
-                </g>
-            `;
-        }
+        const tagW = isTgt || isSl ? 58 : 62;
+        const tagX = (outX + 10 + tagW <= plotMaxX + 12) ? (outX + 10) : Math.max(8, outX - tagW - 10);
+        const tagY = Math.max(12, outY - 11);
 
-        svg.innerHTML = markup;
+        svg.innerHTML = `
+            <path class="aio-line-origin" data-connector="origin" d="${d1}" />
+            <circle cx="${a1.x.toFixed(1)}" cy="${a1.y.toFixed(1)}" r="3.5" fill="#00B0FF" />
+            <circle class="aio-svg-pulse" cx="${originX.toFixed(1)}" cy="${originY.toFixed(1)}" r="7" fill="none" stroke="#00B0FF" stroke-width="1.6" />
+            <circle cx="${originX.toFixed(1)}" cy="${originY.toFixed(1)}" r="4.5" fill="#00B0FF" stroke="#0B0E14" stroke-width="1.5" />
+            <g transform="translate(${Math.max(8, originX - 24).toFixed(1)}, ${Math.min(stageH - 22, originY + 11).toFixed(1)})">
+                <rect width="48" height="17" rx="3" fill="#0D1726" stroke="#00B0FF" stroke-width="1" />
+                <text x="24" y="12" fill="#40C4FF" font-size="9.5" font-weight="800" font-family="JetBrains Mono, monospace" text-anchor="middle">ENTRY</text>
+            </g>
+
+            <path class="${outLineClass}" data-connector="outcome" d="${d2}" />
+            <circle cx="${a2.x.toFixed(1)}" cy="${a2.y.toFixed(1)}" r="3.5" fill="${outColor}" />
+            <circle class="aio-svg-pulse" cx="${outX.toFixed(1)}" cy="${outY.toFixed(1)}" r="7.5" fill="none" stroke="${outColor}" stroke-width="1.7" />
+            <circle cx="${outX.toFixed(1)}" cy="${outY.toFixed(1)}" r="4.8" fill="${outColor}" stroke="#0B0E14" stroke-width="1.5" />
+            <g transform="translate(${tagX.toFixed(1)}, ${tagY.toFixed(1)})">
+                <rect width="${tagW}" height="18" rx="3" fill="#0D141F" stroke="${outColor}" stroke-width="1.1" />
+                <text x="${(tagW / 2).toFixed(1)}" y="12.5" fill="${outColor}" font-size="9.5" font-weight="800" font-family="JetBrains Mono, monospace" text-anchor="middle">${outTagText}</text>
+            </g>
+        `;
     }
 
     // =========================================================================
@@ -2367,9 +1696,9 @@
                     ? '<span class="aio-txt-green" aria-hidden="true">▲</span>'
                     : '<span class="aio-txt-red" aria-hidden="true">▼</span>';
                 optCellHtml = `<span class="aio-nse-opt-cell">${arrow} ${escapeHtml(liveSig.scriptName)}</span>`;
-                entryHtml = `<strong>₹${fmtEntry010(liveSig.entry, liveSig.decimals ?? 2)}</strong>`;
+                entryHtml = `<strong>₹${fmtRounded(liveSig.entry)}</strong>`;
                 tgtHtml = `<span class="aio-txt-green">₹${fmtRounded(liveSig.tgt1)} / ₹${fmtRounded(liveSig.tgt2)}</span>`;
-                slHtml = `<span class="aio-txt-red">₹${fmtSlInt(liveSig.sl ?? liveSig.sl1 ?? liveSig.sl2)}</span>`;
+                slHtml = `<span class="aio-txt-red">₹${fmtRounded(liveSig.sl1)} / ₹${fmtRounded(liveSig.sl2)}</span>`;
             }
 
             if (!ps.passCircuit) {
@@ -2383,11 +1712,9 @@
                 guardHtml = `<span class="aio-guard-ok">PASSED (${ps.minCircuitDistPct}% safe)</span>`;
             }
 
-            const nseLot = window.RfOptionLotSize?.resolve?.(meta.symbol) || eng?.resolveOptionLotSize?.(meta.symbol) || 0;
-            const nseLabel = nseLot > 0 ? `${meta.symbol} (Lot = ${nseLot})` : meta.symbol;
             return `
                 <tr class="${selected ? 'is-selected' : ''}${!ps.passed ? ' is-flagged' : ''}" data-aio-nse-row="${escapeHtml(meta.symbol)}">
-                    <td><strong>${escapeHtml(nseLabel)}</strong></td>
+                    <td><strong>${escapeHtml(meta.symbol)}</strong></td>
                     <td>${optCellHtml}</td>
                     <td>₹${fmtNum(spotVal, 2)}</td>
                     <td>${fmtVol(meta.dailyVolume)}</td>
@@ -2491,20 +1818,54 @@
         });
     }
 
-    function closeNseFullscreenChart(opts = {}) {
-        const wasOpen = Boolean(state.nseModalOpen);
+    function closeNseFullscreenChart() {
         state.nseModalOpen = false;
         const modal = document.getElementById('aio-nse-chart-modal');
         if (modal) modal.classList.add('hidden');
         const hud = document.getElementById('aio-ohlc-hud-nse');
         if (hud) hud.classList.add('hidden');
         renderNseScreenerTable();
-        if (wasOpen && !opts.skipReturn && window.__aioReturnToNotificationOnExit) {
+        if (window.__aioReturnToNotificationOnExit) {
             window.__aioReturnToNotificationOnExit = false;
-            const notifTab = document.getElementById('tab-notification-msg');
-            if (notifTab) notifTab.click();
+            const tabNotif = document.getElementById('tab-notification-msg');
+            if (tabNotif) tabNotif.click();
         }
     }
+
+    function openAioChartFullscreen(sym, rec) {
+        const raw = String(rec?.symbolBase || rec?.symbol || sym || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+        let targetTab = 'nse';
+        let cleanSym = raw;
+        if (raw.includes('GOLDM') || raw === 'GOLD') { targetTab = 'mcx'; cleanSym = 'GOLDM'; }
+        else if (raw.includes('SILVERM') || raw === 'SILVER') { targetTab = 'mcx'; cleanSym = 'SILVERM'; }
+        else if (raw.includes('BANKNIFTY')) { targetTab = 'index'; cleanSym = 'BANKNIFTY'; }
+        else if (raw.includes('SENSEX')) { targetTab = 'index'; cleanSym = 'SENSEX'; }
+        else if (raw.includes('NIFTY')) { targetTab = 'index'; cleanSym = 'NIFTY'; }
+
+        window.__aioReturnToNotificationOnExit = true;
+        const tabBtn = document.getElementById('tab-all-in-one');
+        if (tabBtn) tabBtn.click();
+
+        setTimeout(() => {
+            if (targetTab === 'mcx') {
+                state.mcxSym = cleanSym;
+                state.cardHidden.mcx = false;
+                syncSegButtons('[data-aio-mcx-sym]', cleanSym);
+                switchTab('mcx');
+            } else if (targetTab === 'index') {
+                state.indexSym = cleanSym;
+                state.cardHidden.index = false;
+                syncSegButtons('[data-aio-idx-sym]', cleanSym);
+                switchTab('index');
+            } else {
+                state.nseSym = cleanSym;
+                state.cardHidden.nse = false;
+                switchTab('nse');
+                openNseFullscreenChart(cleanSym);
+            }
+        }, 80);
+    }
+    window.openAioChartFullscreen = openAioChartFullscreen;
 
     async function renderNseTab(forceRebuild = false) {
         if (forceRebuild) {
@@ -2563,7 +1924,7 @@
         const visible = eng.filterMasterSignals(state.masterSignals, state.logFilter, state.pinnedIds);
 
         if (visible.length === 0) {
-            tbody.innerHTML = '<tr><td colspan="12" class="aio-empty-row">No signals match the active filter.</td></tr>';
+            tbody.innerHTML = '<tr><td colspan="14" class="aio-empty-row">No signals match the active filter.</td></tr>';
             return;
         }
 
@@ -2578,9 +1939,21 @@
                 : '<span class="aio-txt-red" aria-hidden="true">▼</span>';
             const marketOpen = isModuleMarketOpen(sig.module, sig.symbolCode);
             const isLocked = Boolean(sig.resultLocked || eng.isTerminalLockedStatus(sig.status));
+            const eVal = Number(sig.entry) || 0;
+            const p1 = (eVal > 0 && Number(sig.tgt1) > 0) ? (Number(sig.tgt1) - eVal) : NaN;
+            const p2 = (eVal > 0 && Number(sig.tgt2) > 0) ? (Number(sig.tgt2) - eVal) : NaN;
+            const fmtPt = v => {
+                if (!Number.isFinite(v)) return '--';
+                const r = Math.round(v * 10) / 10;
+                return `${r > 0 ? '+' : ''}${Number.isInteger(r) ? r : r.toFixed(1)}`;
+            };
+            const tgtPtsTxt = (Number.isFinite(p1) && Number.isFinite(p2))
+                ? `${fmtPt(p1)} / ${fmtPt(p2)}`
+                : (Number.isFinite(p1) ? `${fmtPt(p1)} pts` : '--');
+            const tgtPtsCls = (Number.isFinite(p1) && p1 > 0) || (Number.isFinite(p2) && p2 > 0) ? 'aio-txt-green' : '';
 
             return `
-                <tr class="${pinned ? 'is-pinned' : ''}" data-aio-sig-row="${escapeHtml(sig.id)}" data-aio-tab="${escapeHtml(sig.tabId)}" data-aio-sym="${escapeHtml(sig.symbolCode)}">
+                <tr class="${pinned ? 'is-pinned' : ''}" title="Double-click to open chart" data-aio-sig-row="${escapeHtml(sig.id)}" data-aio-tab="${escapeHtml(sig.tabId)}" data-aio-sym="${escapeHtml(sig.symbolCode)}">
                     <td class="aio-col-pin">
                         <input type="checkbox" class="aio-pin-cb" data-aio-pin-id="${escapeHtml(sig.id)}" ${pinned ? 'checked' : ''} aria-label="Pin ${escapeHtml(sig.scriptName)} to top" />
                     </td>
@@ -2588,11 +1961,13 @@
                     <td>${escapeHtml(sig.timeStr)}</td>
                     <td class="aio-col-script">${dirTag} ${escapeHtml(sig.scriptName)}</td>
                     <td>${fmtNum(sig.pointsTargeted, d)} pts</td>
-                    <td>₹${fmtEntry010(sig.entry, d)}</td>
+                    <td>₹${fmtNum(sig.entry, d)}</td>
                     <td><span class="aio-ltp-tick${marketOpen ? '' : ' is-closed'}" data-aio-ltp-cell="${escapeHtml(sig.id)}">₹${fmtNum(sig.liveLtp, d)}</span>${marketOpen ? '' : '<span class="aio-closed-pill">CLOSED</span>'}</td>
+                    <td class="${tgtPtsCls}" style="font-weight:700; white-space:nowrap;">${escapeHtml(tgtPtsTxt)}</td>
                     <td class="aio-txt-green">₹${fmtNum(sig.tgt1, d)}</td>
                     <td class="aio-txt-green">₹${fmtNum(sig.tgt2, d)}</td>
-                    <td class="aio-txt-red">₹${fmtSlInt(sig.sl ?? sig.sl1 ?? sig.sl2)}</td>
+                    <td class="aio-txt-red">₹${fmtNum(sig.sl1, d)}</td>
+                    <td class="aio-txt-red">₹${fmtNum(sig.sl2, d)}</td>
                     <td><span class="aio-status-badge ${stCls}" data-aio-status-cell="${escapeHtml(sig.id)}">${escapeHtml(sig.status)}${isLocked ? ' 🔒' : ''}</span></td>
                     <td>
                         <span class="aio-tbl-poss">
@@ -2604,7 +1979,7 @@
             `;
         }).join('');
 
-        // Bind Pin checkboxes (stopPropagation so row click doesn't switch tab)
+        // Bind Pin checkboxes (stopPropagation so row dblclick doesn't switch tab)
         tbody.querySelectorAll('.aio-pin-cb').forEach(cb => {
             cb.addEventListener('click', (e) => e.stopPropagation());
             cb.addEventListener('change', (e) => {
@@ -2617,9 +1992,9 @@
             });
         });
 
-        // Clicking a row jumps directly to its strategy tab & chart
+        // Double-clicking a row jumps directly to its strategy tab & chart
         tbody.querySelectorAll('tr[data-aio-sig-row]').forEach(tr => {
-            tr.addEventListener('click', () => {
+            tr.addEventListener('dblclick', () => {
                 const tab = tr.getAttribute('data-aio-tab');
                 const sym = tr.getAttribute('data-aio-sym');
                 if (tab === 'mcx') {
@@ -2698,22 +2073,20 @@
                 sig.outcomePrice = sig.isOptionPremium ? lastBar.close : roundedLtp;
             }
             saveLockedSignalsStore();
-            sig._notifSyncedStatus = newStatus;
-            syncAioSignalToNotifLog(sig, 'STATUS', newStatus);
+            if (typeof window.appendNotificationMsgLog === 'function') {
+                window.appendNotificationMsgLog({
+                    ...sig,
+                    module: 'ALL-IN-ONE TERMINAL',
+                    symbol: sig.symbolCode,
+                    contractLabel: sig.scriptName,
+                    sl: sig.sl ?? sig.sl1,
+                    liveLtp: roundedLtp,
+                    status: newStatus,
+                    resultText: newStatus
+                });
+            }
             if (window.RfPush && typeof window.RfPush.relayLiveSignal === 'function') {
                 window.RfPush.relayLiveSignal(sig, 'STATUS');
-            }
-            if (typeof window.showAidNotificationToast === 'function' && (newStatus.includes('TGT') || newStatus.includes('SL'))) {
-                const toastTitle = buildAioNotificationTitle(sig, 'STATUS', newStatus);
-                const toastBody = `LTP ₹${fmtNum(roundedLtp, d)} · Entry ₹${fmtEntry010(sig.entry, d)} · Tgt1 ₹${fmtNum(sig.tgt1, d)} · Tgt2 ₹${fmtNum(sig.tgt2, d)} · SL ₹${fmtSlInt(sig.sl ?? sig.sl1 ?? sig.sl2)}`;
-                window.showAidNotificationToast(toastTitle, toastBody, sig.symbolCode || sig.scriptName, {
-                    source: 'all_in_one_terminal',
-                    sigId: sig.id,
-                    signalTimeSec: sig.candleTime,
-                    status: newStatus,
-                    resultText: newStatus,
-                    alreadyLogged: true
-                });
             }
             if (newStatus.includes('TGT')) playChime('tgt');
             else if (newStatus.includes('SL')) playChime('sl');
@@ -2728,7 +2101,8 @@
             ltpSpan.classList.remove('is-closed');
             if (tickDir !== 0) {
                 ltpSpan.classList.remove('flash-up', 'flash-down');
-                requestAnimationFrame(() => ltpSpan.classList.add(tickDir > 0 ? 'flash-up' : 'flash-down'));
+                void ltpSpan.offsetWidth;
+                ltpSpan.classList.add(tickDir > 0 ? 'flash-up' : 'flash-down');
             }
         }
         if (statusChanged) {
@@ -2737,9 +2111,6 @@
                 stSpan.textContent = `${newStatus}${isLockedNow ? ' 🔒' : ''}`;
                 stSpan.className = `aio-status-badge ${statusBadgeClass(newStatus)}`;
             }
-        }
-        if (typeof window.updateNotificationRowLiveLtp === 'function') {
-            window.updateNotificationRowLiveLtp(sig);
         }
 
         // 2) Update active Floating Suggestion Window if matching
@@ -2976,173 +2347,11 @@
         });
     }
 
-    function syncStageFullscreenBtn(tabKey) {
-        const isFs = Boolean(state.stageFs && state.stageFs[tabKey]);
-        const btn = document.querySelector(`[data-aio-fs-toggle="${tabKey}"]`);
-        if (btn) {
-            btn.classList.toggle('active', isFs);
-            btn.setAttribute('aria-pressed', isFs ? 'true' : 'false');
-            btn.innerHTML = isFs
-                ? '<i class="fa-solid fa-compress" aria-hidden="true"></i><span>Exit Full</span>'
-                : '<i class="fa-solid fa-expand" aria-hidden="true"></i><span>Full Screen</span>';
-        }
-        const stage = document.getElementById(`aio-stage-${tabKey}`);
-        if (stage) {
-            let fsBar = stage.querySelector('.aio-stage-fs-controls');
-            if (isFs && !fsBar) {
-                fsBar = document.createElement('div');
-                fsBar.className = 'aio-stage-fs-controls';
-
-                const indBtn = document.createElement('button');
-                indBtn.type = 'button';
-                indBtn.className = 'aio-stage-fs-ind';
-                indBtn.setAttribute('data-aio-ind-toggle', tabKey);
-                indBtn.innerHTML = '<i class="fa-solid fa-sliders" aria-hidden="true"></i><span>Indicators</span><em class="aio-ind-cnt">4</em>';
-                indBtn.addEventListener('click', (e) => {
-                    e.stopPropagation();
-                    toggleAioIndPopover(tabKey);
-                });
-
-                const exitBtn = document.createElement('button');
-                exitBtn.type = 'button';
-                exitBtn.className = 'aio-stage-fs-exit';
-                exitBtn.innerHTML = '<i class="fa-solid fa-compress" aria-hidden="true"></i><span>Exit Full Screen (ESC)</span>';
-                exitBtn.addEventListener('click', () => toggleStageFullscreen(tabKey, false));
-
-                fsBar.appendChild(indBtn);
-                fsBar.appendChild(exitBtn);
-                stage.appendChild(fsBar);
-                syncAioIndicatorVisUi();
-            } else if (!isFs && fsBar) {
-                fsBar.remove();
-            }
-        }
-    }
-
-    function toggleAioIndPopover(tabKey, forceOpen = null) {
-        const target = document.getElementById(`aio-ind-popover-${tabKey}`);
-        document.querySelectorAll('.aio-ind-popover').forEach(p => {
-            if (p !== target) p.classList.add('hidden');
-        });
-        if (!target) return;
-        const willOpen = typeof forceOpen === 'boolean' ? forceOpen : target.classList.contains('hidden');
-        target.classList.toggle('hidden', !willOpen);
-        document.querySelectorAll(`[data-aio-ind-toggle="${tabKey}"]`).forEach(btn => {
-            btn.setAttribute('aria-expanded', willOpen ? 'true' : 'false');
-        });
-    }
-
-    function toggleStageFullscreen(tabKey, forceState = null, opts = {}) {
-        if (tabKey !== 'mcx' && tabKey !== 'index') return false;
-        const stage = document.getElementById(`aio-stage-${tabKey}`);
-        if (!stage) return false;
-        const wasFs = Boolean(state.stageFs[tabKey]);
-        const nextFs = typeof forceState === 'boolean' ? forceState : !wasFs;
-        state.stageFs[tabKey] = nextFs;
-        stage.classList.toggle('aio-stage-fullscreen', nextFs);
-        syncStageFullscreenBtn(tabKey);
-        if (!nextFs && wasFs && !opts.skipReturn && window.__aioReturnToNotificationOnExit) {
-            window.__aioReturnToNotificationOnExit = false;
-            const notifTab = document.getElementById('tab-notification-msg');
-            if (notifTab) notifTab.click();
-            return nextFs;
-        }
-        window.requestAnimationFrame(() => {
-            const inst = state.charts[tabKey];
-            if (inst && inst.container) {
-                const w = Math.max(320, inst.container.clientWidth || window.innerWidth);
-                const h = Math.max(320, inst.container.clientHeight || (nextFs ? window.innerHeight - 20 : 490));
-                inst.chart.applyOptions({ width: w, height: h });
-            }
-            scheduleConnectorRedraw(tabKey);
-        });
-        return nextFs;
-    }
-
-    function extractAioCleanSymbol(rawData = {}) {
-        let s = String(rawData.symbolCode || rawData.symbol || rawData.scriptName || rawData.contractLabel || rawData.script || '').toUpperCase().trim();
-        if (s.includes(':')) s = s.slice(s.lastIndexOf(':') + 1).trim();
-        s = s.replace(/\([^)]*\)/g, ' ');
-        s = s.replace(/\b\d{4}-\d{2}-\d{2}\b/g, ' ');
-        s = s.replace(/\b\d{1,2}[A-Z]{3}\d{2,4}\b/g, ' ');
-        s = s.replace(/\b\d+(?:\.\d+)?\s*(?:CE|PE|CALL|PUT)\b/g, ' ');
-        s = s.replace(/\b(?:CE|PE|CALL|PUT|FUT|OPT)\b/g, ' ');
-        s = s.replace(/\s+/g, ' ').trim();
-        return s;
-    }
-
-    async function openFullscreenForSignal(rawData = {}, opts = {}) {
-        const rawMod = String(rawData.aioModule || rawData.module || rawData.tabId || '').toUpperCase().trim();
-        const rawSym = extractAioCleanSymbol(rawData);
-        let tab = 'index';
-        if (rawMod === 'MCX' || rawSym.includes('GOLD') || rawSym.includes('SILVER')) {
-            tab = 'mcx';
-        } else if (rawMod === 'NSE') {
-            tab = 'nse';
-        } else if (rawMod === 'INDEX' || rawSym.includes('NIFTY') || rawSym.includes('SENSEX') || rawSym.includes('BANK')) {
-            tab = 'index';
-        } else if (rawSym) {
-            const firstTok = rawSym.replace(/\.NS$|\.BO$/i, '').split(/\s+/)[0];
-            const matchNse = NSE_UNIVERSE.find(n => firstTok === n.symbol || rawSym.startsWith(n.symbol));
-            if (matchNse) tab = 'nse';
-        }
-
-        if (rawData && (rawData.sigId || rawData.signalId || rawData.id)) {
-            ingestExternalSignal(rawData, { skipNotifLog: true });
-        }
-
-        const lookupId = String(rawData.signalId || rawData.sigId || rawData.id || '').trim();
-        const matchedSig = (lookupId && state.signalsById.get(lookupId)) || null;
-
-        window.__aioReturnToNotificationOnExit = false;
-
-        if (tab === 'mcx') {
-            const targetSym = rawSym.includes('SILVER') ? 'SILVERM' : 'GOLDM';
-            state.mcxSym = targetSym;
-            state.cardHidden.mcx = false;
-            state.cardMinimized.mcx = false;
-            syncSegButtons('[data-aio-mcx-sym]', targetSym);
-            switchTab('mcx', { skipReturn: true });
-            await renderMcxTab(false);
-            if (matchedSig && !state.activeSignalByTab.mcx) {
-                renderFloatingCard('mcx', matchedSig);
-            }
-            if (opts.returnToNotification) window.__aioReturnToNotificationOnExit = true;
-            toggleStageFullscreen('mcx', true);
-            return true;
-        }
-        if (tab === 'index') {
-            const targetSym = rawSym.includes('SENSEX') ? 'SENSEX' : (rawSym.includes('BANK') ? 'BANKNIFTY' : 'NIFTY');
-            state.indexSym = targetSym;
-            state.cardHidden.index = false;
-            state.cardMinimized.index = false;
-            syncSegButtons('[data-aio-idx-sym]', targetSym);
-            switchTab('index', { skipReturn: true });
-            await renderIndexTab(false);
-            if (matchedSig && !state.activeSignalByTab.index) {
-                renderFloatingCard('index', matchedSig);
-            }
-            if (opts.returnToNotification) window.__aioReturnToNotificationOnExit = true;
-            toggleStageFullscreen('index', true);
-            return true;
-        }
-        // NSE Stock
-        const cleanStock = rawSym.replace(/\.NS$|\.BO$/i, '').split(/\s+/)[0] || state.nseSym;
-        state.cardHidden.nse = false;
-        state.cardMinimized.nse = false;
-        switchTab('nse', { skipReturn: true });
-        if (opts.returnToNotification) window.__aioReturnToNotificationOnExit = true;
-        openNseFullscreenChart(cleanStock);
-        return true;
-    }
-
-    function switchTab(tabKey, opts = {}) {
+    function switchTab(tabKey) {
         const valid = ['mcx', 'index', 'nse', 'log'].includes(tabKey) ? tabKey : 'mcx';
         if (valid !== 'nse' && state.nseModalOpen) {
-            closeNseFullscreenChart({ skipReturn: Boolean(opts.skipReturn) });
+            closeNseFullscreenChart();
         }
-        if (valid !== 'mcx' && state.stageFs.mcx) toggleStageFullscreen('mcx', false, { skipReturn: Boolean(opts.skipReturn) });
-        if (valid !== 'index' && state.stageFs.index) toggleStageFullscreen('index', false, { skipReturn: Boolean(opts.skipReturn) });
         state.activeTab = valid;
 
         document.querySelectorAll('.aio-tab-btn[data-aio-tab]').forEach(btn => {
@@ -3248,75 +2457,18 @@
         document.getElementById('aio-nse-refresh-btn')?.addEventListener('click', () => renderNseTab(true));
         document.getElementById('aio-nse-fs-refresh-btn')?.addEventListener('click', () => renderNseFullscreenChartContent(true));
         document.getElementById('aio-nse-modal-close-btn')?.addEventListener('click', () => closeNseFullscreenChart());
-        document.querySelectorAll('[data-aio-fs-toggle]').forEach(btn => {
-            btn.addEventListener('click', () => {
-                const k = btn.getAttribute('data-aio-fs-toggle');
-                if (k) toggleStageFullscreen(k);
-            });
-        });
-
         window.addEventListener('keydown', (e) => {
-            if (e.key === 'Escape') {
-                if (state.nseModalOpen) closeNseFullscreenChart();
-                if (state.stageFs.mcx) toggleStageFullscreen('mcx', false);
-                if (state.stageFs.index) toggleStageFullscreen('index', false);
+            if (e.key === 'Escape' && state.nseModalOpen) {
+                closeNseFullscreenChart();
+            } else if (e.key === 'Escape' && window.__aioReturnToNotificationOnExit) {
+                const aioPanel = document.getElementById('all-in-one-tab-content');
+                if (aioPanel && !aioPanel.classList.contains('hidden')) {
+                    window.__aioReturnToNotificationOnExit = false;
+                    const tabNotif = document.getElementById('tab-notification-msg');
+                    if (tabNotif) tabNotif.click();
+                }
             }
         });
-
-        // All-in-One Indicator Visibility Controls (Eye Toggle + Indicator Popover)
-        document.querySelectorAll('[data-aio-ind-eye]').forEach(btn => {
-            btn.addEventListener('click', (e) => {
-                e.stopPropagation();
-                state.indicatorVis.showLines = !state.indicatorVis.showLines;
-                applyAllAioIndicatorVisibility();
-            });
-        });
-        document.querySelectorAll('[data-aio-ind-toggle]').forEach(btn => {
-            btn.addEventListener('click', (e) => {
-                e.stopPropagation();
-                const tabKey = btn.getAttribute('data-aio-ind-toggle');
-                if (tabKey) toggleAioIndPopover(tabKey);
-            });
-        });
-        document.querySelectorAll('.aio-ind-popover').forEach(pop => {
-            pop.addEventListener('click', (e) => e.stopPropagation());
-            pop.querySelector('.aio-ind-pop-close')?.addEventListener('click', () => {
-                pop.classList.add('hidden');
-            });
-            pop.querySelector('.aio-ind-vis-master')?.addEventListener('change', (e) => {
-                state.indicatorVis.showLines = Boolean(e.target.checked);
-                applyAllAioIndicatorVisibility();
-            });
-            pop.querySelectorAll('input[data-aio-ind-key]').forEach(cb => {
-                cb.addEventListener('change', () => {
-                    const key = cb.getAttribute('data-aio-ind-key');
-                    if (!key) return;
-                    state.indicatorVis[key] = Boolean(cb.checked);
-                    if (cb.checked && !state.indicatorVis.showLines) {
-                        state.indicatorVis.showLines = true;
-                    }
-                    applyAllAioIndicatorVisibility();
-                });
-            });
-            pop.querySelector('.aio-ind-all-on')?.addEventListener('click', () => {
-                state.indicatorVis.showLines = true;
-                state.indicatorVis.bb = true;
-                state.indicatorVis.vwap = true;
-                state.indicatorVis.ema921 = true;
-                state.indicatorVis.supertrend = true;
-                state.indicatorVis.pivots = true;
-                applyAllAioIndicatorVisibility();
-            });
-            pop.querySelector('.aio-ind-clean')?.addEventListener('click', () => {
-                state.indicatorVis.showLines = false;
-                applyAllAioIndicatorVisibility();
-            });
-        });
-        document.addEventListener('click', (e) => {
-            if (e.target.closest('.aio-ind-popover, [data-aio-ind-toggle]')) return;
-            document.querySelectorAll('.aio-ind-popover').forEach(p => p.classList.add('hidden'));
-        });
-        syncAioIndicatorVisUi();
 
         // Restore Floating Signal Window buttons
         document.querySelectorAll('[data-aio-restore-card]').forEach(btn => {
@@ -3363,16 +2515,11 @@
         updateTabCounts();
         switchTab(state.activeTab);
 
-        // 2) Fetch 100% real 5m Yahoo Finance candles for all NSE universe stocks in small batches (never saturate browser 6-conn pool!)
-        for (let i = 0; i < NSE_UNIVERSE.length; i += 3) {
-            const batch = NSE_UNIVERSE.slice(i, i + 3);
-            await Promise.allSettled(batch.map(meta => loadNseStock(meta.symbol, false)));
-            await new Promise(r => setTimeout(r, 40));
-        }
+        // 2) Fetch 100% real 5m Yahoo Finance candles for all NSE universe stocks in parallel (zero synthetic candles!)
+        await Promise.allSettled(NSE_UNIVERSE.map(meta => loadNseStock(meta.symbol, false)));
         state.nseLoading = false;
 
         updateTabCounts();
-        syncAllSignalsToNotifLog();
         if (state.activeTab === 'nse') {
             renderNseScreenerTable();
             if (state.nseModalOpen) await renderNseFullscreenChartContent(false);
@@ -3381,38 +2528,23 @@
         }
     }
 
-    let bootstrapped = false;
-    function ensureBootstrapped() {
-        if (bootstrapped) return;
-        const appEl = document.getElementById('main-app') || document.getElementById('app-container');
-        const isLoggedIn = (() => { try { return sessionStorage.getItem('isLoggedIn') === 'true'; } catch (_) { return false; } })();
-        if (!isLoggedIn && appEl && appEl.classList.contains('hidden')) return;
-        bootstrapped = true;
-        bootstrapAllModules();
-    }
-
     function init() {
-        if (state.initialized) {
-            ensureBootstrapped();
-            return;
-        }
+        if (state.initialized) return;
         const shell = document.getElementById('all-in-one-tab-content');
         if (!shell) return;
         state.initialized = true;
 
         loadPersistedPrefs();
         loadLockedSignalsStore();
-        syncAllSignalsToNotifLog();
         bindGlobalDragListeners();
         bindUiControls();
-        ensureBootstrapped();
+        bootstrapAllModules();
 
-        // Re-measure chart & SVG connectors (and start bootstrap) the moment #main-app is revealed after login
+        // Re-measure chart & SVG connectors the moment #main-app is revealed after login
         const appContainer = document.getElementById('main-app') || document.getElementById('app-container');
         if (appContainer && typeof MutationObserver !== 'undefined') {
             const mo = new MutationObserver(() => {
                 if (!appContainer.classList.contains('hidden')) {
-                    ensureBootstrapped();
                     setTimeout(() => onTabShown(), 60);
                 }
             });
@@ -3432,49 +2564,6 @@
             state.pollTimer = window.setInterval(() => {
                 fetchLiveMarketAnchors();
             }, LIVE_POLL_MS);
-        }
-        // Calm 15s 5m candle scan across open segments (batched) so Master Signal Log & NOTIFICATION MSG stay live without stalling UI/network
-        if (!state.candleScanTimer) {
-            state.candleScanTimer = window.setInterval(() => {
-                if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
-                refreshOpenMarketCandlesForSignals();
-            }, 15000);
-        }
-    }
-
-    async function refreshOpenMarketCandlesForSignals() {
-        if (state.candleScanInFlight) return;
-        const mcxOpen = isModuleMarketOpen('MCX', 'GOLDM');
-        const idxOpen = isModuleMarketOpen('INDEX', 'NIFTY');
-        if (!mcxOpen && !idxOpen) return;
-        state.candleScanInFlight = true;
-        try {
-            const taskFactories = [];
-            if (mcxOpen) {
-                taskFactories.push(() => loadMcxInstrument('GOLDM', true));
-                taskFactories.push(() => loadMcxInstrument('SILVERM', true));
-            }
-            if (idxOpen) {
-                taskFactories.push(() => loadIndexInstrument('SENSEX', true));
-                taskFactories.push(() => loadIndexInstrument('NIFTY', true));
-                taskFactories.push(() => loadIndexInstrument('BANKNIFTY', true));
-                for (const meta of NSE_UNIVERSE) {
-                    taskFactories.push(() => loadNseStock(meta.symbol, true));
-                }
-            }
-            for (let i = 0; i < taskFactories.length; i += 3) {
-                const batch = taskFactories.slice(i, i + 3);
-                await Promise.allSettled(batch.map(fn => fn()));
-                await new Promise(r => setTimeout(r, 25));
-            }
-            updateTabCounts();
-            syncAllSignalsToNotifLog();
-            if (state.activeTab === 'mcx') renderMcxTab(false);
-            else if (state.activeTab === 'index') renderIndexTab(false);
-            else if (state.activeTab === 'nse') renderNseScreenerTable();
-            else if (state.activeTab === 'log') renderMasterLog();
-        } finally {
-            state.candleScanInFlight = false;
         }
     }
 
@@ -3501,24 +2590,7 @@
         init,
         onTabShown,
         switchTab,
-        toggleStageFullscreen,
-        openFullscreenForSignal,
         applyLiveMarketStream,
-        ingestExternalSignal,
-        getMasterSignals: () => state.masterSignals,
-        getOptionChainCache: () => state.ocByIndex,
-        getLiveSpot: (symCode) => {
-            const code = String(symCode || '').toUpperCase().trim();
-            if (!code) return null;
-            const mc = state.liveQuoteByKey?.[`MCX:${code}`]?.price;
-            if (Number.isFinite(Number(mc)) && Number(mc) > 0) return Number(mc);
-            const idx = state.liveQuoteByKey?.[`INDEX:${code}`]?.price;
-            if (Number.isFinite(Number(idx)) && Number(idx) > 0) return Number(idx);
-            const candles = state.candlesByKey?.[`NSE:${code}`] || state.candlesByKey?.[`INDEX:${code}`] || state.candlesByKey?.[`MCX:${code}`];
-            const lastClose = candles && candles.length > 0 ? Number(candles[candles.length - 1]?.close) : NaN;
-            return Number.isFinite(lastClose) && lastClose > 0 ? lastClose : null;
-        },
-        syncAllSignalsToNotifLog,
         exportCsv: exportMasterLogCsv,
         getActiveCandles: () => getActiveCandlesForTab(state.activeTab),
         getState: () => ({

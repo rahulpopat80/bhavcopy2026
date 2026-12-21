@@ -6,10 +6,8 @@
     'use strict';
 
     const DEFAULT_SLOW_THRESHOLD_MS = 1500;
-    const PROBE_TIMEOUT_MS = 4500;
-    const PROBE_INTERVAL_MS = 4000;
-    const FAST_CONFIRM_DELAY_MS = 600;
-    const WS_ALIVE_WINDOW_MS = 4500;
+    const PROBE_TIMEOUT_MS = 3000;
+    const PROBE_INTERVAL_MS = 3500;
 
     function evaluateConnectivityHealth(input = {}) {
         const online = input.online !== false;
@@ -88,103 +86,9 @@
         };
     }
 
-    /**
-     * Stabilizes raw probe state using dedicated WebSocket liveness + 2-probe confirmation
-     * so transient 1-probe HTTP queueing spikes (e.g. 1942ms while option-chain/chart requests burst)
-     * do not falsely flash red "SLOW" or "NO SIGNAL".
-     */
-    function resolveStabilizedHealthInput(raw = {}, nowMs = Date.now()) {
-        const online = raw.online !== false;
-        const slowThresholdMs = Number.isFinite(Number(raw.slowThresholdMs)) && Number(raw.slowThresholdMs) > 0
-            ? Number(raw.slowThresholdMs)
-            : DEFAULT_SLOW_THRESHOLD_MS;
-        const wsLastTickAt = Number(raw.wsLastTickAt) || 0;
-        const wsLastPongAt = Number(raw.wsLastPongAt) || 0;
-        const lastWsAt = Math.max(wsLastTickAt, wsLastPongAt);
-        const wsAlive = lastWsAt > 0 && (nowMs - lastWsAt) <= WS_ALIVE_WINDOW_MS;
-        const wsRttMs = Number(raw.wsRttMs);
-        const hasFastWsRtt = wsAlive && Number.isFinite(wsRttMs) && wsRttMs > 0 && wsRttMs < slowThresholdMs;
-
-        const lastGoodAt = Number(raw.lastHealthyAt) || 0;
-        const lastHealthyRtt = Number.isFinite(Number(raw.lastHealthyRttMs)) && Number(raw.lastHealthyRttMs) > 0
-            ? Number(raw.lastHealthyRttMs)
-            : null;
-        const hadRecentGood = lastGoodAt > 0 && (nowMs - lastGoodAt) <= 12000;
-
-        let lastProbeOk = raw.lastProbeOk !== false;
-        let consecutiveFailures = Number(raw.consecutiveFailures) || 0;
-        let lastRttMs = Number.isFinite(Number(raw.lastRttMs)) && Number(raw.lastRttMs) >= 0
-            ? Number(raw.lastRttMs)
-            : null;
-        const consecutiveSlow = Number(raw.consecutiveSlow) || 0;
-
-        if (!online) {
-            return {
-                online: false,
-                lastProbeOk: false,
-                consecutiveFailures,
-                lastRttMs: null,
-                effectiveType: raw.effectiveType || '',
-                connectionRttMs: raw.connectionRttMs,
-                slowThresholdMs,
-                needsFastConfirm: false
-            };
-        }
-
-        let needsFastConfirm = false;
-
-        // If HTTP probe failed/aborted, prefer active WebSocket stream or confirm via second probe before showing NO SIGNAL
-        if (!lastProbeOk || consecutiveFailures >= 1) {
-            if (wsAlive) {
-                lastProbeOk = true;
-                consecutiveFailures = 0;
-                lastRttMs = hasFastWsRtt ? wsRttMs : (lastHealthyRtt ?? null);
-                needsFastConfirm = true;
-            } else if (consecutiveFailures < 2 && hadRecentGood) {
-                lastProbeOk = true;
-                consecutiveFailures = 0;
-                lastRttMs = lastHealthyRtt;
-                needsFastConfirm = true;
-            }
-            return {
-                online: true,
-                lastProbeOk,
-                consecutiveFailures,
-                lastRttMs,
-                effectiveType: raw.effectiveType || '',
-                connectionRttMs: raw.connectionRttMs,
-                slowThresholdMs,
-                needsFastConfirm
-            };
-        }
-
-        // Smooth isolated slow HTTP RTT spikes when WS stream is responsive or previous probe was fast
-        if (lastRttMs != null && lastRttMs >= slowThresholdMs) {
-            if (hasFastWsRtt) {
-                lastRttMs = wsRttMs;
-                needsFastConfirm = true;
-            } else if (consecutiveSlow < 2 && (wsAlive || (lastHealthyRtt != null && hadRecentGood))) {
-                lastRttMs = lastHealthyRtt != null ? lastHealthyRtt : 120;
-                needsFastConfirm = true;
-            }
-        }
-
-        return {
-            online: true,
-            lastProbeOk: true,
-            consecutiveFailures: 0,
-            lastRttMs,
-            effectiveType: raw.effectiveType || '',
-            connectionRttMs: raw.connectionRttMs,
-            slowThresholdMs,
-            needsFastConfirm
-        };
-    }
-
     const exported = {
         DEFAULT_SLOW_THRESHOLD_MS,
-        evaluateConnectivityHealth,
-        resolveStabilizedHealthInput
+        evaluateConnectivityHealth
     };
 
     if (typeof module !== 'undefined' && module.exports) {
@@ -199,20 +103,13 @@
         online: typeof navigator !== 'undefined' ? navigator.onLine !== false : true,
         lastProbeOk: true,
         lastRttMs: null,
-        lastHealthyRttMs: null,
-        lastHealthyAt: 0,
         consecutiveFailures: 0,
-        consecutiveSlow: 0,
-        wsLastTickAt: 0,
-        wsLastPongAt: 0,
-        wsRttMs: null,
         lastEvaluation: evaluateConnectivityHealth({
             online: typeof navigator !== 'undefined' ? navigator.onLine !== false : true,
             lastProbeOk: true
         }),
         probeInFlight: false,
-        timerId: null,
-        confirmTimerId: null
+        timerId: null
     };
 
     function getNetworkInfoSnapshot() {
@@ -257,37 +154,17 @@
         return el;
     }
 
-    function scheduleFastConfirmCheck(delayMs = FAST_CONFIRM_DELAY_MS) {
-        if (state.confirmTimerId) return;
-        state.confirmTimerId = setTimeout(() => {
-            state.confirmTimerId = null;
-            if (document.visibilityState === 'hidden') return;
-            checkNow();
-        }, delayMs);
-    }
-
     function renderBeacon() {
         const netInfo = getNetworkInfoSnapshot();
-        const stabilized = resolveStabilizedHealthInput({
+        const evalRes = evaluateConnectivityHealth({
             online: state.online,
             lastProbeOk: state.lastProbeOk,
             lastRttMs: state.lastRttMs,
-            lastHealthyRttMs: state.lastHealthyRttMs,
-            lastHealthyAt: state.lastHealthyAt,
             consecutiveFailures: state.consecutiveFailures,
-            consecutiveSlow: state.consecutiveSlow,
-            wsLastTickAt: state.wsLastTickAt,
-            wsLastPongAt: state.wsLastPongAt,
-            wsRttMs: state.wsRttMs,
             effectiveType: netInfo.effectiveType,
             connectionRttMs: netInfo.connectionRttMs
         });
-        const evalRes = evaluateConnectivityHealth(stabilized);
         state.lastEvaluation = evalRes;
-
-        if (stabilized.needsFastConfirm) {
-            scheduleFastConfirmCheck();
-        }
 
         const el = ensureBeaconElement();
         if (!el) return evalRes;
@@ -308,33 +185,6 @@
         return evalRes;
     }
 
-    function reportWsTick(tsMs = Date.now()) {
-        state.wsLastTickAt = Number(tsMs) || Date.now();
-        if (state.consecutiveFailures > 0 || state.consecutiveSlow > 0) {
-            state.consecutiveFailures = 0;
-            state.lastProbeOk = true;
-            renderBeacon();
-        }
-    }
-
-    function reportWsPong(msg = {}) {
-        const now = Date.now();
-        state.wsLastPongAt = now;
-        const sentTs = Number(msg?.ts);
-        if (Number.isFinite(sentTs) && sentTs > 0) {
-            const rtt = Math.max(1, Math.min(30000, now - sentTs));
-            state.wsRttMs = rtt;
-            if (rtt < DEFAULT_SLOW_THRESHOLD_MS) {
-                state.lastHealthyRttMs = rtt;
-                state.lastHealthyAt = now;
-                state.consecutiveSlow = 0;
-            }
-        }
-        state.lastProbeOk = true;
-        state.consecutiveFailures = 0;
-        renderBeacon();
-    }
-
     async function checkNow() {
         state.online = typeof navigator !== 'undefined' ? navigator.onLine !== false : true;
         if (!state.online) {
@@ -342,10 +192,6 @@
             state.lastRttMs = null;
             return renderBeacon();
         }
-
-        // Trigger ultra-fast zero-queue WebSocket ping in parallel when stream is open
-        try { window.RfTerminalUI?.pingMarketStream?.(); } catch (_) {}
-
         if (state.probeInFlight) return state.lastEvaluation;
 
         state.probeInFlight = true;
@@ -357,7 +203,6 @@
             const res = await fetch(`/api/health?_t=${Date.now()}`, {
                 method: 'GET',
                 cache: 'no-store',
-                priority: 'high',
                 signal: controller ? controller.signal : undefined
             });
             const end = typeof performance !== 'undefined' && performance.now ? performance.now() : Date.now();
@@ -366,13 +211,6 @@
                 state.lastProbeOk = true;
                 state.consecutiveFailures = 0;
                 state.lastRttMs = rtt;
-                if (rtt < DEFAULT_SLOW_THRESHOLD_MS) {
-                    state.consecutiveSlow = 0;
-                    state.lastHealthyRttMs = rtt;
-                    state.lastHealthyAt = Date.now();
-                } else {
-                    state.consecutiveSlow += 1;
-                }
             } else {
                 state.lastProbeOk = false;
                 state.consecutiveFailures += 1;
@@ -401,24 +239,14 @@
             state.online = false;
             state.lastProbeOk = false;
             state.lastRttMs = null;
-            state.consecutiveSlow = 0;
             renderBeacon();
         });
 
         window.addEventListener('online', () => {
             state.online = true;
             state.consecutiveFailures = 0;
-            state.consecutiveSlow = 0;
             renderBeacon();
             checkNow();
-        });
-
-        document.addEventListener('visibilitychange', () => {
-            if (document.visibilityState === 'visible') {
-                state.consecutiveFailures = 0;
-                state.consecutiveSlow = 0;
-                checkNow();
-            }
         });
 
         document.addEventListener('fullscreenchange', () => {
@@ -445,8 +273,6 @@
     root.RfNetHealth = {
         ...exported,
         checkNow,
-        reportWsTick,
-        reportWsPong,
         getState: () => ({ ...state, evaluation: state.lastEvaluation })
     };
 

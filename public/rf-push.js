@@ -183,27 +183,9 @@
         return headers;
     }
 
-    function notifyToast(msg, type = 'info', clickData = null) {
-        if (clickData && typeof clickData === 'object' && typeof window.appendNotificationMsgLog === 'function') {
-            window.appendNotificationMsgLog(clickData);
-        }
-        let toastMsg = msg;
-        if (clickData && typeof clickData === 'object' && window.RfAiChartsEngine?.parseStructuredNotificationScriptParts) {
-            const parts = window.RfAiChartsEngine.parseStructuredNotificationScriptParts(clickData);
-            if (parts && parts.pipeText) {
-                const resBadge = window.RfAiChartsEngine.formatStandardNotifResultBadge?.(clickData.resultText || clickData.status || clickData.title, clickData);
-                const prefix = (resBadge && resBadge !== 'OPEN') ? `${resBadge.toUpperCase()} · ` : '';
-                const bodyStr = String(clickData.body || '').trim();
-                toastMsg = `${prefix}${parts.pipeText}${bodyStr ? ' — ' + bodyStr : ''}`;
-            }
-        }
+    function notifyToast(msg, type = 'info') {
         if (typeof window.showNotification === 'function') {
-            const el = window.showNotification(toastMsg, type);
-            if (el && clickData && typeof clickData === 'object') {
-                el.style.cursor = 'pointer';
-                el.title = 'Click to open Fullscreen Chart';
-                el.addEventListener('click', () => handleDeepLinkData(clickData));
-            }
+            window.showNotification(msg, type);
         }
     }
 
@@ -217,240 +199,26 @@
         return false;
     }
 
-    const pendingPushSyncQueue = [];
-    let pushSyncFlushTimer = null;
-
-    function isAiDigitalListPayload(data) {
-        if (!data || typeof data !== 'object') return false;
-        if (String(data.tabTarget || '').toLowerCase() === 'ai-digital-list') return true;
-        const src = String(data.source || data.module || '').toLowerCase();
-        return (
-            src.includes('ai_charts') || src.includes('ai charts') ||
-            src.includes('ai_digital') || src.includes('ai digital') ||
-            src.includes('candle_chart') || src.includes('candle chart')
-        );
-    }
-
-    function tryDeliverPushSignalToUi(data) {
-        if (!data || typeof data !== 'object') return true;
-        if (String(data.type || '').toUpperCase() === 'RF_TEST_PUSH') return true;
-        if (isAiDigitalListPayload(data)) {
-            if (typeof window.ingestExternalLedgerSignal === 'function') {
-                window.ingestExternalLedgerSignal(data);
-                return true;
-            }
-            return false;
-        }
-        const mod = String(data.module || '').toUpperCase();
-        if (mod === 'MCX' || mod === 'INDEX' || mod === 'NSE' || String(data.tabTarget || '').toLowerCase() === 'all-in-one') {
-            if (window.RahulAllInOneTerminal && typeof window.RahulAllInOneTerminal.ingestExternalSignal === 'function') {
-                window.RahulAllInOneTerminal.ingestExternalSignal(data);
-                return true;
-            }
-            return false;
-        }
-        return true;
-    }
-
-    function flushPendingPushSyncQueue(attempt = 0) {
-        if (pendingPushSyncQueue.length === 0) return;
-        const remaining = [];
-        for (const item of pendingPushSyncQueue) {
-            const notifLogged = typeof window.appendNotificationMsgLog === 'function'
-                ? (window.appendNotificationMsgLog(item), true)
-                : false;
-            const uiDelivered = tryDeliverPushSignalToUi(item);
-            if (!notifLogged || !uiDelivered) {
-                remaining.push(item);
-            }
-        }
-        pendingPushSyncQueue.length = 0;
-        pendingPushSyncQueue.push(...remaining);
-        if (pendingPushSyncQueue.length > 0 && attempt < 40) {
-            pushSyncFlushTimer = setTimeout(() => flushPendingPushSyncQueue(attempt + 1), 300);
-        }
-    }
-
-    function routeIncomingPushSignalToLogs(data) {
-        if (!data || typeof data !== 'object') return false;
-        const notifLogged = typeof window.appendNotificationMsgLog === 'function'
-            ? (window.appendNotificationMsgLog(data), true)
-            : false;
-        const uiDelivered = tryDeliverPushSignalToUi(data);
-        if (notifLogged && uiDelivered) return true;
-        pendingPushSyncQueue.push(data);
-        if (pendingPushSyncQueue.length > 120) pendingPushSyncQueue.shift();
-        if (!pushSyncFlushTimer) {
-            pushSyncFlushTimer = setTimeout(() => {
-                pushSyncFlushTimer = null;
-                flushPendingPushSyncQueue(0);
-            }, 250);
-        }
-        return false;
-    }
-
-    async function syncRecentServerSignals() {
-        try {
-            await replayCachedSwPushInbox();
-        } catch (_) {}
-        const sess = getCurrentAuthSession();
-        if (!sess || !sess.loggedIn) return;
-        try {
-            const headers = await buildAuthHeaders();
-            const res = await fetch('/api/push/recent-signals', {
-                method: 'GET',
-                headers,
-                cache: 'no-store'
-            });
-            if (!res.ok) return;
-            const json = await res.json();
-            if (json && json.ok && Array.isArray(json.signals)) {
-                // Process oldest-to-newest so newest ends up on top after sorting
-                for (let i = json.signals.length - 1; i >= 0; i--) {
-                    routeIncomingPushSignalToLogs(json.signals[i]);
-                }
-            }
-        } catch (_) {}
-    }
-
-    function detectStockSymbolFallback(sym) {
-        if (typeof window.aidIsStockSymbol === 'function') {
-            return window.aidIsStockSymbol(sym);
-        }
-        const s = String(sym || '').toUpperCase().replace(/\.NS$|\.BO$/i, '').replace(/\s+/g, '').trim();
-        if (!s) return false;
-        return !['NIFTY', 'NIFTY50', 'SENSEX', 'BANKNIFTY', 'GOLD', 'GOLDM', 'SILVER', 'SILVERM', 'FINNIFTY', 'MIDCPNIFTY'].includes(s);
-    }
-
-    function normalizeSourceForAid(rawSrc) {
-        const lower = String(rawSrc || '').toLowerCase();
-        if (lower.includes('candle')) return 'candle_chart_basic';
-        if (lower.includes('charts')) return 'ai_charts';
-        return 'ai_digital';
-    }
-
-    function launchAidFullscreenWithRetry(data, attempt = 0) {
-        const sym = String(data.symbolCode || data.symbol || data.scriptName || 'NIFTY').trim();
-        const src = normalizeSourceForAid(data.source || data.module);
-        const sigId = String(data.rawSigId || data.sigId || data.signalId || '').trim();
-        const sigSec = Number(data.signalTimeSec || data.candleTime) || 0;
-        const interval = String(data.interval || '5m').toLowerCase();
-        if (typeof window.openAidChartFullscreenForScript === 'function') {
-            window.openAidChartFullscreenForScript(sym, {
-                source: src,
-                sigId,
-                signalTimeSec: sigSec,
-                interval
-            });
-            return true;
-        }
-        if (attempt < 20) {
-            setTimeout(() => launchAidFullscreenWithRetry(data, attempt + 1), 250);
-        }
-        return false;
-    }
-
-    function launchAioFullscreenWithRetry(data, attempt = 0) {
-        const aio = window.RahulAllInOneTerminal;
-        if (aio && typeof aio.openFullscreenForSignal === 'function') {
-            aio.openFullscreenForSignal(data);
-            return true;
-        }
-        if (attempt < 20) {
-            setTimeout(() => launchAioFullscreenWithRetry(data, attempt + 1), 250);
-        }
-        return false;
-    }
-
     function handleDeepLinkData(data) {
         if (!data || typeof data !== 'object') return;
-        routeIncomingPushSignalToLogs(data);
-        const openFs = String(data.openFs ?? '1') !== '0';
-
-        if (isAiDigitalListPayload(data)) {
-            const symForCat = String(data.symbolCode || data.symbol || data.scriptName || '');
-            const isStock = detectStockSymbolFallback(symForCat);
-            if (typeof window.setAidListCategory === 'function') {
-                window.setAidListCategory(isStock ? 'stocks' : 'indices', { skipAutoScan: true, skipPaneSync: true });
-            }
-            const listTabBtn = document.getElementById('tab-ai-digital-list');
-            if (listTabBtn) listTabBtn.click();
-            if (typeof window.renderAiDigitalListTable === 'function') {
-                window.renderAiDigitalListTable({ skipAutoScan: true, skipPaneSync: true });
-            }
-            if (openFs && symForCat) {
-                launchAidFullscreenWithRetry(data, 0);
-            }
-            return;
-        }
-
         const tabId = String(data.tabId || '').toLowerCase();
         const aioTabBtn = document.getElementById('tab-all-in-one');
         if (aioTabBtn) aioTabBtn.click();
-        if (openFs && (data.symbolCode || data.symbol || ['mcx', 'index', 'nse'].includes(tabId))) {
-            launchAioFullscreenWithRetry(data, 0);
-            return;
-        }
         if (window.RahulAllInOneTerminal && typeof window.RahulAllInOneTerminal.switchTab === 'function') {
             const validTab = ['mcx', 'index', 'nse', 'log'].includes(tabId) ? tabId : 'log';
             window.RahulAllInOneTerminal.switchTab(validTab);
         }
     }
 
-    async function replayCachedSwPushInbox() {
-        if (typeof caches === 'undefined') return null;
-        let pendingClick = null;
+    function applyInitialDeepLinkFromUrl() {
         try {
-            const cache = await caches.open('rf-push-inbox-v1');
-            const inboxResp = await cache.match('/_rf_push_inbox.json');
-            if (inboxResp) {
-                const list = await inboxResp.json();
-                if (Array.isArray(list)) {
-                    for (let i = list.length - 1; i >= 0; i--) {
-                        routeIncomingPushSignalToLogs(list[i]);
-                    }
-                }
-            }
-            const clickResp = await cache.match('/_rf_last_click.json');
-            if (clickResp) {
-                pendingClick = await clickResp.json();
-                await cache.delete('/_rf_last_click.json');
-            }
-        } catch (_) {}
-        return pendingClick;
-    }
-
-    async function applyInitialDeepLinkFromUrl() {
-        try {
-            const cachedClick = await replayCachedSwPushInbox();
             const params = new URLSearchParams(window.location.search);
             const tab = params.get('tab');
             const aioTab = params.get('aioTab');
-            if (tab === 'ai-digital-list') {
+            if (tab === 'all-in-one' && aioTab) {
                 setTimeout(() => {
-                    handleDeepLinkData({
-                        ...(cachedClick || {}),
-                        tabTarget: 'ai-digital-list',
-                        source: params.get('src') || cachedClick?.source || 'ai_charts',
-                        symbolCode: params.get('sym') || cachedClick?.symbolCode || '',
-                        openFs: params.get('openFs') || cachedClick?.openFs || '1',
-                        sigId: params.get('sigId') || cachedClick?.sigId || '',
-                        signalTimeSec: params.get('sigSec') || cachedClick?.signalTimeSec || '',
-                        interval: params.get('tf') || cachedClick?.interval || '5m'
-                    });
+                    handleDeepLinkData({ tabId: aioTab, symbolCode: params.get('sym') || '' });
                 }, 450);
-            } else if (tab === 'all-in-one' && aioTab) {
-                setTimeout(() => {
-                    handleDeepLinkData({
-                        ...(cachedClick || {}),
-                        tabId: aioTab,
-                        symbolCode: params.get('sym') || cachedClick?.symbolCode || '',
-                        sigId: params.get('sigId') || cachedClick?.sigId || '',
-                        openFs: params.get('openFs') || cachedClick?.openFs || '1'
-                    });
-                }, 450);
-            } else if (cachedClick) {
-                setTimeout(() => handleDeepLinkData(cachedClick), 450);
             }
         } catch (_) {}
     }
@@ -503,11 +271,9 @@
                     const data = payload?.data || {};
                     const title = String(notif.title || data.title || 'Rahul Finance Alert');
                     const body = String(notif.body || data.body || '');
-                    const enrichedData = { ...data, title, body };
-                    routeIncomingPushSignalToLogs(enrichedData);
                     const dedupeKey = String(data.tag || data.signalId || `${title}|${body}`);
                     if (isDuplicateRecentAlert(dedupeKey)) return;
-                    notifyToast(`${title}${body ? ' — ' + body : ''}`, 'success', enrichedData);
+                    notifyToast(`${title}${body ? ' — ' + body : ''}`, 'success');
                 });
                 return pushState.messaging;
             }
@@ -764,7 +530,6 @@
     async function handleSignIn(session) {
         if (!session || !session.loggedIn) return;
         await fetchPushConfig();
-        syncRecentServerSignals();
         if (readFcmDisabledPref()) {
             pushState.fcmDisabled = true;
             updatePushUi();
@@ -779,9 +544,6 @@
 
     async function relayLiveSignal(signal, eventType = 'NEW') {
         if (!signal || !signal.id) return;
-        if (typeof window.appendNotificationMsgLog === 'function') {
-            window.appendNotificationMsgLog({ ...signal, eventType });
-        }
         const sess = getCurrentAuthSession();
         if (!sess || !sess.loggedIn) return;
         try {
@@ -922,15 +684,9 @@
             navigator.serviceWorker.addEventListener('message', (event) => {
                 const msg = event.data || {};
                 if (msg.type === 'RF_PUSH_RECEIVED') {
-                    const mergedPayload = {
-                        ...(msg.data || {}),
-                        title: String(msg.title || msg.data?.title || ''),
-                        body: String(msg.body || msg.data?.body || '')
-                    };
-                    routeIncomingPushSignalToLogs(mergedPayload);
-                    const dedupeKey = String(mergedPayload.tag || mergedPayload.signalId || `${mergedPayload.title}|${mergedPayload.body}`);
+                    const dedupeKey = String(msg.data?.tag || msg.data?.signalId || `${msg.title}|${msg.body}`);
                     if (!isDuplicateRecentAlert(dedupeKey)) {
-                        notifyToast(`${mergedPayload.title}${mergedPayload.body ? ' — ' + mergedPayload.body : ''}`, 'success', mergedPayload);
+                        notifyToast(`${msg.title}${msg.body ? ' — ' + msg.body : ''}`, 'success');
                     }
                 } else if (msg.type === 'RF_PUSH_NOTIFICATION_CLICK') {
                     handleDeepLinkData(msg.data || {});
@@ -954,19 +710,9 @@
         updatePushUi();
 
         const sess = getCurrentAuthSession();
-        if (sess && sess.loggedIn) {
-            syncRecentServerSignals();
-            if (!pushState.fcmDisabled && pushState.supported && Notification.permission === 'granted') {
-                obtainAndRegisterToken({ promptPermission: false });
-            }
+        if (sess && sess.loggedIn && !pushState.fcmDisabled && pushState.supported && Notification.permission === 'granted') {
+            obtainAndRegisterToken({ promptPermission: false });
         }
-
-        document.addEventListener('visibilitychange', () => {
-            if (!document.hidden) {
-                syncRecentServerSignals();
-            }
-        });
-        window.setInterval(syncRecentServerSignals, 4 * 1000);
 
         applyInitialDeepLinkFromUrl();
     }
@@ -979,10 +725,6 @@
         isFcmEnabled: () => !readFcmDisabledPref(),
         sendTestNotification,
         relayLiveSignal,
-        routeIncomingPushSignalToLogs,
-        handleDeepLinkData,
-        syncRecentServerSignals,
-        replayCachedSwPushInbox,
         handleSignIn,
         handleSignOut,
         refreshStatus: async () => {

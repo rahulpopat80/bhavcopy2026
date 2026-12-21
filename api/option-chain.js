@@ -97,7 +97,6 @@ const stockSlugCache = new Map([
 // Short-lived per-symbol/expiry/mode micro-cache + in-flight deduplication
 const chainCache = new Map();
 const chainInFlight = new Map();
-const lastGoodBySym = new Map();
 
 // Cached Yahoo Finance Session (Cookie + Crumb)
 let yahooSession = { cookie: '', crumb: '', ts: 0 };
@@ -360,7 +359,7 @@ async function resolveGrowwStockSlug(symbol) {
     return info;
 }
 
-async function fetchGrowwOptionChain(symbol, requestedExpiry, fullChain = false, _rolloverGuard = false, _retryGuard = false) {
+async function fetchGrowwOptionChain(symbol, requestedExpiry, fullChain = false, _rolloverGuard = false) {
     const cleanSym = String(symbol || 'NIFTY').trim().toUpperCase();
     const isIndex = Boolean(GROWW_INDEX_SLUGS[cleanSym]);
     let slug = GROWW_INDEX_SLUGS[cleanSym];
@@ -388,20 +387,11 @@ async function fetchGrowwOptionChain(symbol, requestedExpiry, fullChain = false,
     const legacyOcUrl = `https://groww.in/v1/api/option_chain_service/v1/option_chain/${encodeURIComponent(slug)}${expiryQuery}`;
     const headers = { 'User-Agent': UA, 'Accept': 'application/json' };
 
-    const fetchOcJson = async (url) => {
-        try {
-            const r = await fetchWithTimeout(url, { headers });
-            if (!r.ok) return null;
-            return await r.json();
-        } catch (_) {
-            return null;
-        }
-    };
-
-    const [ocPrimarySettled, spotRes] = await Promise.allSettled([
-        fetchOcJson(ocUrl),
+    const [ocResRaw, spotRes] = await Promise.allSettled([
+        fetchWithTimeout(ocUrl, { headers }).then(async r => (r.ok ? r : fetchWithTimeout(legacyOcUrl, { headers }))),
         spotUrl ? fetchWithTimeout(spotUrl, { headers }) : Promise.reject(new Error('No spot URL'))
     ]);
+    const ocRes = ocResRaw;
 
     let spotPrice = null;
     let spotChange = null;
@@ -413,24 +403,7 @@ async function fetchGrowwOptionChain(symbol, requestedExpiry, fullChain = false,
         spotChangePct = spotJson.dayChangePerc !== undefined ? Number(spotJson.dayChangePerc) : null;
     }
 
-    let ocJson = ocPrimarySettled.status === 'fulfilled' ? ocPrimarySettled.value : null;
-    if (!ocJson || !Array.isArray(ocJson?.optionChain?.optionChains) || ocJson.optionChain.optionChains.length === 0) {
-        const legacyJson = await fetchOcJson(legacyOcUrl);
-        if (legacyJson && Array.isArray(legacyJson?.optionChain?.optionChains) && legacyJson.optionChain.optionChains.length > 0) {
-            ocJson = legacyJson;
-        } else if (!ocJson && legacyJson) {
-            ocJson = legacyJson;
-        }
-    }
-
-    if (!ocJson) {
-        if (requestedExpiry && !_rolloverGuard) {
-            return fetchGrowwOptionChain(cleanSym, '', fullChain, true, _retryGuard);
-        }
-        if (isIndex && !_retryGuard) {
-            await new Promise(r => setTimeout(r, 250));
-            return fetchGrowwOptionChain(cleanSym, requestedExpiry, fullChain, _rolloverGuard, true);
-        }
+    if (ocRes.status !== 'fulfilled' || !ocRes.value.ok) {
         if (!isIndex) {
             return {
                 symbol: cleanSym,
@@ -453,6 +426,7 @@ async function fetchGrowwOptionChain(symbol, requestedExpiry, fullChain = false,
         throw new Error(`Option chain fetch failed for ${cleanSym}`);
     }
 
+    const ocJson = await ocRes.value.json();
     if (!spotPrice && ocJson?.livePrice) {
         spotPrice = toNum(ocJson.livePrice.ltp ?? ocJson.livePrice.value ?? ocJson.livePrice.close);
         if (spotChange === null && ocJson.livePrice.dayChange !== undefined) spotChange = Number(ocJson.livePrice.dayChange);
@@ -461,15 +435,6 @@ async function fetchGrowwOptionChain(symbol, requestedExpiry, fullChain = false,
     const optionChain = ocJson?.optionChain;
     const rawList = optionChain?.optionChains || [];
     if (rawList.length === 0) {
-        // Stale/holiday/mismatched requested expiry returns HTTP 200 with empty optionChains -> resolve live active expiry
-        if (requestedExpiry && !_rolloverGuard) {
-            return fetchGrowwOptionChain(cleanSym, '', fullChain, true, _retryGuard);
-        }
-        // Transient burst/edge empty response on indices -> retry once cleanly
-        if (isIndex && !_retryGuard) {
-            await new Promise(r => setTimeout(r, 250));
-            return fetchGrowwOptionChain(cleanSym, requestedExpiry, fullChain, _rolloverGuard, true);
-        }
         if (!isIndex) {
             return {
                 symbol: cleanSym,
@@ -552,32 +517,11 @@ async function fetchGrowwOptionChain(symbol, requestedExpiry, fullChain = false,
     const sortedRows = Array.from(strikeMap.values()).sort((a, b) => a.strike - b.strike);
     const { atmStrike, summary, rows } = buildOptionSummaryAndRows(sortedRows, spotPrice, fullChain);
 
-    const firstRawOpt = rawList[0]?.callOption || rawList[0]?.putOption || {};
-    const parsedLotSize = Number(
-        firstRawOpt.marketLot ??
-        firstRawOpt.lotSize ??
-        optionChain?.marketLot ??
-        ocJson?.livePrice?.lotSize ??
-        0
-    );
-    const defaultLotByIdx = {
-        NIFTY: 75,
-        BANKNIFTY: 30,
-        SENSEX: 20,
-        FINNIFTY: 65,
-        MIDCPNIFTY: 120,
-        BANKEX: 30
-    };
-    const lotSize = (Number.isFinite(parsedLotSize) && parsedLotSize > 1)
-        ? Math.round(parsedLotSize)
-        : (defaultLotByIdx[cleanSym] || 0);
-
     return {
         symbol: cleanSym,
         displayName: displayTitle,
         currency: 'INR',
         source: (cleanSym === 'SENSEX' || cleanSym === 'BANKEX') ? 'BSE Live Option Chain Feed' : 'NSE Live Option Chain Feed',
-        lotSize: lotSize || undefined,
         spotPrice: spotPrice || atmStrike,
         spotChange,
         spotChangePct,
@@ -673,7 +617,7 @@ async function fetchBseSensexOptionChain(requestedExpiry, fullChain = false) {
  * directly in INR with official MCX current-month option expiries (e.g. SILVERM 28DEC2026 -> 25JAN2027)
  * and automatic rollover once an expiry completes at 23:30 IST.
  */
-async function fetchGrowwMcxOptionChain(symbol, requestedExpiry, fullChain = false, _rolloverGuard = false, _retryGuard = false) {
+async function fetchGrowwMcxOptionChain(symbol, requestedExpiry, fullChain = false, _rolloverGuard = false) {
     const cleanSym = String(symbol || 'SILVERM').trim().toUpperCase();
     const meta = GROWW_MCX_SLUGS[cleanSym];
     if (!meta) throw new Error(`Unsupported MCX option symbol: ${cleanSym}`);
@@ -690,13 +634,6 @@ async function fetchGrowwMcxOptionChain(symbol, requestedExpiry, fullChain = fal
 
     const res = await fetchWithTimeout(url, { headers }, 6500);
     if (!res.ok) {
-        if (requestedExpiry && !_rolloverGuard && (res.status === 404 || res.status === 400 || res.status === 422)) {
-            return fetchGrowwMcxOptionChain(cleanSym, '', fullChain, true, _retryGuard);
-        }
-        if (!_retryGuard && res.status >= 500) {
-            await new Promise(r => setTimeout(r, 250));
-            return fetchGrowwMcxOptionChain(cleanSym, requestedExpiry, fullChain, _rolloverGuard, true);
-        }
         throw new Error(`MCX option chain HTTP ${res.status} for ${cleanSym}`);
     }
 
@@ -704,13 +641,6 @@ async function fetchGrowwMcxOptionChain(symbol, requestedExpiry, fullChain = fal
     const oc = json?.optionChain || {};
     const contracts = Array.isArray(oc.optionContracts) ? oc.optionContracts : [];
     if (contracts.length === 0) {
-        if (requestedExpiry && !_rolloverGuard) {
-            return fetchGrowwMcxOptionChain(cleanSym, '', fullChain, true, _retryGuard);
-        }
-        if (!_retryGuard) {
-            await new Promise(r => setTimeout(r, 250));
-            return fetchGrowwMcxOptionChain(cleanSym, requestedExpiry, fullChain, _rolloverGuard, true);
-        }
         throw new Error(`Empty MCX option chain for ${cleanSym}`);
     }
 
@@ -899,14 +829,9 @@ async function fetchYahooOptionChain(symbol, requestedExpiry, fullChain = false)
     const spotChangePct = quote.regularMarketChangePercent !== undefined ? Number(quote.regularMarketChangePercent) : null;
 
     const rawDates = Array.isArray(res0.expirationDates) ? res0.expirationDates : [];
-    const parsedExpiries = rawDates.map(ts => new Date(Number(ts) * 1000).toISOString().slice(0, 10));
+    const expiries = rawDates.map(ts => new Date(Number(ts) * 1000).toISOString().slice(0, 10));
     const activeExpTs = Number(opt0.expirationDate || rawDates[0] || 0);
-    const rawActiveExpiry = activeExpTs ? new Date(activeExpTs * 1000).toISOString().slice(0, 10) : (parsedExpiries[0] || '-');
-    const rollover = resolveActiveOptionExpiry(parsedExpiries, rawActiveExpiry, (isGold || isSilver) ? 'MCX' : 'NSE_BSE');
-    const expiries = rollover.activeExpiries.length > 0 ? rollover.activeExpiries : parsedExpiries;
-    const activeExpiry = requestedExpiry && parsedExpiries.includes(requestedExpiry)
-        ? requestedExpiry
-        : (rollover.activeExpiry || expiries[0] || '-');
+    const activeExpiry = activeExpTs ? new Date(activeExpTs * 1000).toISOString().slice(0, 10) : (expiries[0] || '-');
 
     const strikeMap = new Map();
     const ensureRow = (strike) => {
@@ -1142,25 +1067,17 @@ export default async function handler(req, res) {
             chainInFlight.set(cacheKey, promise);
             promise.finally(() => {
                 if (chainInFlight.get(cacheKey) === promise) chainInFlight.delete(cacheKey);
-            }).catch(() => {});
+            });
         }
 
-        const symKey = `${symbolAlias}:${fullChain ? 'full' : 'win'}`;
         const data = await promise;
-        const nowTs = Date.now();
-        chainCache.set(cacheKey, { data, ts: nowTs });
-        if (data && Array.isArray(data.rows) && data.rows.length > 0) {
-            lastGoodBySym.set(symKey, { data, ts: nowTs });
-        }
+        chainCache.set(cacheKey, { data, ts: Date.now() });
         return res.status(200).json(data);
     } catch (err) {
-        const symKey = `${symbolAlias}:${fullChain ? 'full' : 'win'}`;
-        const symFallback = lastGoodBySym.get(symKey);
-        const fallback = cached || (symFallback && (Date.now() - symFallback.ts) < 10 * 60 * 1000 ? symFallback : null);
-        if (fallback) {
-            return res.status(200).json({ ...fallback.data, stale: true });
-        }
         console.warn(`[API /option-chain] Error for ${symbolAlias}:`, err.message);
+        if (cached) {
+            return res.status(200).json({ ...cached.data, stale: true });
+        }
         return res.status(502).json({ error: err.message || 'Option chain unavailable' });
     }
 }

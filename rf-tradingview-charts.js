@@ -861,7 +861,7 @@
                 if (isBullishFlip && isEmaBullish && passesConfluenceAndBreakout(idx, true)) {
                     markers.push({
                         time: sigCandle.time,
-                        position: 'aboveBar',
+                        position: 'belowBar',
                         color: buyColor,
                         shape: 'arrowUp',
                         size: 2,
@@ -962,7 +962,7 @@
             if (isCallDir) {
                 markers.push({
                     time: confCandle.time,
-                    position: 'aboveBar',
+                    position: 'belowBar',
                     color: buyColor,
                     shape: 'arrowUp',
                     size: 2,
@@ -1745,120 +1745,23 @@
                 candleObstacles
             });
 
-            const customPos = stateObj.customStampPosById?.get(String(st.id || ''));
-            if (!placed && !customPos) {
+            if (!placed) {
                 el.style.display = 'none';
                 continue;
             }
 
-            const finalLeft = customPos ? customPos.left : placed.left;
-            const finalTop = customPos ? customPos.top : placed.top;
-
-            placedBoxes.push({ left: finalLeft, top: finalTop, w: cardW, h: cardH });
-            el.style.transform = `translate3d(${Math.round(finalLeft)}px, ${Math.round(finalTop)}px, 0)`;
+            placedBoxes.push({ left: placed.left, top: placed.top, w: cardW, h: cardH });
+            el.style.transform = `translate3d(${placed.left}px, ${placed.top}px, 0)`;
             const innerEl = el.firstElementChild;
-            if (innerEl && placed?.transformOrigin) {
+            if (innerEl && placed.transformOrigin) {
                 innerEl.style.transformOrigin = placed.transformOrigin;
             }
 
-            const edgeBuilder = window.RfAiChartsEngine?.computeOutcomeLeaderConnector;
-            // LINE 1 (ENTRY CANDLE): Always connected dynamically from the moved card's nearest edge to the signal-creation candle
-            const entryLine = typeof edgeBuilder === 'function'
-                ? edgeBuilder({
-                    boxLeft: finalLeft,
-                    boxTop: finalTop,
-                    boxW: cardW,
-                    boxH: cardH,
-                    outX: x,
-                    outHighY: highY,
-                    outLowY: lowY,
-                    outPriceY: entryY,
-                    paneW,
-                    paneH,
-                    clampOffscreen: true
-                })
-                : placed?.line;
-            if (entryLine) {
-                connectors.push({
-                    ...entryLine,
-                    stampId: st.id || '',
-                    color: st.color || (isCall ? '#10b981' : '#ef4444')
-                });
-            }
-
-            // LINE 2 (TARGET / STOP-LOSS CANDLE — or LIVE candle while ACTIVE): Always connected to the card
-            if (typeof edgeBuilder === 'function' && allCandles.length > 0) {
-                const stStatus = String(st.status || 'ACTIVE').toUpperCase();
-                let outBar = null;
-                let outPrice = null;
-                if (Number.isFinite(Number(st.outcomeTime)) && Number(st.outcomeTime) > 1e8) {
-                    outBar = candleMap?.get(Number(st.outcomeTime)) || null;
-                    outPrice = Number.isFinite(Number(st.outcomePrice)) ? Number(st.outcomePrice) : (outBar ? outBar.close : null);
-                } else if (stStatus === 'TARGET_HIT' || stStatus === 'SL_HIT') {
-                    const t1Val = Number(st.t1);
-                    const slVal = Number(st.sl);
-                    for (let ci = 0; ci < allCandles.length; ci++) {
-                        const bc = allCandles[ci];
-                        if (!bc || bc.time <= anchorTime) continue;
-                        if (stStatus === 'TARGET_HIT' && Number.isFinite(t1Val)) {
-                            if ((isCall && bc.high >= t1Val) || (!isCall && bc.low <= t1Val)) {
-                                outBar = bc;
-                                outPrice = t1Val;
-                                break;
-                            }
-                        } else if (stStatus === 'SL_HIT' && Number.isFinite(slVal)) {
-                            if ((isCall && bc.low <= slVal) || (!isCall && bc.high >= slVal)) {
-                                outBar = bc;
-                                outPrice = slVal;
-                                break;
-                            }
-                        }
-                    }
-                    if (!outBar) {
-                        outBar = allCandles[allCandles.length - 1];
-                        outPrice = outBar?.close;
-                    }
-                } else {
-                    const lastC = allCandles[allCandles.length - 1];
-                    if (lastC && lastC.time !== anchorTime) {
-                        outBar = lastC;
-                        outPrice = lastC.close;
-                    }
-                }
-                if (outBar) {
-                    let ox = null;
-                    let ohY = null;
-                    let olY = null;
-                    let opY = null;
-                    try {
-                        ox = ts.timeToCoordinate(outBar.time);
-                        opY = Number.isFinite(outPrice) ? cs.priceToCoordinate(outPrice) : cs.priceToCoordinate(outBar.close);
-                        ohY = cs.priceToCoordinate(outBar.high);
-                        olY = cs.priceToCoordinate(outBar.low);
-                    } catch (_) { ox = null; }
-                    const outConn = edgeBuilder({
-                        boxLeft: finalLeft,
-                        boxTop: finalTop,
-                        boxW: cardW,
-                        boxH: cardH,
-                        outX: ox,
-                        outHighY: ohY,
-                        outLowY: olY,
-                        outPriceY: opY,
-                        entryX: x,
-                        paneW,
-                        paneH,
-                        clampOffscreen: true
-                    });
-                    if (outConn) {
-                        connectors.push({
-                            ...outConn,
-                            stampId: st.id || '',
-                            color: stStatus === 'TARGET_HIT' ? '#22c55e' : (stStatus === 'SL_HIT' ? '#f87171' : '#38bdf8')
-                        });
-                    }
-                }
-            }
+            connectors.push({
+                ...placed.line,
+                stampId: st.id || '',
+                color: st.color || (isCall ? '#10b981' : '#ef4444')
+            });
         }
 
         if (stateObj.leaderSvg) {
@@ -1928,42 +1831,6 @@
                     const groups = stateObj.leaderSvg.querySelectorAll('.rf-leader-group.is-active');
                     groups.forEach(g => g.classList.remove('is-active'));
                 }
-            });
-            el.addEventListener('pointerdown', (ev) => {
-                if (ev.target.closest('button, select, input')) return;
-                ev.preventDefault();
-                ev.stopPropagation();
-                const startX = ev.clientX;
-                const startY = ev.clientY;
-                const saved = stateObj.customStampPosById?.get(sid);
-                const m = (el.style.transform || '').match(/translate3d\(([-\d.]+)px,\s*([-\d.]+)px/);
-                const initLeft = saved ? saved.left : (m ? parseFloat(m[1]) : el.offsetLeft);
-                const initTop = saved ? saved.top : (m ? parseFloat(m[2]) : el.offsetTop);
-                el.classList.add('is-dragging');
-                try { el.setPointerCapture(ev.pointerId); } catch (_) {}
-
-                const onMove = (mEv) => {
-                    const layerW = Math.max(200, stateObj.stampLayer?.clientWidth || stateObj.container?.clientWidth || 600);
-                    const layerH = Math.max(160, stateObj.stampLayer?.clientHeight || stateObj.container?.clientHeight || 380);
-                    const cW = el.offsetWidth || 140;
-                    const cH = el.offsetHeight || 56;
-                    const nextLeft = Math.max(4, Math.min(Math.max(4, layerW - cW - 4), Math.round(initLeft + (mEv.clientX - startX))));
-                    const nextTop = Math.max(4, Math.min(Math.max(4, layerH - cH - 4), Math.round(initTop + (mEv.clientY - startY))));
-                    el.style.transform = `translate3d(${nextLeft}px, ${nextTop}px, 0)`;
-                    if (!stateObj.customStampPosById) stateObj.customStampPosById = new Map();
-                    stateObj.customStampPosById.set(sid, { left: nextLeft, top: nextTop });
-                    scheduleStampReposition(stateObj);
-                };
-                const onUp = () => {
-                    el.classList.remove('is-dragging');
-                    window.removeEventListener('pointermove', onMove);
-                    window.removeEventListener('pointerup', onUp);
-                    window.removeEventListener('pointercancel', onUp);
-                    scheduleStampReposition(stateObj);
-                };
-                window.addEventListener('pointermove', onMove);
-                window.addEventListener('pointerup', onUp);
-                window.addEventListener('pointercancel', onUp);
             });
             frag.appendChild(el);
             stateObj.stampRecords.push({ stamp: st, el });
@@ -2941,7 +2808,6 @@
 
     window.RfTvCharts = {
         renderOrUpdateMainChart,
-        computeChartAnalysisAndSeries,
         zoomChart,
         isChartHovering,
         destroyTvChart,

@@ -115,7 +115,7 @@ async function runPool(items, concurrency, fn) {
         p.finally(() => {
             const idx = executing.indexOf(p);
             if (idx !== -1) executing.splice(idx, 1);
-        }).catch(() => {});
+        });
     }
     await Promise.allSettled(executing);
 }

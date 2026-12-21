@@ -248,7 +248,7 @@ test('AI DIGITAL emits STRONG CALL (CE) & STRONG PUT (PE) on valid TTM Squeeze b
     assert.equal(buySig.direction, 'BUY');
     assert.equal(buySig.strengthTier, 'STRONG CALL (CE)');
     assert.ok(buySig.tgt1 > buySig.entry && buySig.tgt2 >= buySig.tgt1);
-    assert.ok(buySig.sl1 < buySig.entry && buySig.sl2 === buySig.sl1);
+    assert.ok(buySig.sl1 < buySig.entry && buySig.sl2 < buySig.sl1);
     assert.ok(buySig.reasons.some(r => r.includes('ATR SL')));
 
     const bearCandles = makeSqueezeBreakoutCandles({ base: 24500, step: 30, dir: -1, baseVol: 1400, breakoutVol: 3500 });
@@ -264,7 +264,7 @@ test('AI DIGITAL emits STRONG CALL (CE) & STRONG PUT (PE) on valid TTM Squeeze b
     assert.equal(sellSig.direction, 'SELL');
     assert.equal(sellSig.strengthTier, 'STRONG PUT (PE)');
     assert.ok(sellSig.tgt1 < sellSig.entry && sellSig.tgt2 <= sellSig.tgt1);
-    assert.ok(sellSig.sl1 > sellSig.entry && sellSig.sl2 === sellSig.sl1);
+    assert.ok(sellSig.sl1 > sellSig.entry && sellSig.sl2 > sellSig.sl1);
 });
 
 test('Silver Mini (SILVERM_INR) and Gold Mini (GOLDM_INR) strictly enforce Volume Spike >= 1.5x average of previous 10 candles', () => {
@@ -346,8 +346,8 @@ test('computeAiDigitalDynamicSL allocates wider protective ATR(14) Stop Loss for
         decimals: 2
     });
 
-    assert.ok(indexSl.sl1Pts > equitySl.sl1Pts, 'Index dynamic ATR SL should give wider volatility cushion than standard stock');
-    assert.equal(indexSl.sl2Pts, indexSl.sl1Pts, 'Unified single SL sets sl2Pts equal to sl1Pts');
+    assert.ok(indexSl.sl1Pts > equitySl.sl1Pts, 'Index dynamic ATR SL1 should give wider volatility cushion than standard stock');
+    assert.ok(indexSl.sl2Pts >= indexSl.sl1Pts + 20, 'Index SL2 must sit clearly below SL1');
 });
 
 test('AI DIGITAL resolved signals populate outcomeTime/outcomePrice and build valid outcome leader connectors', () => {
@@ -434,8 +434,9 @@ test('AI DIGITAL LIST ledger record matches Suggestion Window formatting (Indian
     assert.equal(rec.tgt2, '₹217.85');
     assert.equal(rec.sl1, '₹138');
     assert.equal(rec.sl2, '₹138');
+    assert.equal(rec.sl, '₹138');
     assert.equal(rec.pointsTargeted, '37–48 pts');
-    assert.equal(rec.resultText, 'Target 2 Achieved');
+    assert.equal(rec.resultText, 'Tgt 2 Hit');
 
     // Verify 0-decimal MCX Gold Mini Indian comma formatting matches Suggestion Window
     const goldPlan = {
@@ -517,7 +518,7 @@ test('mergeAiDigitalLedgerRecords upgrades pre-OC synthetic prices to live OC si
     assert.equal(step1.ledger.length, 2);
     assert.equal(step1.ledger[0].id, 'AID_NIFTY_TODAY', 'Newest signal must come first');
 
-    // Step 2: Once an entry is recorded, incoming refreshes MUST keep Entry/Targets/SL strictly IMMUTABLE (only Live LTP & Result update)!
+    // Step 2: Live OC arrives for NIFTY -> must upgrade ₹200.84 to ₹169.80 even though status is unchanged, with NO duplicate toast
     const liveOcRec = digital.buildAiDigitalLedgerRecord('NIFTY', {
         id: 'AID_NIFTY_TODAY',
         direction: 'BUY',
@@ -533,31 +534,30 @@ test('mergeAiDigitalLedgerRecords upgrades pre-OC synthetic prices to live OC si
         optPts1: 37,
         optPts2: 48,
         optDecimals: 2,
-        liveAtmPrice: 245.50,
         isLiveOc: true,
-        contractLabel: 'NIFTY50 29DEC2026 25800 CE'
+        contractLabel: 'NIFTY 25,800 CE'
     });
 
     const step2 = digital.mergeAiDigitalLedgerRecords(step1.ledger, [liveOcRec], { nowMs });
-    assert.equal(step2.notifications.length, 0, 'Live LTP refresh must not emit duplicate toast');
-    assert.equal(step2.ledger[0].entry, '₹200.80', 'Existing entry price must stay strictly immutable (0.10 rounded)');
-    assert.equal(step2.ledger[0].tgt1, '₹237.40', 'Existing Target 1 must stay strictly immutable');
-    assert.equal(step2.ledger[0].sl1, '₹169', 'Existing single integer SL must stay strictly immutable');
-    assert.equal(step2.ledger[0].liveLtp, 245.5, 'Live LTP must update cleanly on existing row');
+    assert.equal(step2.mutated, true);
+    assert.equal(step2.notifications.length, 0, 'Silent live-OC price upgrade must not emit duplicate toast');
+    assert.equal(step2.ledger[0].entry, '₹169.80');
+    assert.equal(step2.ledger[0].tgt1, '₹206.36');
+    assert.equal(step2.ledger[0].sl1, '₹138');
+    assert.equal(step2.ledger[0].isLiveOc, true);
 
-    // Step 3: Another refresh with different values must STILL keep original Entry/Targets/SL locked!
+    // Step 3: A later pre-OC render (isLiveOc: false) must NEVER downgrade live-OC ₹169.80 back to ₹200.84!
     const step3 = digital.mergeAiDigitalLedgerRecords(step2.ledger, [preOcRec], { nowMs });
-    assert.equal(step3.ledger[0].entry, '₹200.80', 'Entry must stay locked forever once logged');
+    assert.equal(step3.ledger[0].entry, '₹169.80', 'Live OC prices must never be downgraded by pre-OC fallback');
+    assert.equal(step3.ledger[0].isLiveOc, true);
 
-    // Step 4: Older RELIANCE signal resolves to TARGET_HIT -> emits STATUS notification, updates Result ONLY, and stays BELOW newer NIFTY signal!
-    const olderResolved = { ...olderRec, entry: '₹99.99', liveLtp: 71.25, status: 'TARGET_HIT', resultText: 'Target 1 Achieved', badgeClass: 'is-target' };
+    // Step 4: Older RELIANCE signal resolves to TARGET_HIT -> emits STATUS notification, but stays BELOW newer NIFTY signal!
+    const olderResolved = { ...olderRec, status: 'TARGET_HIT', resultText: 'Target 1 Achieved', badgeClass: 'is-target' };
     const step4 = digital.mergeAiDigitalLedgerRecords(step3.ledger, [olderResolved], { nowMs });
     assert.equal(step4.notifications.length, 1);
     assert.equal(step4.notifications[0].type, 'STATUS');
     assert.equal(step4.ledger[0].id, 'AID_NIFTY_TODAY', 'Older signal result update must NOT jump above newer signal');
     assert.equal(step4.ledger[1].id, 'AID_REL_OLD');
-    assert.equal(step4.ledger[1].entry, '₹29.30', 'Entry on resolved row must stay immutable (0.10 rounded)');
-    assert.equal(step4.ledger[1].liveLtp, 71.25, 'Live LTP on resolved row must update');
     assert.equal(step4.ledger[1].resultText, 'Target 1 Achieved');
 });
 
@@ -972,164 +972,5 @@ test('resolveLedgerCallPutMeta returns green up arrow for CALL (CE/BUY) and red 
     assert.equal(callByDir.isPut, false);
     assert.equal(callByDir.arrow, '▲');
 });
-
-test('buildAiDigitalLedgerRecord and mergeAiDigitalLedgerRecords enforce nearest active expiry across all segments and clamp far-month expiries', () => {
-    const { digital, shared } = loadDigitalEngines();
-
-    // 15 Dec 2026 11:00 IST (05:30 UTC)
-    const nowMs = Date.UTC(2026, 11, 15, 5, 30, 0);
-    const sigTime = Math.floor(Date.UTC(2026, 11, 15, 5, 0, 0) / 1000);
-
-    const expectedBySym = [
-        ['SILVERM_INR', 'SILVER MINI', '2026-12-28', '28DEC2026'],
-        ['GOLDM_INR', 'GOLD MINI', '2026-12-29', '29DEC2026'],
-        ['^NSEI', 'NIFTY 50', '2026-12-15', '15DEC2026'],
-        ['^BSESN', 'SENSEX', '2026-12-17', '17DEC2026'],
-        ['^NSEBANK', 'BANK NIFTY', '2026-12-29', '29DEC2026'],
-        ['RELIANCE.NS', 'RELIANCE', '2026-12-29', '29DEC2026']
-    ];
-
-    for (const [rawSym, dispSym, expIso, expTag] of expectedBySym) {
-        assert.equal(shared.resolveCurrentMonthOptionExpiry(null, dispSym, dispSym, nowMs), expIso);
-
-        // Even if a plan leaks far-month 2027-06-30 or 2027-01-05 futures expiry, record MUST clamp to nearest
-        const rec = digital.buildAiDigitalLedgerRecord(rawSym, {
-            id: `AID_EXP_${rawSym}`,
-            direction: 'BUY',
-            signalTime: sigTime,
-            entry: 1000,
-            tgt1: 1050,
-            tgt2: 1090,
-            sl1: 970,
-            sl2: 940,
-            status: 'ACTIVE'
-        }, {
-            optEntry: 150,
-            optTgt1: 185,
-            optTgt2: 210,
-            optSl1: 120,
-            optSl2: 95,
-            optPts1: 35,
-            optPts2: 60,
-            optDecimals: 2,
-            isLiveOc: true,
-            expiry: '2027-06-30',
-            expiryTag: '30JUN2027',
-            contractLabel: `${dispSym} 1,000 CE`
-        }, { nowMs });
-
-        assert.equal(rec.symbol, dispSym);
-        assert.equal(rec.expiry, expIso, `${dispSym} must use nearest expiry ${expIso}`);
-        assert.equal(rec.expiryTag, expTag, `${dispSym} must use nearest expiryTag ${expTag}`);
-    }
-
-    // Legacy cached rows missing expiryTag or polluted with 2027-01-05 must auto-upgrade on merge
-    const cachedSilverNoExpiry = {
-        id: 'AID_LEGACY_SILVERM',
-        symbol: 'SILVER MINI',
-        signalTimeSec: sigTime,
-        dateStr: '15 Dec 2026',
-        timeStr: '10:30 AM',
-        entry: '₹2,100',
-        status: 'ACTIVE'
-    };
-    const cachedGoldBadExpiry = {
-        id: 'AID_LEGACY_GOLDM',
-        symbol: 'GOLD MINI',
-        signalTimeSec: sigTime - 300,
-        dateStr: '15 Dec 2026',
-        timeStr: '10:25 AM',
-        entry: '₹1,850',
-        expiry: '2027-01-05',
-        expiryTag: '05JAN2027',
-        status: 'TARGET_HIT',
-        resultText: 'Target 1 Achieved'
-    };
-
-    const upgraded = digital.mergeAiDigitalLedgerRecords([cachedSilverNoExpiry, cachedGoldBadExpiry], [], { nowMs });
-    assert.equal(upgraded.mutated, true);
-    assert.equal(upgraded.ledger.find(r => r.id === 'AID_LEGACY_SILVERM').expiryTag, '28DEC2026');
-    assert.equal(upgraded.ledger.find(r => r.id === 'AID_LEGACY_GOLDM').expiryTag, '29DEC2026');
-    assert.equal(upgraded.ledger.find(r => r.id === 'AID_LEGACY_GOLDM').expiry, '2026-12-29');
-
-    // After Dec 28/29 pass (30 Dec 2026 11:00 IST), nearest MCX expiry naturally rolls to January 2027
-    const afterDecNowMs = Date.UTC(2026, 11, 30, 5, 30, 0);
-    const silverJan = digital.resolveLedgerNearestExpiryMeta('SILVER MINI', null, null, afterDecNowMs, { strictNearest: true });
-    const goldJan = digital.resolveLedgerNearestExpiryMeta('GOLD MINI', null, null, afterDecNowMs, { strictNearest: true });
-    assert.equal(silverJan.expiryTag, '25JAN2027');
-    assert.equal(goldJan.expiryTag, '26JAN2027');
-});
-
-test('Candle Chart Basic signals emit formatted windows and sync into AI DIGITAL LIST with "Candle Chart Basic" flag alongside AI DIGITAL & AI CHARTS', () => {
-    const { shared, digital } = loadDigitalEngines();
-
-    assert.equal(digital.normalizeLedgerSource('candle_chart_basic'), 'candle_chart_basic');
-    assert.equal(digital.normalizeLedgerSource('Candle Chart Basic'), 'candle_chart_basic');
-    assert.equal(digital.getLedgerSourceLabel('candle_chart_basic'), 'Candle Chart Basic');
-
-    const bullCandles = makeSqueezeBreakoutCandles({ base: 24200, step: 32, dir: 1, baseVol: 1400, breakoutVol: 3600 });
-    const ccbRes = shared.generateCandleChartBasicSignals(bullCandles, {
-        symbol: '^NSEI',
-        interval: '5m',
-        minProfitPts: 50,
-        maxProfitPts: 100
-    });
-    assert.ok(Array.isArray(ccbRes.signals));
-
-    const nowMs = Date.UTC(2026, 11, 15, 7, 30, 0); // 15 Dec 2026 01:00 PM IST
-    const sigTime = Math.floor(Date.UTC(2026, 11, 15, 6, 45, 0) / 1000);
-    const commonPlan = {
-        optEntry: 158.40,
-        optTgt1: 198.40,
-        optTgt2: 218.40,
-        optSl1: 132.40,
-        optSl2: 114.40,
-        optPts1: 40,
-        optPts2: 60,
-        optDecimals: 2,
-        isLiveOc: true,
-        expiry: '2026-12-15',
-        expiryTag: '15DEC2026',
-        contractLabel: 'NIFTY 25,900 CE'
-    };
-
-    const recCcb = digital.buildAiDigitalLedgerRecord('NIFTY', {
-        id: 'CCB_SIG_1215_BUY',
-        direction: 'BUY',
-        signalTime: sigTime,
-        status: 'ACTIVE',
-        possibilityPct: 79
-    }, commonPlan, { source: 'candle_chart_basic', interval: '5m', nowMs });
-
-    const recCharts = digital.buildAiDigitalLedgerRecord('NIFTY', {
-        id: 'AIC_SIG_1215_BUY',
-        direction: 'BUY',
-        signalTime: sigTime,
-        status: 'ACTIVE',
-        possibilityPct: 81
-    }, commonPlan, { source: 'ai_charts', interval: '5m', nowMs });
-
-    const recDigital = digital.buildAiDigitalLedgerRecord('NIFTY', {
-        id: 'AID_SIG_1215_BUY',
-        direction: 'BUY',
-        signalTime: sigTime,
-        status: 'ACTIVE',
-        possibilityPct: 84
-    }, commonPlan, { source: 'ai_digital', interval: '5m', nowMs });
-
-    assert.equal(recCcb.source, 'candle_chart_basic');
-    assert.equal(recCcb.sourceLabel, 'Candle Chart Basic');
-    assert.equal(recCcb.expiryTag, '15DEC2026');
-    assert.equal(recCcb.contractLabel, 'NIFTY50 15DEC2026 25900 CE (Lot = 75)');
-
-    const merged = digital.mergeAiDigitalLedgerRecords([], [recCcb, recCharts, recDigital], { nowMs });
-    assert.equal(merged.ledger.length, 3);
-    assert.equal(merged.notifications.length, 3);
-    assert.deepEqual(
-        Array.from(merged.notifications, n => n.record.source).sort(),
-        ['ai_charts', 'ai_digital', 'candle_chart_basic']
-    );
-});
-
 
 

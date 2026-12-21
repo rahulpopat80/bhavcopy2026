@@ -9,8 +9,6 @@ import { isPriceScaleConsistent, sanitizeCandleSeriesOutliers, resolveInrMetalSc
 
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36';
 const tickMicroCache = new Map();
-const chartMicroCache = new Map();
-const chartInFlight = new Map();
 const prevCloseMetaCache = new Map();
 let nseIndicesCache = { map: null, ts: 0 };
 const mcxExpiryCache = {
@@ -204,31 +202,26 @@ async function fetchYahooFromHosts(targetSym, rangeStr, intervalStr, timeoutMs =
     const buildYahooUrl = (host) =>
         `https://${host}.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(targetSym)}?range=${encodeURIComponent(rangeStr)}&interval=${encodeURIComponent(intervalStr)}&includePrePost=false`;
 
-    let response = null;
-    try {
-        response = await fetchWithTimeout(buildYahooUrl('query1'), {
+    let response = await fetchWithTimeout(buildYahooUrl('query1'), {
+        headers: {
+            'User-Agent': UA,
+            'Accept': 'application/json',
+            'Accept-Language': 'en-US,en;q=0.9',
+            'Referer': 'https://finance.yahoo.com/',
+            'Origin': 'https://finance.yahoo.com',
+        },
+    }, timeoutMs);
+
+    if (!response.ok) {
+        response = await fetchWithTimeout(buildYahooUrl('query2'), {
             headers: {
                 'User-Agent': UA,
                 'Accept': 'application/json',
-                'Accept-Language': 'en-US,en;q=0.9',
                 'Referer': 'https://finance.yahoo.com/',
-                'Origin': 'https://finance.yahoo.com',
             },
         }, timeoutMs);
-    } catch (_) {}
-
-    if (!response || !response.ok) {
-        try {
-            response = await fetchWithTimeout(buildYahooUrl('query2'), {
-                headers: {
-                    'User-Agent': UA,
-                    'Accept': 'application/json',
-                    'Referer': 'https://finance.yahoo.com/',
-                },
-            }, timeoutMs);
-        } catch (_) {}
     }
-    return response || { ok: false, status: 503, json: async () => ({}) };
+    return response;
 }
 
 async function fetchMcxCommodityPrice(commodity) {
@@ -237,21 +230,19 @@ async function fetchMcxCommodityPrice(commodity) {
     const cachedExp = cachedEntry?.expiry || '';
     const cachedSym = cachedEntry?.fetchSym || commodity;
     const tryExpiry = async (sym, exp) => {
-        try {
-            const r = await fetchWithTimeout(
-                `https://priceapi.moneycontrol.com/pricefeed/mcx/commodityfutures/${sym}?expiry=${encodeURIComponent(exp)}&_=${Date.now()}`,
-                { headers: { 'User-Agent': UA, Accept: 'application/json', 'Cache-Control': 'no-cache', Pragma: 'no-cache' } },
-                1800
-            );
-            if (!r.ok) return null;
-            const j = await r.json();
-            const price = toNum(j?.data?.lastPrice);
-            if (j?.code === '200' && Number.isFinite(price) && price > 0) {
-                mcxExpiryCache[commodity] = { expiry: exp, fetchSym: sym, ts: Date.now() };
-                const prev = toNum(j.data.prevClose);
-                return { price, prevClose: Number.isFinite(prev) && prev > 0 ? prev : price, expiry: exp };
-            }
-        } catch (_) {}
+        const r = await fetchWithTimeout(
+            `https://priceapi.moneycontrol.com/pricefeed/mcx/commodityfutures/${sym}?expiry=${encodeURIComponent(exp)}&_=${Date.now()}`,
+            { headers: { 'User-Agent': UA, Accept: 'application/json', 'Cache-Control': 'no-cache', Pragma: 'no-cache' } },
+            1800
+        );
+        if (!r.ok) return null;
+        const j = await r.json();
+        const price = toNum(j?.data?.lastPrice);
+        if (j?.code === '200' && Number.isFinite(price) && price > 0) {
+            mcxExpiryCache[commodity] = { expiry: exp, fetchSym: sym, ts: Date.now() };
+            const prev = toNum(j.data.prevClose);
+            return { price, prevClose: Number.isFinite(prev) && prev > 0 ? prev : price, expiry: exp };
+        }
         return null;
     };
 
@@ -1047,41 +1038,20 @@ export default async function handler(req, res) {
         const snapMetalKey = isGoldMetal ? (isMiniMetal ? 'goldMini' : 'gold') : (isMiniMetal ? 'silverMini' : 'silver');
         const upstreamTarget = isGoldMetal ? 'GC=F' : (isInrMetal ? 'SI=F' : nsSymbol);
         const upstreamRange = rawRange ? String(rawRange).trim() : defaultRange;
-        const chartCacheKey = `${nsSymbol}|${requestedInterval}|${upstreamRange}|${requestedExpiry}`;
-        const chartTtlMs = (requestedInterval === '1y' || requestedInterval === '5y') ? 15000 : 3500;
-        const cachedChart = chartMicroCache.get(chartCacheKey);
-        if (cachedChart && (Date.now() - cachedChart.ts) < chartTtlMs) {
-            return res.status(200).json(cachedChart.payload);
+
+        const [response, mcxRes, liveFxRes, liveSnapRes, fastTickRes] = await Promise.all([
+            fetchYahooFromHosts(upstreamTarget, upstreamRange, upstreamInterval, 6000),
+            isInrMetal ? fetchMcxCommodityPrice(mcxSymbolCode).catch(() => null) : Promise.resolve(null),
+            isInrMetal ? fetchTradingViewUsdInr().catch(() => null) : Promise.resolve(null),
+            isInrMetal ? getLiveMarketSnapshot().catch(() => null) : Promise.resolve(null),
+            !isInrMetal ? fetchFastTickForSymbol(nsSymbol).catch(() => null) : Promise.resolve(null)
+        ]);
+
+        if (!response.ok) {
+            return res.status(response.status).json({ error: `Yahoo Finance returned HTTP ${response.status}` });
         }
 
-        let inFlightPromise = chartInFlight.get(chartCacheKey);
-        if (!inFlightPromise) {
-            inFlightPromise = (async () => {
-                const [response, mcxRes, liveFxRes, liveSnapRes, fastTickRes] = await Promise.all([
-                    fetchYahooFromHosts(upstreamTarget, upstreamRange, upstreamInterval, 6000),
-                    isInrMetal ? fetchMcxCommodityPrice(mcxSymbolCode).catch(() => null) : Promise.resolve(null),
-                    isInrMetal ? fetchTradingViewUsdInr().catch(() => null) : Promise.resolve(null),
-                    isInrMetal ? getLiveMarketSnapshot().catch(() => null) : Promise.resolve(null),
-                    !isInrMetal ? fetchFastTickForSymbol(nsSymbol).catch(() => null) : Promise.resolve(null)
-                ]);
-
-                if (!response.ok) {
-                    return { __httpStatus: response.status, error: `Yahoo Finance returned HTTP ${response.status}` };
-                }
-
-                const data = await response.json();
-                return { __httpStatus: 200, data, mcxRes, liveFxRes, liveSnapRes, fastTickRes };
-            })().finally(() => {
-                chartInFlight.delete(chartCacheKey);
-            });
-            chartInFlight.set(chartCacheKey, inFlightPromise);
-        }
-
-        const fetchedPack = await inFlightPromise;
-        if (fetchedPack.__httpStatus !== 200) {
-            return res.status(fetchedPack.__httpStatus).json({ error: fetchedPack.error });
-        }
-        const { data, mcxRes, liveFxRes, liveSnapRes, fastTickRes } = fetchedPack;
+        const data = await response.json();
         const firstResult = data?.chart?.result?.[0];
         if (firstResult) {
             let candles = extractCleanCandles(firstResult, requestedInterval, upstreamTarget);
@@ -1198,11 +1168,6 @@ export default async function handler(req, res) {
                 ? Math.floor(Date.now() / 1000)
                 : (Number(fastTickRes?.liveTime) || Number(meta.regularMarketTime) || (candles.length > 0 ? candles[candles.length - 1].time : null));
         }
-        if (chartMicroCache.size >= 60) {
-            const oldestKey = chartMicroCache.keys().next().value;
-            if (oldestKey) chartMicroCache.delete(oldestKey);
-        }
-        chartMicroCache.set(chartCacheKey, { ts: Date.now(), payload: data });
         return res.status(200).json(data);
     } catch (error) {
         const status = Number(error?.statusCode);

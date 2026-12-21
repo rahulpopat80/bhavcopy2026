@@ -58,11 +58,6 @@
         });
     }
 
-    function formatOcLabelWithLot(label, sym, ocData = null) {
-        const fn = window.RfOptionLotSize?.appendTag || window.RfAiChartsEngine?.appendLotSizeTag;
-        return typeof fn === 'function' ? fn(label, sym, ocData) : label;
-    }
-
     function ensureSelectHasSymbol(selectEl, symbol, displayName) {
         if (!selectEl || !symbol) return;
         const clean = String(symbol).toUpperCase();
@@ -77,8 +72,7 @@
             }
             const opt = document.createElement('option');
             opt.value = clean;
-            const rawLbl = displayName && displayName !== clean ? `${clean} — ${displayName}` : clean;
-            opt.textContent = formatOcLabelWithLot(rawLbl, clean);
+            opt.textContent = displayName && displayName !== clean ? `${clean} — ${displayName}` : clean;
             customGroup.appendChild(opt);
         }
         selectEl.value = clean;
@@ -114,17 +108,17 @@
                 let html = '';
                 if (indices.length > 0) {
                     html += '<optgroup label="Indices (સૂચકાંક)">';
-                    html += indices.map(i => `<option value="${escapeHtml(i.symbol)}">${escapeHtml(formatOcLabelWithLot(i.name || i.symbol, i.symbol))}</option>`).join('');
+                    html += indices.map(i => `<option value="${escapeHtml(i.symbol)}">${escapeHtml(i.name || i.symbol)}</option>`).join('');
                     html += '</optgroup>';
                 }
                 if (commodities.length > 0) {
                     html += '<optgroup label="Commodities (સોનું / ચાંદી)">';
-                    html += commodities.map(c => `<option value="${escapeHtml(c.symbol)}">${escapeHtml(formatOcLabelWithLot(c.name || c.symbol, c.symbol))}</option>`).join('');
+                    html += commodities.map(c => `<option value="${escapeHtml(c.symbol)}">${escapeHtml(c.name || c.symbol)}</option>`).join('');
                     html += '</optgroup>';
                 }
                 if (stocks.length > 0) {
                     html += '<optgroup label="All F&amp;O Stocks (બધી સ્ક્રિપ્ટ)">';
-                    html += stocks.map(s => `<option value="${escapeHtml(s.symbol)}">${escapeHtml(formatOcLabelWithLot(`${s.symbol} — ${s.name || s.symbol}`, s.symbol))}</option>`).join('');
+                    html += stocks.map(s => `<option value="${escapeHtml(s.symbol)}">${escapeHtml(s.symbol)} — ${escapeHtml(s.name || s.symbol)}</option>`).join('');
                     html += '</optgroup>';
                 }
                 if (html) {
@@ -268,8 +262,7 @@
         if (thCeLtp) thCeLtp.textContent = `LTP (${curSym})`;
         if (thPeLtp) thPeLtp.textContent = `LTP (${curSym})`;
         if (spotLabelEl) {
-            const baseSpotLbl = `${data.displayName || data.symbol || 'SPOT'} PRICE`;
-            spotLabelEl.textContent = formatOcLabelWithLot(baseSpotLbl, data.symbol || ocActiveSymbol, data);
+            spotLabelEl.textContent = `${data.displayName || data.symbol || 'SPOT'} PRICE`;
         }
         if (sourceBadgeEl && data.source) {
             sourceBadgeEl.textContent = data.source;
@@ -416,14 +409,13 @@
 
     function startOcPolling() {
         if (ocPollingTimer) clearInterval(ocPollingTimer);
-        // Live 1-second updates while tab is visible
+        // 2x per 1 second = every 500ms
         ocPollingTimer = setInterval(() => {
             if (!isOcAutoRefresh) return;
-            if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
             const tabContent = document.getElementById('option-chain-tab-content');
             if (!tabContent || tabContent.classList.contains('hidden')) return;
             fetchOptionChainData();
-        }, 1000);
+        }, 500);
     }
 
     window.initOptionChainTab = function() {
