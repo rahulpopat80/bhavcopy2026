@@ -162,31 +162,75 @@ function fmtPrice(val) {
   return Math.round(n).toLocaleString('en-IN');
 }
 
+export function formatNotificationDateTimeIst(tsMs = Date.now()) {
+  const n = Number(tsMs);
+  const safeMs = Number.isFinite(n) && n > 1e10 ? n : (Number.isFinite(n) && n > 1e8 ? n * 1000 : Date.now());
+  const d = new Date(safeMs);
+  const fmt = new Intl.DateTimeFormat('en-GB', {
+    timeZone: 'Asia/Kolkata',
+    year: 'numeric',
+    month: 'short',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: true
+  });
+  const parts = {};
+  for (const p of fmt.formatToParts(d)) parts[p.type] = p.value;
+  const dateLabel = `${parts.day} ${parts.month} ${parts.year}`;
+  const hh = String(parts.hour || '12').padStart(2, '0');
+  const mm = String(parts.minute || '00').padStart(2, '0');
+  const ap = String(parts.dayPeriod || 'AM').toUpperCase();
+  const time12 = `${hh}:${mm} ${ap}`;
+  return {
+    dateLabel,
+    time12,
+    dateTimeLabel: `${dateLabel} · ${time12}`
+  };
+}
+
+export function resolveNotificationSegmentLabel(signal = {}) {
+  const explicit = String(signal.segmentLabel || '').trim();
+  const raw = (explicit || String(signal.module || signal.source || '')).trim().toUpperCase();
+  if (!raw || raw === 'MCX' || raw === 'INDEX' || raw === 'NSE' || raw === 'AIO' || raw === 'TERMINAL' || raw.includes('ALL-IN-ONE') || raw.includes('ALL IN ONE')) {
+    return 'ALL-IN-ONE TERMINAL';
+  }
+  if (raw.includes('CANDLE')) return 'CANDLE CHART BASIC';
+  if (raw.includes('DIGITAL')) return 'AI DIGITAL';
+  if (raw.includes('CHART')) return 'AI CHARTS';
+  return raw;
+}
+
 export function buildSignalPushPayload(signal, eventType = 'NEW', baseUrl = '') {
   const s = signal || {};
   const ev = String(eventType || 'NEW').toUpperCase();
   const script = String(s.scriptName || s.contractLabel || s.symbol || s.symbolCode || 'Signal').trim();
   const mod = String(s.module || s.source || 'TERMINAL').toUpperCase();
+  const segmentLabel = resolveNotificationSegmentLabel(s);
+  const sigTsMs = Number(s.timestampMs) || (Number(s.signalTimeSec) ? Number(s.signalTimeSec) * 1000 : (Number(s.candleTime) ? Number(s.candleTime) * 1000 : (Number(s.signalTime) ? Number(s.signalTime) * 1000 : Date.now())));
+  const { dateLabel, time12, dateTimeLabel } = formatNotificationDateTimeIst(sigTsMs);
   const status = String(s.status || 'RUNNING').toUpperCase();
   const isPut = s.optType === 'PE' || String(s.actionLabel || s.direction || '').toUpperCase().includes('PUT') || String(s.actionLabel || s.direction || '').toUpperCase().includes('SELL') || /\bPE\b/i.test(script);
   const dir = isPut ? 'BUY PUT (PE)' : 'BUY CALL (CE)';
   const lotText = s.lotSize && !/Lot\s*=/i.test(script) ? ` (Lot = ${s.lotSize})` : '';
   const fullScript = `${script}${lotText}`;
 
-  let title = `${dir} : ${fullScript} (${mod})`;
+  let coreTitle = `${dir} : ${fullScript}`;
   let body = `Entry ₹${fmtPrice(s.entry)} · Tgt1 ₹${fmtPrice(s.tgt1)} · Tgt2 ₹${fmtPrice(s.tgt2)} · SL ₹${fmtPrice(s.sl ?? s.sl1)}`;
 
   if (ev === 'STATUS' || status.includes('TGT') || status.includes('SL')) {
     if (status.includes('TGT')) {
-      title = `${status} : ${fullScript} (${mod})`;
-      body = `LTP ₹${fmtPrice(s.liveLtp ?? s.entry)} · Entry ₹${fmtPrice(s.entry)} · ${mod}`;
+      coreTitle = `${status} : ${fullScript}`;
+      body = `LTP ₹${fmtPrice(s.liveLtp ?? s.entry)} · Entry ₹${fmtPrice(s.entry)} · ${segmentLabel}`;
     } else if (status.includes('SL')) {
-      title = `${status} : ${fullScript} (${mod})`;
-      body = `LTP ₹${fmtPrice(s.liveLtp ?? s.entry)} · Entry ₹${fmtPrice(s.entry)} · ${mod}`;
+      coreTitle = `${status} : ${fullScript}`;
+      body = `LTP ₹${fmtPrice(s.liveLtp ?? s.entry)} · Entry ₹${fmtPrice(s.entry)} · ${segmentLabel}`;
     }
   } else if (s.possibilityPct) {
     body += ` · AI ${Math.round(Number(s.possibilityPct))}%`;
   }
+
+  const title = `${dateTimeLabel} | ${segmentLabel}\n${coreTitle}`.slice(0, 180);
 
   const tabParam = s.tabId || (mod === 'MCX' ? 'mcx' : (mod === 'INDEX' ? 'index' : (mod === 'NSE' ? 'nse' : 'log')));
   const symParam = encodeURIComponent(String(s.symbolCode || s.symbol || ''));
@@ -195,7 +239,7 @@ export function buildSignalPushPayload(signal, eventType = 'NEW', baseUrl = '') 
   const tag = `rf-${String(s.id || script).replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 48)}-${ev.toLowerCase()}`;
 
   return {
-    title: title.slice(0, 120),
+    title,
     body: body.slice(0, 220),
     tag,
     url: relLink,
@@ -204,6 +248,10 @@ export function buildSignalPushPayload(signal, eventType = 'NEW', baseUrl = '') 
       eventType: ev,
       signalId: String(s.id || ''),
       module: mod,
+      segmentLabel,
+      dateLabel,
+      time12,
+      dateTimeLabel,
       tabId: String(tabParam),
       symbolCode: String(s.symbolCode || s.symbol || ''),
       scriptName: script,
@@ -215,7 +263,7 @@ export function buildSignalPushPayload(signal, eventType = 'NEW', baseUrl = '') 
       sl1: String(s.sl1 ?? ''),
       url: relLink,
       tag,
-      title: title.slice(0, 120),
+      title,
       body: body.slice(0, 220),
       sentAt: String(Date.now())
     },
@@ -225,7 +273,7 @@ export function buildSignalPushPayload(signal, eventType = 'NEW', baseUrl = '') 
         TTL: '300'
       },
       notification: {
-        title: title.slice(0, 120),
+        title,
         body: body.slice(0, 220),
         icon: '/pwa-192x192.png',
         badge: '/pwa-192x192.png',
@@ -242,7 +290,7 @@ export function buildSignalPushPayload(signal, eventType = 'NEW', baseUrl = '') 
       priority: 'high',
       ttl: 300 * 1000,
       notification: {
-        title: title.slice(0, 120),
+        title,
         body: body.slice(0, 220),
         tag,
         sound: 'default'
@@ -255,7 +303,7 @@ export function buildSignalPushPayload(signal, eventType = 'NEW', baseUrl = '') 
       payload: {
         aps: {
           alert: {
-            title: title.slice(0, 120),
+            title,
             body: body.slice(0, 220)
           },
           sound: 'default'
@@ -913,7 +961,8 @@ export function mountPushRoutes(app) {
       'NEW',
       baseUrl
     );
-    payload.title = 'Rahul Finance — Background Push Active';
+    const nowDt = formatNotificationDateTimeIst(Date.now());
+    payload.title = `${nowDt.dateTimeLabel} | ALL-IN-ONE TERMINAL\nRahul Finance — Background Push Active`;
     payload.body = `Delivered to all signed-in devices at ${nowTime}. Works even when app is closed.`;
     payload.webpush.notification.title = payload.title;
     payload.webpush.notification.body = payload.body;

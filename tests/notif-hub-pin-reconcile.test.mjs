@@ -1,0 +1,463 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import vm from 'node:vm';
+
+function createNotifHubSandbox(initialStorage = new Map()) {
+    const code = fs.readFileSync(path.resolve('rf-notif-hub.js'), 'utf8');
+    const createStubEl = () => ({
+        classList: {
+            add() {},
+            remove() {},
+            toggle() {},
+            contains() { return true; }
+        },
+        dataset: {},
+        style: {},
+        textContent: '',
+        innerHTML: '',
+        disabled: false,
+        checked: false,
+        indeterminate: false,
+        addEventListener() {},
+        removeEventListener() {},
+        querySelector() { return null; },
+        querySelectorAll() { return []; },
+        appendChild() {}
+    });
+
+    const elements = new Map();
+    const doc = {
+        readyState: 'complete',
+        hidden: true,
+        addEventListener() {},
+        removeEventListener() {},
+        getElementById(id) {
+            if (!elements.has(id)) elements.set(id, createStubEl());
+            return elements.get(id);
+        },
+        querySelector() { return null; },
+        querySelectorAll() { return []; },
+        createDocumentFragment() {
+            return { children: [], appendChild(c) { this.children.push(c); } };
+        },
+        createElement() { return createStubEl(); }
+    };
+
+    const intervals = [];
+    const timeouts = [];
+    const sandbox = {
+        window: {},
+        globalThis: {},
+        document: doc,
+        addEventListener() {},
+        removeEventListener() {},
+        localStorage: {
+            get length() { return initialStorage.size; },
+            key: i => Array.from(initialStorage.keys())[i] ?? null,
+            getItem: k => (initialStorage.has(k) ? initialStorage.get(k) : null),
+            setItem: (k, v) => { initialStorage.set(k, String(v)); },
+            removeItem: k => { initialStorage.delete(k); }
+        },
+        fetch: async () => ({ ok: false, json: async () => ({}) }),
+        setInterval: (fn, ms) => { intervals.push({ fn, ms }); return intervals.length; },
+        clearInterval: () => {},
+        setTimeout: (fn, ms) => { timeouts.push({ fn, ms }); return timeouts.length; },
+        clearTimeout: () => {},
+        requestAnimationFrame: fn => { fn(); return 1; },
+        Math,
+        Number,
+        Date,
+        Map,
+        Set,
+        Array,
+        Object,
+        JSON,
+        Intl,
+        console
+    };
+    sandbox.window = sandbox;
+    sandbox.globalThis = sandbox;
+    vm.runInNewContext(code, sandbox);
+    // Run initial init timeout synchronously if queued
+    for (const t of timeouts) {
+        if (typeof t.fn === 'function' && t.ms <= 100) t.fn();
+    }
+    return { hub: sandbox.RfNotifHub, storage: initialStorage };
+}
+
+test('Notification Hub Pin stays checked across updates, SL/TGT transitions, and page reloads until unchecked', () => {
+    const sharedStorage = new Map();
+    const { hub } = createNotifHubSandbox(sharedStorage);
+
+    const oldRec = hub.upsertSignal({
+        id: 'pin_test_1',
+        module: 'AI CHARTS',
+        symbol: 'NIFTY50',
+        side: 'CALL',
+        strike: '25550',
+        expiryTag: '22DEC2026',
+        entry: 120,
+        liveLtp: 124,
+        target1: 145,
+        target2: 170,
+        sl: 98,
+        createdMs: Date.now() - 600000
+    });
+    const newerRec = hub.upsertSignal({
+        id: 'pin_test_2',
+        module: 'AI DIGITAL',
+        symbol: 'BANKNIFTY',
+        side: 'PUT',
+        strike: '63000',
+        expiryTag: '29DEC2026',
+        entry: 220,
+        liveLtp: 225,
+        target1: 260,
+        target2: 300,
+        sl: 185,
+        createdMs: Date.now() - 60000
+    });
+    assert.ok(oldRec && newerRec);
+
+    // Without pin, newer entry should be first
+    assert.equal(hub.getEntries()[0].id, 'pin_test_2');
+
+    // Pin older record -> must jump to index 0
+    hub.setRecordPinned(oldRec, true);
+    assert.equal(hub.getEntries()[0].id, 'pin_test_1');
+    assert.equal(hub.getEntries()[0].pinned, true);
+
+    // Even if re-upserted with pinned: false or settled SL_HIT, pinned lock must keep it checked & in entries at index 0
+    hub.upsertSignal({
+        id: 'pin_test_1',
+        module: 'AI CHARTS',
+        symbol: 'NIFTY50',
+        side: 'CALL',
+        strike: '25550',
+        expiryTag: '22DEC2026',
+        entry: 120,
+        liveLtp: 90,
+        target1: 145,
+        target2: 170,
+        sl: 98,
+        status: 'SL_HIT',
+        optOutcomeConfirmed: true,
+        isLiveOcLtp: true,
+        optTroughLtp: 90,
+        pinned: false,
+        createdMs: Date.now() - 600000
+    });
+    assert.equal(hub.getEntries()[0].id, 'pin_test_1');
+    assert.equal(hub.getEntries()[0].pinned, true);
+
+    // Even a brand new signal arrives later -> pinned entry MUST stay at top
+    hub.upsertSignal({
+        id: 'pin_test_3',
+        module: 'CANDLE CHART BASIC',
+        symbol: 'HDFCBANK',
+        side: 'CALL',
+        strike: '870',
+        expiryTag: '29DEC2026',
+        entry: 15,
+        liveLtp: 16,
+        target1: 22,
+        target2: 28,
+        sl: 11,
+        createdMs: Date.now()
+    });
+    assert.equal(hub.getEntries()[0].id, 'pin_test_1');
+    assert.equal(hub.getEntries()[0].pinned, true);
+
+    // Simulate fresh reload using same localStorage
+    const { hub: reloadedHub } = createNotifHubSandbox(sharedStorage);
+    const reloadedEntries = reloadedHub.getEntries();
+    assert.equal(reloadedEntries[0].id, 'pin_test_1');
+    assert.equal(reloadedEntries[0].pinned, true);
+
+    // Now explicitly uncheck Pin -> must unpin & move settled SL_HIT record out of top/entries
+    reloadedHub.setRecordPinned(reloadedEntries[0], false);
+    assert.equal(reloadedHub.getEntries().some(r => r.id === 'pin_test_1' && r.pinned), false);
+});
+
+test('Notification Hub reconciles false spot-derived Target/SL Hit against actual option prices', () => {
+    const { hub } = createNotifHubSandbox(new Map());
+
+    // Spot hit target, so raw signal claims TGT_2_HIT, yet Live Option LTP (8.35) is far below Tgt 1 (12.54) / Tgt 2 (14.96)
+    const unconfirmed = hub.upsertSignal({
+        id: 'rec_false_hit_1',
+        module: 'CANDLE CHART BASIC',
+        symbol: 'HDFCBANK',
+        side: 'CALL',
+        strike: '870',
+        expiryTag: '29DEC2026',
+        entry: 7.10,
+        liveLtp: 8.35,
+        target1: 12.54,
+        target2: 14.96,
+        sl: 6,
+        status: 'TGT_2_HIT',
+        resultText: 'Tgt 2 Hit',
+        optOutcomeConfirmed: false
+    });
+    assert.equal(unconfirmed.status, 'OPEN');
+    assert.equal(unconfirmed.resultText, 'OPEN');
+    assert.ok(unconfirmed.chancePct > 0 && unconfirmed.chancePct < 100);
+
+    // When live option feed genuinely reaches Target 1 (12.80 >= 12.54), confirm TGT_1_HIT
+    unconfirmed.liveLtp = 12.80;
+    hub.reconcileOptionResultFromPrices(unconfirmed, true);
+    assert.equal(unconfirmed.status, 'TGT_1_HIT');
+    assert.equal(unconfirmed.resultText, 'Tgt 1 Hit');
+    assert.equal(unconfirmed.optOutcomeConfirmed, true);
+    assert.equal(unconfirmed.chancePct, 100);
+
+    // When live option feed genuinely reaches Target 2 (15.10 >= 14.96), confirm TGT_2_HIT
+    unconfirmed.liveLtp = 15.10;
+    hub.reconcileOptionResultFromPrices(unconfirmed, true);
+    assert.equal(unconfirmed.status, 'TGT_2_HIT');
+    assert.equal(unconfirmed.resultText, 'Tgt 2 Hit');
+    assert.equal(unconfirmed.chancePct, 100);
+
+    // Verify false SL Hit when live option LTP is above SL & Entry reverts to OPEN
+    const falseSl = hub.upsertSignal({
+        id: 'rec_false_sl_1',
+        module: 'AI DIGITAL',
+        symbol: 'SBIN',
+        side: 'PUT',
+        strike: '1090',
+        expiryTag: '29DEC2026',
+        entry: 24.5,
+        liveLtp: 26.0,
+        target1: 31.0,
+        target2: 37.0,
+        sl: 19,
+        status: 'SL_HIT',
+        resultText: 'SL Hit',
+        optOutcomeConfirmed: false
+    });
+    assert.equal(falseSl.status, 'OPEN');
+    assert.equal(falseSl.resultText, 'OPEN');
+});
+
+test('AI Digital Engine reconciles unconfirmed spot Target Hit against live option ATM LTP when isLiveOc is true', () => {
+    const sharedCode = fs.readFileSync(path.resolve('ai-charts-engine.js'), 'utf8');
+    const digitalCode = fs.readFileSync(path.resolve('ai-digital-engine.js'), 'utf8');
+    const sandbox = {
+        window: {},
+        globalThis: {},
+        Math, Number, Date, Map, Set, Array, Object, JSON
+    };
+    sandbox.window = sandbox;
+    sandbox.globalThis = sandbox;
+    vm.runInNewContext(sharedCode, sandbox);
+    vm.runInNewContext(digitalCode, sandbox);
+
+    const eng = sandbox.RfAiDigitalEngine;
+    const plan = {
+        entry: '₹100.00',
+        sl: '₹82',
+        tgt1: '₹128.00',
+        tgt2: '₹156.00',
+        tgt1Pts: 28,
+        tgt2Pts: 56,
+        pointsTargeted: '1000',
+        contractLabel: '22DEC2026 25550 CE',
+        optStrike: 25550,
+        optType: 'CE',
+        optDecimals: 2,
+        expiryTag: '22DEC2026',
+        isLiveOc: true,
+        liveAtmPrice: 108.5
+    };
+    // Spot signal passed its spot target, so signal.status is TARGET_HIT,
+    // but live option LTP (108.5) has NOT reached option tgt1 (128.0).
+    const rec = eng.buildAiDigitalLedgerRecord({
+        symbol: 'NIFTY',
+        category: 'index',
+        direction: 'BUY',
+        interval: '5m',
+        sigId: 'sig_opt_recon_1',
+        signalTimeSec: 1710000000,
+        status: 'TARGET_HIT',
+        entry: 25500,
+        sl: 25440,
+        tgt1: 25560,
+        tgt2: 25620,
+        possibilityPct: 100
+    }, plan);
+
+    assert.equal(rec.status, 'ACTIVE');
+    assert.equal(rec.resultText, 'OPEN');
+    assert.equal(rec.optOutcomeConfirmed, false);
+    assert.ok(rec.possibilityPct > 0 && rec.possibilityPct < 100);
+});
+
+test('Notification Hub prevents stale ledger snapshot (12.48) from overwriting live strike LTP (25.90)', () => {
+    const sharedStorage = new Map();
+    const staleLedger = [
+        {
+            id: 'aid_sbin_1090_pe',
+            symbol: 'SBIN',
+            direction: 'SELL',
+            optType: 'PE',
+            optStrike: 1090,
+            expiryTag: '29DEC2026',
+            contractLabel: '29DEC2026 1090 PE',
+            lotSize: 750,
+            entry: '₹14.00',
+            liveLtp: 12.48,
+            tgt1: '₹30.00',
+            tgt2: '₹36.00',
+            sl: '₹9',
+            status: 'ACTIVE',
+            resultText: 'OPEN',
+            isLiveOc: false,
+            timestampMs: Date.now() - 120000
+        }
+    ];
+    sharedStorage.set('rf_ai_digital_ledger_v1', JSON.stringify(staleLedger));
+
+    const { hub } = createNotifHubSandbox(sharedStorage);
+    let rec = hub.getEntries().find(r => r.symbolBase === 'SBIN' && String(r.strike) === '1090');
+    assert.ok(rec);
+    assert.equal(rec.liveLtp, 12.48);
+
+    // Live Option Chain quote arrives at 25.90 for exact SBIN|29DEC2026|1090|PE
+    const key = hub.getOptionBatchKey(rec);
+    assert.equal(key, 'SBIN|29DEC2026|1090|PE');
+    hub.ingestOptionBatchQuotes([
+        {
+            key,
+            ltp: 25.90,
+            change: 11.90,
+            expiry: '2026-12-29',
+            strike: 1090,
+            atmStrike: 1090,
+            matchedExact: true
+        }
+    ]);
+    hub.applyOptionBatchQuoteToRecord(rec);
+    assert.equal(rec.liveLtp, 25.90);
+    assert.equal(rec.isLiveOcLtp, true);
+
+    // Periodic 5s syncFromExistingLedgers() and preserveLiveLtp upserts MUST NOT revert 25.90 -> 12.48
+    hub.syncFromExistingLedgers();
+    hub.upsertSignal({
+        id: 'aid_sbin_1090_pe',
+        module: 'AI DIGITAL',
+        symbol: 'SBIN',
+        side: 'PUT',
+        strike: '1090',
+        expiryTag: '29DEC2026',
+        entry: 14.00,
+        liveLtp: 12.48,
+        target1: 30,
+        target2: 36,
+        sl: 9
+    }, { skipRender: true, preserveLiveLtp: true });
+
+    rec = hub.getEntries().find(r => r.symbolBase === 'SBIN' && String(r.strike) === '1090');
+    assert.equal(rec.liveLtp, 25.90);
+});
+
+test('applyOptionBatchQuoteToRecord rejects mismatched expiry, non-exact match, or wrong strike quotes', () => {
+    const { hub } = createNotifHubSandbox(new Map());
+    const rec = hub.upsertSignal({
+        id: 'strict_guard_1',
+        module: 'AI CHARTS',
+        symbol: 'NIFTY50',
+        side: 'CALL',
+        strike: '25550',
+        expiryTag: '29DEC2026',
+        entry: 80,
+        liveLtp: 82.30,
+        target1: 105,
+        target2: 130,
+        sl: 65,
+        isLiveOcLtp: true
+    });
+    const key = hub.getOptionBatchKey(rec);
+    assert.equal(key, 'NIFTY|29DEC2026|25550|CE');
+
+    // Mismatched expiry (22DEC2026 returning 4.65 under 29DEC2026 key) must be rejected
+    hub.ingestOptionBatchQuotes([
+        { key, ltp: 4.65, expiry: '2026-12-22', strike: 25550, matchedExact: true }
+    ]);
+    assert.equal(hub.applyOptionBatchQuoteToRecord(rec), 0);
+    assert.equal(rec.liveLtp, 82.30);
+
+    // Non-exact strike fallback must be rejected
+    hub.ingestOptionBatchQuotes([
+        { key, ltp: 12.48, expiry: '2026-12-29', strike: 25800, matchedExact: false }
+    ]);
+    assert.equal(hub.applyOptionBatchQuoteToRecord(rec), 0);
+    assert.equal(rec.liveLtp, 82.30);
+
+    // Distant strike even if flagged matchedExact must be rejected
+    hub.ingestOptionBatchQuotes([
+        { key, ltp: 12.48, expiry: '2026-12-29', strike: 25800, matchedExact: true }
+    ]);
+    assert.equal(hub.applyOptionBatchQuoteToRecord(rec), 0);
+    assert.equal(rec.liveLtp, 82.30);
+
+    // Exact expiry + exact strike updates cleanly
+    hub.ingestOptionBatchQuotes([
+        { key, ltp: 84.15, expiry: '2026-12-29', strike: 25550, matchedExact: true }
+    ]);
+    hub.applyOptionBatchQuoteToRecord(rec);
+    assert.equal(rec.liveLtp, 84.15);
+});
+
+test('AI Digital Engine resolveLedgerItemLiveLtp rejects mismatched expiry or distant wrong strike', () => {
+    const sharedCode = fs.readFileSync(path.resolve('ai-charts-engine.js'), 'utf8');
+    const digitalCode = fs.readFileSync(path.resolve('ai-digital-engine.js'), 'utf8');
+    const sandbox = {
+        window: {},
+        globalThis: {},
+        Math, Number, Date, Map, Set, Array, Object, JSON
+    };
+    sandbox.window = sandbox;
+    sandbox.globalThis = sandbox;
+    vm.runInNewContext(sharedCode, sandbox);
+    vm.runInNewContext(digitalCode, sandbox);
+
+    const eng = sandbox.RfAiDigitalEngine;
+    const item = {
+        symbol: 'NIFTY',
+        direction: 'BUY',
+        expiryTag: '29DEC2026',
+        contractLabel: '29DEC2026 25550 CE',
+        optStrike: 25550,
+        optType: 'CE',
+        optDecimals: 2,
+        entry: '₹80.00',
+        liveLtp: 82.30
+    };
+
+    // Wrong expiry OC chain (2026-12-22) must be ignored -> keeps stored 82.30
+    const wrongExpOc = {
+        expiry: '2026-12-22',
+        rows: [{ strike: 25550, ceLtp: 4.65, peLtp: 18.20 }]
+    };
+    const resWrongExp = eng.resolveLedgerItemLiveLtp(item, wrongExpOc);
+    assert.equal(resWrongExp.ltp, 82.30);
+
+    // Same expiry but strike 25550 missing (only 25800 present) must NOT jump to 12.48
+    const wrongStrikeOc = {
+        expiry: '2026-12-29',
+        rows: [{ strike: 25800, ceLtp: 12.48, peLtp: 290.00 }]
+    };
+    const resWrongStrike = eng.resolveLedgerItemLiveLtp(item, wrongStrikeOc);
+    assert.equal(resWrongStrike.ltp, 82.30);
+
+    // Exact expiry + exact strike updates to 83.75
+    const validOc = {
+        expiry: '2026-12-29',
+        rows: [{ strike: 25550, ceLtp: 83.75, peLtp: 140.00 }]
+    };
+    const resValid = eng.resolveLedgerItemLiveLtp(item, validOc);
+    assert.equal(resValid.ltp, 83.75);
+});
+

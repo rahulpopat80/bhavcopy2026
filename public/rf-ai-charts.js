@@ -4211,18 +4211,57 @@
     const aidLiveSpotCache = new Map();
     let aidLiveLtpRefreshInFlight = false;
 
-    function getLiveOcForLedgerScript(scriptCode) {
+    function aidNormalizeExpIso(raw) {
+        const s = String(raw || '').trim().toUpperCase();
+        if (!s || s === '--') return '';
+        if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
+        const m = s.match(/^(\d{1,2})([A-Z]{3})(\d{2,4})$/);
+        if (!m) return '';
+        const mons = { JAN: '01', FEB: '02', MAR: '03', APR: '04', MAY: '05', JUN: '06', JUL: '07', AUG: '08', SEP: '09', OCT: '10', NOV: '11', DEC: '12' };
+        const mo = mons[m[2]];
+        if (!mo) return '';
+        const yr = m[3].length === 2 ? `20${m[3]}` : m[3];
+        return `${yr}-${mo}-${m[1].padStart(2, '0')}`;
+    }
+
+    function setAidLiveOcEntry(rawSym, data) {
+        if (!data || !Array.isArray(data.rows) || data.rows.length === 0) return '';
+        const code = getScriptCodeForChart(rawSym || data.symbol);
+        if (!code) return '';
+        const expIso = aidNormalizeExpIso(data.expiry);
+        const now = Date.now();
+        if (expIso) {
+            aidLiveOcCache.set(`${code}::${expIso}`, data);
+            aidLiveOcFetchedAt.set(`${code}::${expIso}`, now);
+        }
+        aidLiveOcCache.set(code, data);
+        aidLiveOcFetchedAt.set(code, now);
+        return code;
+    }
+
+    function getLiveOcForLedgerScript(scriptCode, expiryHint = '') {
         const code = getScriptCodeForChart(scriptCode);
+        const expIso = aidNormalizeExpIso(expiryHint);
+        if (expIso) {
+            const byExp = aidLiveOcCache.get(`${code}::${expIso}`);
+            if (byExp && Array.isArray(byExp.rows) && byExp.rows.length > 0) return byExp;
+        }
+        const matchesExp = (oc) => {
+            if (!oc || !Array.isArray(oc.rows) || oc.rows.length === 0) return false;
+            if (!expIso) return true;
+            const ocExp = aidNormalizeExpIso(oc.expiry);
+            return !ocExp || ocExp === expIso;
+        };
         const direct = aidLiveOcCache.get(code);
-        if (direct && Array.isArray(direct.rows) && direct.rows.length > 0) return direct;
+        if (matchesExp(direct)) return direct;
         const digOc = window.RfAiDigital?.getState?.()?.ocCacheBySymbol?.get(code);
-        if (digOc && Array.isArray(digOc.rows) && digOc.rows.length > 0) return digOc;
+        if (matchesExp(digOc)) return digOc;
         const chtOc = window.RfAiCharts?.getState?.()?.ocCacheBySymbol?.get(code);
-        if (chtOc && Array.isArray(chtOc.rows) && chtOc.rows.length > 0) return chtOc;
+        if (matchesExp(chtOc)) return chtOc;
         return null;
     }
 
-    function applyLiveOcPricesToAidListRows(onlyCode = null) {
+    function applyLiveOcPricesToAidListRows(onlyCode = null, onlyExpiryIso = '') {
         const tbody = document.getElementById('aid-list-tbody');
         if (!tbody) return;
         const api = aidLedgerApi();
@@ -4230,21 +4269,27 @@
         const selector = onlyCode
             ? `tr[data-aid-sym="${String(onlyCode).replace(/"/g, '\\"')}"]`
             : 'tr[data-aid-sym]';
+        const targetExpFilter = aidNormalizeExpIso(onlyExpiryIso);
         tbody.querySelectorAll(selector).forEach(tr => {
             const code = tr.getAttribute('data-aid-sym');
-            const ocData = getLiveOcForLedgerScript(code);
+            const rowExp = tr.getAttribute('data-aid-expiry') || '';
+            const rowExpIso = aidNormalizeExpIso(rowExp);
+            if (targetExpFilter && rowExpIso && rowExpIso !== targetExpFilter) return;
+            const ocData = getLiveOcForLedgerScript(code, rowExp);
             if (!ocData) return;
             const spotVal = aidLiveSpotCache.get(code) || null;
             const itemProxy = {
                 symbol: code,
                 entry: tr.getAttribute('data-aid-entry') || '',
                 contractLabel: tr.getAttribute('data-aid-contract') || '',
+                expiryTag: rowExp,
                 direction: tr.getAttribute('data-aid-dir') || 'BUY',
                 optStrike: Number(tr.getAttribute('data-aid-strike')) || 0,
                 optType: tr.getAttribute('data-aid-opttype') || 'CE',
                 optDecimals: Number(tr.getAttribute('data-aid-optdec'))
             };
             const resolved = api.resolveLedgerItemLiveLtp(itemProxy, ocData, spotVal);
+            if (!resolved || !resolved.fromOc) return;
             const valEl = tr.querySelector('.aid-ltp-val');
             if (valEl && resolved.text) {
                 const ltpCell = tr.querySelector('.aid-ltp-cell');
@@ -4263,16 +4308,14 @@
 
     window.__rfPublishLiveOptionChain = function publishLiveOptionChain(rawSym, data) {
         if (!data || !Array.isArray(data.rows) || data.rows.length === 0) return;
-        const code = getScriptCodeForChart(rawSym || data.symbol);
+        const code = setAidLiveOcEntry(rawSym || data.symbol, data);
         if (!code) return;
-        aidLiveOcCache.set(code, data);
-        aidLiveOcFetchedAt.set(code, Date.now());
         if (Number.isFinite(Number(data.spotPrice)) && Number(data.spotPrice) > 0) {
             aidLiveSpotCache.set(code, Number(data.spotPrice));
         }
         const listPane = document.getElementById('ai-digital-list-tab-content');
         if (listPane && !listPane.classList.contains('hidden')) {
-            applyLiveOcPricesToAidListRows(code);
+            applyLiveOcPricesToAidListRows(code, data.expiry || '');
         }
     };
 
@@ -4711,9 +4754,33 @@
         } catch (_) {}
     }
 
+    function formatToastIstDateTime(secOrMs) {
+        const n = Number(secOrMs);
+        const ms = Number.isFinite(n) && n > 1e10 ? n : (Number.isFinite(n) && n > 1e8 ? n * 1000 : Date.now());
+        const d = new Date(ms);
+        const fmt = new Intl.DateTimeFormat('en-GB', {
+            timeZone: 'Asia/Kolkata',
+            year: 'numeric',
+            month: 'short',
+            day: '2-digit',
+            hour: '2-digit',
+            minute: '2-digit',
+            hour12: true
+        });
+        const parts = {};
+        for (const p of fmt.formatToParts(d)) parts[p.type] = p.value;
+        const hh = String(parts.hour || '12').padStart(2, '0');
+        const mm = String(parts.minute || '00').padStart(2, '0');
+        const ap = String(parts.dayPeriod || 'AM').toUpperCase();
+        return `${parts.day} ${parts.month} ${parts.year} · ${hh}:${mm} ${ap}`;
+    }
+
     function showAidNotificationToast(title, message, symbol, opts = {}) {
         const source = normalizeChartTabSource(opts.source);
-        const srcBadge = source === 'ai_charts' ? 'AI CHARTS' : 'AI DIGITAL';
+        const srcBadge = source === 'candle_chart_basic'
+            ? 'CANDLE CHART BASIC'
+            : (source === 'ai_charts' ? 'AI CHARTS' : 'AI DIGITAL');
+        const dtLabel = formatToastIstDateTime(opts.timestampMs || opts.signalTimeSec || Date.now());
         playAidBeep();
         // Fire OS desktop notification when FCM/system notifications are enabled
         try {
@@ -4721,7 +4788,7 @@
                 ? localStorage.getItem('rf_fcm_disabled_v1') !== '1'
                 : window.RfPush.isFcmEnabled();
             if (fcmAllowed && typeof Notification !== 'undefined' && Notification.permission === 'granted') {
-                const n = new Notification(`[${srcBadge}] ${title} — ${symbol}`, {
+                const n = new Notification(`${dtLabel} | ${srcBadge}\n${title} — ${symbol}`, {
                     body: message,
                     tag: `${source}_${symbol}_${opts.sigId || Date.now()}`
                 });
@@ -4751,9 +4818,13 @@
         toast.className = 'aid-toast-item';
         toast.dataset.aidToastSource = source;
         toast.innerHTML = `
+            <div class="aid-toast-meta" style="display:flex;justify-content:space-between;align-items:center;gap:8px;font-size:11px;color:#94a3b8;margin-bottom:5px;padding-bottom:4px;border-bottom:1px solid rgba(148,163,184,0.18);">
+                <span>${escapeHtml(dtLabel)}</span>
+                <span style="color:#fbbf24;font-weight:700;letter-spacing:0.02em;">${escapeHtml(srcBadge)}</span>
+            </div>
             <div class="aid-toast-head">
                 <strong><i class="fa-solid fa-bell"></i> ${escapeHtml(title)}</strong>
-                <span class="aid-toast-sym">${escapeHtml(symbol)} · ${srcBadge}</span>
+                <span class="aid-toast-sym">${escapeHtml(symbol)}</span>
             </div>
             <div class="aid-toast-body">${escapeHtml(message)}</div>
         `;
@@ -4834,8 +4905,10 @@
                         target1: rec.tgt1 ?? rec.target1 ?? rec.entry,
                         target2: rec.tgt2 ?? rec.target2 ?? rec.entry,
                         sl: rec.sl ?? rec.sl1 ?? rec.entry,
-                        status: rec.status === 'TARGET_HIT' ? 'TGT 1 HIT' : (rec.status === 'SL_HIT' ? 'SL HIT' : String(rec.status || 'OPEN')),
+                        status: rec.status === 'TARGET_HIT' ? (rec.targetHitLevel >= 2 ? 'TGT 2 HIT' : 'TGT 1 HIT') : (rec.status === 'SL_HIT' ? 'SL HIT' : String(rec.status || 'OPEN')),
                         resultText: rec.resultText,
+                        isLiveOcLtp: Boolean(rec.isLiveOc && Number(rec.liveLtp) > 0),
+                        optOutcomeConfirmed: Boolean(rec.optOutcomeConfirmed),
                         chancePct: rec.possibilityPct,
                         signalTimeSec: rec.signalTimeSec,
                         timestampMs: Number(rec.timestamp || rec.createdAt) || 0,
@@ -4873,14 +4946,15 @@
                         window.RfPush.relayLiveSignal({
                             id: `aid_${recSrc}_${rec.id}`,
                             module: srcLabel,
+                            segmentLabel: srcLabel,
                             tabId: 'log',
                             symbolCode: rec.symbol,
                             scriptName: rec.contractLabel || rec.symbol,
                             actionLabel: rec.direction,
                             direction: rec.direction,
                             entry: rec.entry,
-                            tgt1: rec.target1 ?? rec.entry,
-                            tgt2: rec.target2 ?? rec.entry,
+                            tgt1: rec.target1 ?? rec.tgt1 ?? rec.entry,
+                            tgt2: rec.target2 ?? rec.tgt2 ?? rec.entry,
                             sl1: rec.sl ?? rec.sl1 ?? rec.entry,
                             status: 'RUNNING',
                             possibilityPct: rec.possibilityPct,
@@ -4901,6 +4975,7 @@
                         window.RfPush.relayLiveSignal({
                             id: `aid_${recSrc}_${rec.id}`,
                             module: srcLabel,
+                            segmentLabel: srcLabel,
                             tabId: 'log',
                             symbolCode: rec.symbol,
                             scriptName: rec.contractLabel || rec.symbol,
@@ -4908,10 +4983,10 @@
                             direction: rec.direction,
                             entry: rec.entry,
                             liveLtp: rec.liveLtp ?? rec.entry,
-                            tgt1: rec.target1 ?? rec.entry,
-                            tgt2: rec.target2 ?? rec.entry,
+                            tgt1: rec.target1 ?? rec.tgt1 ?? rec.entry,
+                            tgt2: rec.target2 ?? rec.tgt2 ?? rec.entry,
                             sl1: rec.sl ?? rec.sl1 ?? rec.entry,
-                            status: rec.status === 'TARGET_HIT' ? 'TGT 1 HIT' : (rec.status === 'SL_HIT' ? 'SL HIT' : String(rec.status || 'UPDATED')),
+                            status: rec.status === 'TARGET_HIT' ? (rec.targetHitLevel >= 2 ? 'TGT 2 HIT' : 'TGT 1 HIT') : (rec.status === 'SL_HIT' ? 'SL HIT' : String(rec.status || 'UPDATED')),
                             timestampMs: Date.now()
                         }, 'STATUS');
                     }
@@ -5003,7 +5078,7 @@
                 const parsedOc = await oRes.json();
                 if (parsedOc && Array.isArray(parsedOc.rows) && parsedOc.rows.length > 0) {
                     ocData = parsedOc;
-                    aidLiveOcCache.set(cleanOc, ocData);
+                    setAidLiveOcEntry(cleanOc, ocData);
                     if (Number.isFinite(Number(ocData.spotPrice)) && Number(ocData.spotPrice) > 0) {
                         aidLiveSpotCache.set(cleanOc, Number(ocData.spotPrice));
                     }
@@ -5282,11 +5357,72 @@
             }
         });
 
-        const total = filtered.length;
-        const openCount = filtered.filter(i => i.status === 'ACTIVE').length;
-        const wins = filtered.filter(i => i.status === 'TARGET_HIT').length;
-        const losses = filtered.filter(i => i.status === 'SL_HIT').length;
-        const masterCount = filtered.filter(i => i.isMasterCall).length;
+        const nowMs = Date.now();
+        const staleOcRequests = new Map();
+        const ocFreshLimitMs = 2500;
+
+        const preparedRows = filtered.map(item => {
+            const scriptCode = getScriptCodeForChart(item.symbol);
+            const itemExpIso = aidNormalizeExpIso(item.expiryTag || item.expiry);
+            const cacheLookupKey = itemExpIso ? `${scriptCode}::${itemExpIso}` : scriptCode;
+            const ocData = getLiveOcForLedgerScript(scriptCode, item.expiryTag || item.expiry || '');
+            const fetchedAt = aidLiveOcFetchedAt.get(cacheLookupKey) || 0;
+            if (!ocData || (nowMs - fetchedAt) > ocFreshLimitMs) {
+                staleOcRequests.set(cacheLookupKey, { code: scriptCode, expIso: itemExpIso });
+            }
+            const spotVal = aidLiveSpotCache.get(scriptCode) || null;
+            const ltpRes = (api && typeof api.resolveLedgerItemLiveLtp === 'function')
+                ? api.resolveLedgerItemLiveLtp(item, ocData, spotVal)
+                : { text: item.entry || '--', isLive: false };
+
+            const eNum = Number(String(item.entry ?? '').replace(/[^0-9.-]/g, '')) || 0;
+            const t1Num = Number(String(item.tgt1 ?? '').replace(/[^0-9.-]/g, '')) || 0;
+            const t2Num = Number(String(item.tgt2 ?? '').replace(/[^0-9.-]/g, '')) || 0;
+            const slNum = Number(String(item.sl ?? item.sl1 ?? '').replace(/[^0-9.-]/g, '')) || 0;
+            const liveNum = (ltpRes.isLive && Number(ltpRes.ltp) > 0) ? Number(ltpRes.ltp) : (Number(item.liveLtp) > 0 ? Number(item.liveLtp) : eNum);
+
+            let dispStatus = item.status || 'ACTIVE';
+            let resText = dispStatus === 'ACTIVE' ? 'OPEN' : String(item.resultText || 'OPEN');
+            let resBadgeCls = dispStatus === 'ACTIVE' ? 'is-open' : String(item.badgeClass || 'is-open');
+            let poss = Number.isFinite(Number(item.possibilityPct))
+                ? Math.max(0, Math.min(100, Math.round(Number(item.possibilityPct))))
+                : (dispStatus === 'TARGET_HIT' ? 100 : (dispStatus === 'SL_HIT' ? 0 : 72));
+
+            if (!item.optOutcomeConfirmed && eNum > 0 && liveNum > 0) {
+                if (t2Num > eNum && liveNum >= t2Num) {
+                    dispStatus = 'TARGET_HIT';
+                    resText = 'Tgt 2 Hit';
+                    resBadgeCls = 'is-target';
+                    poss = 100;
+                } else if (t1Num > eNum && liveNum >= t1Num) {
+                    dispStatus = 'TARGET_HIT';
+                    resText = 'Tgt 1 Hit';
+                    resBadgeCls = 'is-target';
+                    poss = 100;
+                } else if (slNum > 0 && liveNum <= slNum && liveNum < eNum) {
+                    dispStatus = 'SL_HIT';
+                    resText = 'SL Hit';
+                    resBadgeCls = 'is-sl';
+                    poss = 0;
+                } else {
+                    dispStatus = 'ACTIVE';
+                    resText = 'OPEN';
+                    resBadgeCls = 'is-open';
+                    if (t1Num > slNum) {
+                        poss = Math.round(Math.max(8, Math.min(95, 10 + ((liveNum - slNum) / Math.max(0.01, t1Num - slNum)) * 84)));
+                    } else if (poss === 100 || poss === 0) {
+                        poss = 65;
+                    }
+                }
+            }
+            return { item, scriptCode, ltpRes, eNum, t1Num, t2Num, slNum, dispStatus, resText, resBadgeCls, poss };
+        });
+
+        const total = preparedRows.length;
+        const openCount = preparedRows.filter(r => r.dispStatus === 'ACTIVE').length;
+        const wins = preparedRows.filter(r => r.dispStatus === 'TARGET_HIT').length;
+        const losses = preparedRows.filter(r => r.dispStatus === 'SL_HIT').length;
+        const masterCount = preparedRows.filter(r => r.item.isMasterCall).length;
         const winRate = (total > 0 && (wins + losses) > 0) ? ((wins / (wins + losses)) * 100).toFixed(1) : '0.0';
 
         if (statsBanner) {
@@ -5306,7 +5442,7 @@
             scanAiDigitalScriptsForLedger(activeAidCategory, !hasChartsInCat);
         }
 
-        if (filtered.length === 0) {
+        if (preparedRows.length === 0) {
             const msg = catState?.inFlight
                 ? `Scanning live AI DIGITAL & AI CHARTS signals & Option Chain prices for ${activeAidCategory === 'stocks' ? 'NSE Equities / Stocks' : 'Indices & Bullions'}...`
                 : `No ${activeAidSourceFilter === 'ai_charts' ? 'AI CHARTS' : (activeAidSourceFilter === 'ai_digital' ? 'AI DIGITAL' : 'AI DIGITAL / AI CHARTS')} signals recorded yet for ${activeAidCategory === 'stocks' ? 'NSE Equities / Stocks' : 'Indices & Bullions'}. Click Refresh to scan live Option Chain signals.`;
@@ -5315,7 +5451,6 @@
         }
 
         renderAidChartTabsUi();
-        const nowMs = Date.now();
         const isFresh24h = (item) => {
             if (api && typeof api.isLedgerEntryFresh24h === 'function') {
                 return api.isLedgerEntryFresh24h(item, nowMs);
@@ -5324,12 +5459,8 @@
             return Number.isFinite(ts) && ts > 0 && (nowMs - ts) < 24 * 60 * 60 * 1000;
         };
 
-        const staleOcScripts = new Set();
-        const ocFreshLimitMs = 2500;
-
-        tbody.innerHTML = filtered.map(item => {
+        tbody.innerHTML = preparedRows.map(({ item, scriptCode, ltpRes, eNum, t1Num, t2Num, dispStatus, resText, resBadgeCls, poss }) => {
             const displaySym = getStandardDisplaySymbol(item.symbol);
-            const scriptCode = getScriptCodeForChart(item.symbol);
             const itemSource = normalizeChartTabSource(item.source);
             const itemInterval = String(item.interval || '5m').toLowerCase();
             const srcBadgeCls = itemSource === 'candle_chart_basic' ? 'is-candle-basic' : (itemSource === 'ai_charts' ? 'is-charts' : 'is-digital');
@@ -5337,15 +5468,6 @@
             const sigIdAttr = String(item.sigId || item.id || '');
             const sigSecAttr = String(Math.floor(parseEntryTimestamp(item) / 1000));
 
-            const ocData = getLiveOcForLedgerScript(scriptCode);
-            const fetchedAt = aidLiveOcFetchedAt.get(scriptCode) || 0;
-            if (!ocData || (nowMs - fetchedAt) > ocFreshLimitMs) {
-                staleOcScripts.add(scriptCode);
-            }
-            const spotVal = aidLiveSpotCache.get(scriptCode) || null;
-            const ltpRes = (api && typeof api.resolveLedgerItemLiveLtp === 'function')
-                ? api.resolveLedgerItemLiveLtp(item, ocData, spotVal)
-                : { text: item.entry || '--', isLive: false };
             const parsedContract = (api && typeof api.parseContractStrikeAndType === 'function')
                 ? api.parseContractStrikeAndType(item.contractLabel, item.direction)
                 : { strike: item.optStrike || null, optType: item.optType || (item.direction === 'SELL' ? 'PE' : 'CE') };
@@ -5375,22 +5497,14 @@
                 : '';
             const dirArrowHtml = `<span class="aid-dir-arrow ${cpMeta.cls}" data-opt-side="${cpMeta.optType}" title="${cpMeta.isPut ? 'PUT (PE) Signal' : 'CALL (CE) Signal'}" aria-label="${cpMeta.side} (${cpMeta.optType})">${cpMeta.arrow}</span>`;
 
-            const resText = item.status === 'ACTIVE' ? 'OPEN' : String(item.resultText || 'OPEN');
-            const resBadgeCls = item.status === 'ACTIVE' ? 'is-open' : String(item.badgeClass || 'is-open');
 
-            const poss = Number.isFinite(Number(item.possibilityPct))
-                ? Math.max(0, Math.min(100, Math.round(Number(item.possibilityPct))))
-                : (item.status === 'TARGET_HIT' ? 100 : (item.status === 'SL_HIT' ? 0 : 72));
-            const possTier = item.status === 'TARGET_HIT'
+            const possTier = dispStatus === 'TARGET_HIT'
                 ? 'is-hit'
-                : (item.status === 'SL_HIT' ? 'is-sl' : (poss >= 75 ? 'is-high' : (poss >= 55 ? 'is-mid' : 'is-low')));
+                : (dispStatus === 'SL_HIT' ? 'is-sl' : (poss >= 75 ? 'is-high' : (poss >= 55 ? 'is-mid' : 'is-low')));
             const possTooltip = item.aiChartsAligned
                 ? `Target Possibility: ${poss}% · AI CHARTS Indicators Aligned: ${item.aiChartsAligned}/${item.aiChartsTotal || 8}`
                 : `Target Possibility: ${poss}% (Live Market & Indicator Confluence)`;
 
-            const eNum = Number(String(item.entry ?? '').replace(/[^0-9.-]/g, '')) || 0;
-            const t1Num = Number(String(item.tgt1 ?? '').replace(/[^0-9.-]/g, '')) || 0;
-            const t2Num = Number(String(item.tgt2 ?? '').replace(/[^0-9.-]/g, '')) || 0;
             const fmtAidPt = v => {
                 if (!Number.isFinite(v)) return '--';
                 const r = Math.round(v * 10) / 10;
@@ -5404,7 +5518,7 @@
             const aidTgtPtsPos = (Number.isFinite(p1Val) && p1Val > 0) || (Number.isFinite(p2Val) && p2Val > 0);
 
             return `
-            <tr class="${rowClasses.join(' ')}" title="Double-click to open chart with this suggestion box" data-aid-sym="${escapeHtml(scriptCode)}" data-aid-source="${escapeHtml(itemSource)}" data-aid-interval="${escapeHtml(itemInterval)}" data-aid-sig-id="${escapeHtml(sigIdAttr)}" data-aid-sec="${escapeHtml(sigSecAttr)}" data-aid-ts="${escapeHtml(String(parseEntryTimestamp(item)))}" data-aid-master="${isMaster ? '1' : '0'}" data-aid-strike="${escapeHtml(String(rowStrike))}" data-aid-opttype="${escapeHtml(rowOptType)}" data-aid-optdec="${escapeHtml(String(rowOptDec))}" data-aid-contract="${escapeHtml(String(item.contractLabel || ''))}" data-aid-entry="${escapeHtml(String(item.entry || ''))}" data-aid-dir="${escapeHtml(String(item.direction || 'BUY'))}">
+            <tr class="${rowClasses.join(' ')}" title="Double-click to open chart with this suggestion box" data-aid-sym="${escapeHtml(scriptCode)}" data-aid-expiry="${escapeHtml(String(item.expiryTag || item.expiry || ''))}" data-aid-source="${escapeHtml(itemSource)}" data-aid-interval="${escapeHtml(itemInterval)}" data-aid-sig-id="${escapeHtml(sigIdAttr)}" data-aid-sec="${escapeHtml(sigSecAttr)}" data-aid-ts="${escapeHtml(String(parseEntryTimestamp(item)))}" data-aid-master="${isMaster ? '1' : '0'}" data-aid-strike="${escapeHtml(String(rowStrike))}" data-aid-opttype="${escapeHtml(rowOptType)}" data-aid-optdec="${escapeHtml(String(rowOptDec))}" data-aid-contract="${escapeHtml(String(item.contractLabel || ''))}" data-aid-entry="${escapeHtml(String(item.entry || ''))}" data-aid-dir="${escapeHtml(String(item.direction || 'BUY'))}">
                 <td>${escapeHtml(item.dateStr)}${newTag}</td>
                 <td>${escapeHtml(item.timeStr)}</td>
                 <td class="aid-script-cell"><span class="aid-script-wrap"><strong>${escapeHtml(displaySym)}</strong>${dirArrowHtml}${srcTag}${masterTag}</span></td>
@@ -5416,10 +5530,10 @@
                         <span class="aid-ltp-dot" aria-hidden="true"></span>
                     </span>
                 </td>
-                <td class="aid-tgtpts-cell" style="color:${aidTgtPtsPos ? '#34d399' : '#94a3b8'}; font-weight:700; white-space:nowrap;">${escapeHtml(aidTgtPtsText)}</td>
                 <td>${escapeHtml(item.tgt1)}</td>
                 <td>${escapeHtml(item.tgt2)}</td>
                 <td>${escapeHtml(item.sl ?? item.sl1)}</td>
+                <td class="aid-tgtpts-cell" style="color:${aidTgtPtsPos ? '#34d399' : '#94a3b8'}; font-weight:700; white-space:nowrap;">${escapeHtml(aidTgtPtsText)}</td>
                 <td><span class="aid-badge-result ${escapeHtml(resBadgeCls)}">${escapeHtml(resText)}</span></td>
                 <td>
                     <div class="aid-poss-cell ${possTier}" title="${escapeHtml(possTooltip)}">
@@ -5443,45 +5557,60 @@
             });
         });
 
-        if (staleOcScripts.size > 0) {
-            refreshVisibleAidListLivePrices(Array.from(staleOcScripts));
+        if (staleOcRequests.size > 0) {
+            refreshVisibleAidListLivePrices(Array.from(staleOcRequests.values()));
         }
     }
     window.renderAiDigitalListTable = renderAiDigitalListTable;
 
-    async function refreshVisibleAidListLivePrices(explicitSyms = null) {
+    async function refreshVisibleAidListLivePrices(explicitTargets = null) {
         if (aidLiveLtpRefreshInFlight) return;
         const tbody = document.getElementById('aid-list-tbody');
         if (!tbody) return;
         const rows = Array.from(tbody.querySelectorAll('tr[data-aid-sym]'));
         if (rows.length === 0) return;
 
-        const syms = Array.isArray(explicitSyms) && explicitSyms.length > 0
-            ? explicitSyms
-            : Array.from(new Set(rows.map(r => r.getAttribute('data-aid-sym')).filter(Boolean)));
-        if (syms.length === 0) return;
+        const targetMap = new Map();
+        if (Array.isArray(explicitTargets) && explicitTargets.length > 0) {
+            for (const entry of explicitTargets) {
+                if (typeof entry === 'string') {
+                    targetMap.set(entry, { code: entry, expIso: '' });
+                } else if (entry && entry.code) {
+                    const eIso = aidNormalizeExpIso(entry.expIso || '');
+                    targetMap.set(eIso ? `${entry.code}::${eIso}` : entry.code, { code: entry.code, expIso: eIso });
+                }
+            }
+        } else {
+            for (const r of rows) {
+                const c = r.getAttribute('data-aid-sym');
+                if (!c) continue;
+                const eIso = aidNormalizeExpIso(r.getAttribute('data-aid-expiry') || '');
+                targetMap.set(eIso ? `${c}::${eIso}` : c, { code: c, expIso: eIso });
+            }
+        }
+        const targets = Array.from(targetMap.values());
+        if (targets.length === 0) return;
 
         aidLiveLtpRefreshInFlight = true;
         try {
             const batchSize = 6;
             const bust = Date.now();
-            for (let i = 0; i < syms.length; i += batchSize) {
-                const batch = syms.slice(i, i + batchSize);
-                await Promise.allSettled(batch.map(async (code) => {
+            for (let i = 0; i < targets.length; i += batchSize) {
+                const batch = targets.slice(i, i + batchSize);
+                await Promise.allSettled(batch.map(async ({ code, expIso }) => {
                     try {
-                        const res = await fetch(`/api/option-chain?symbol=${encodeURIComponent(code)}&full=1&_t=${bust}`, { cache: 'no-store' });
+                        const expParam = expIso ? `&expiry=${encodeURIComponent(expIso)}` : '';
+                        const res = await fetch(`/api/option-chain?symbol=${encodeURIComponent(code)}${expParam}&full=1&_t=${bust}`, { cache: 'no-store' });
                         if (!res.ok) return;
                         const data = await res.json();
                         if (data && Array.isArray(data.rows) && data.rows.length > 0) {
-                            aidLiveOcCache.set(code, data);
-                            aidLiveOcFetchedAt.set(code, Date.now());
+                            setAidLiveOcEntry(code, data);
                             if (Number.isFinite(Number(data.spotPrice)) && Number(data.spotPrice) > 0) {
                                 aidLiveSpotCache.set(code, Number(data.spotPrice));
                             }
                             window.RfAiDigital?.primeOptionChainCache?.(code, data);
                             window.RfAiCharts?.primeOptionChainCache?.(code, data);
-                            // Stream-update matching rows immediately without waiting for other symbols
-                            applyLiveOcPricesToAidListRows(code);
+                            applyLiveOcPricesToAidListRows(code, data.expiry || expIso);
                         }
                     } catch (_) {}
                 }));

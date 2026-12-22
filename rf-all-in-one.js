@@ -810,7 +810,11 @@
                     });
                 }
                 if (idx === newSignals.length - 1 && window.RfPush && typeof window.RfPush.relayLiveSignal === 'function') {
-                    window.RfPush.relayLiveSignal(lockedNew, 'NEW');
+                    window.RfPush.relayLiveSignal({
+                        ...lockedNew,
+                        segmentLabel: 'ALL-IN-ONE TERMINAL',
+                        timestampMs: Number(lockedNew.timestampMs) || (Number(lockedNew.candleTime) ? Number(lockedNew.candleTime) * 1000 : Date.now())
+                    }, 'NEW');
                 }
             }
         }
@@ -2089,7 +2093,11 @@
                 });
             }
             if (window.RfPush && typeof window.RfPush.relayLiveSignal === 'function') {
-                window.RfPush.relayLiveSignal(sig, 'STATUS');
+                window.RfPush.relayLiveSignal({
+                    ...sig,
+                    segmentLabel: 'ALL-IN-ONE TERMINAL',
+                    timestampMs: Date.now()
+                }, 'STATUS');
             }
             if (newStatus.includes('TGT')) playChime('tgt');
             else if (newStatus.includes('SL')) playChime('sl');

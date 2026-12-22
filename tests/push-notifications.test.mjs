@@ -6,6 +6,8 @@ import {
   parseServiceAccountFromEnv,
   hashDeviceToken,
   validatePushRegistrationPayload,
+  formatNotificationDateTimeIst,
+  resolveNotificationSegmentLabel,
   buildSignalPushPayload,
   shouldDispatchSignalPush,
   isStaleTokenError
@@ -56,7 +58,15 @@ test('validatePushRegistrationPayload accepts valid FCM tokens and rejects malfo
   assert.equal(validatePushRegistrationPayload(null).valid, false);
 });
 
-test('buildSignalPushPayload builds high-priority FCM payloads for NEW signals and Target/SL hits', () => {
+test('buildSignalPushPayload puts IST Date, Time, and Segment at top of title for NEW signals and Target/SL hits', () => {
+  const fixedTsMs = Date.UTC(2026, 11, 22, 4, 55, 0); // 22 Dec 2026 10:25 AM IST
+  const ist = formatNotificationDateTimeIst(fixedTsMs);
+  assert.equal(ist.dateTimeLabel, '22 Dec 2026 · 10:25 AM');
+  assert.equal(resolveNotificationSegmentLabel({ module: 'MCX' }), 'ALL-IN-ONE TERMINAL');
+  assert.equal(resolveNotificationSegmentLabel({ module: 'AI CHARTS' }), 'AI CHARTS');
+  assert.equal(resolveNotificationSegmentLabel({ source: 'ai_digital' }), 'AI DIGITAL');
+  assert.equal(resolveNotificationSegmentLabel({ source: 'candle_chart_basic' }), 'CANDLE CHART BASIC');
+
   const newPayload = buildSignalPushPayload({
     id: 'MCX_GOLDM_1734190000',
     module: 'MCX',
@@ -69,10 +79,13 @@ test('buildSignalPushPayload builds high-priority FCM payloads for NEW signals a
     tgt2: 3210.07,
     sl1: 2705.63,
     status: 'RUNNING',
-    possibilityPct: 86
+    possibilityPct: 86,
+    timestampMs: fixedTsMs
   }, 'NEW', 'https://example.app');
 
-  assert.equal(newPayload.title, 'BUY PUT (PE) : GOLDM 29DEC2026 126000 PE (MCX)');
+  assert.equal(newPayload.title, '22 Dec 2026 · 10:25 AM | ALL-IN-ONE TERMINAL\nBUY PUT (PE) : GOLDM 29DEC2026 126000 PE');
+  assert.equal(newPayload.data.segmentLabel, 'ALL-IN-ONE TERMINAL');
+  assert.equal(newPayload.data.dateTimeLabel, '22 Dec 2026 · 10:25 AM');
   assert.equal(newPayload.webpush.headers.Urgency, 'high');
   assert.equal(newPayload.android.priority, 'high');
   assert.equal(newPayload.apns.headers['apns-priority'], '10');
@@ -80,19 +93,20 @@ test('buildSignalPushPayload builds high-priority FCM payloads for NEW signals a
   assert.equal(newPayload.data.signalId, 'MCX_GOLDM_1734190000');
 
   const tgtPayload = buildSignalPushPayload({
-    id: 'MCX_GOLDM_1734190000',
-    module: 'MCX',
-    tabId: 'mcx',
-    symbolCode: 'GOLDM',
-    scriptName: 'GOLDM 29DEC2026 126000 PE',
+    id: 'AI_CHART_NIFTY_1',
+    module: 'AI CHARTS',
+    tabId: 'log',
+    symbolCode: 'NIFTY',
+    scriptName: 'NIFTY 22DEC2026 25550 PE',
     optType: 'PE',
-    entry: 2822,
-    liveLtp: 3060,
-    status: 'TGT 1 HIT'
+    entry: 140,
+    liveLtp: 190,
+    status: 'TGT 1 HIT',
+    timestampMs: fixedTsMs
   }, 'STATUS');
 
-  assert.equal(tgtPayload.title, 'TGT 1 HIT : GOLDM 29DEC2026 126000 PE (MCX)');
-  assert.ok(tgtPayload.body.includes('3,060'));
+  assert.equal(tgtPayload.title, '22 Dec 2026 · 10:25 AM | AI CHARTS\nTGT 1 HIT : NIFTY 22DEC2026 25550 PE');
+  assert.ok(tgtPayload.body.includes('190'));
 });
 
 test('shouldDispatchSignalPush skips historical pre-boot signals, prevents duplicates, and allows TGT/SL updates', () => {

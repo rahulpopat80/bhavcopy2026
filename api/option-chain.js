@@ -1048,6 +1048,7 @@ export default async function handler(req, res) {
             }
             return '';
         };
+        const normalizeExpIso = (val) => parseExpIso(val) || (String(val || '').match(/^\d{4}-\d{2}-\d{2}$/) ? String(val) : '');
         const fetchChainForSwr = (symAlias, expIso) => {
             const isMcx = Boolean(GROWW_MCX_SLUGS[symAlias]);
             const ttl = isMcx ? 450 : 210;
@@ -1055,17 +1056,20 @@ export default async function handler(req, res) {
             const keyDefault = `${symAlias}::full`;
             const hitExact = expIso ? chainCache.get(keyExact) : null;
             const hitDef = chainCache.get(keyDefault);
-            const hit = hitExact || hitDef;
-            const useKey = (hitExact || !expIso) ? keyExact : keyDefault;
-            const useExp = (hitExact || !expIso) ? expIso : '';
+            // NEVER serve a different expiry from hitDef when a specific expIso was requested!
+            const hitDefMatchesExp = Boolean(
+                hitDef && (!expIso || !hitDef.data?.expiry || normalizeExpIso(hitDef.data.expiry) === expIso)
+            );
+            const hit = hitExact || (hitDefMatchesExp ? hitDef : null);
+            const useKey = expIso ? keyExact : keyDefault;
+            const useExp = expIso || '';
             const age = hit ? (Date.now() - hit.ts) : Infinity;
 
             const triggerRefresh = (k, e) => {
                 if (chainInFlight.has(k)) return chainInFlight.get(k);
                 const p = (async () => {
                     if (isMcx) {
-                        try { return await fetchGrowwMcxOptionChain(symAlias, e, true); }
-                        catch (_) { return await fetchYahooOptionChain(symAlias, e, true); }
+                        return await fetchGrowwMcxOptionChain(symAlias, e, true);
                     }
                     if (symAlias === 'NASDAQ' || symAlias === 'HANGSENG') {
                         return await fetchYahooOptionChain(symAlias, e, true);
@@ -1082,9 +1086,15 @@ export default async function handler(req, res) {
                 chainInFlight.set(k, p);
                 p.then(d => {
                     if (d && Array.isArray(d.rows) && d.rows.length > 0) {
-                        chainCache.set(k, { data: d, ts: Date.now() });
-                        if (d.expiry && !e) {
-                            chainCache.set(`${symAlias}:${d.expiry}:full`, { data: d, ts: Date.now() });
+                        const actualExp = normalizeExpIso(d.expiry);
+                        if (e && actualExp && actualExp !== e) {
+                            // Store under actual expiry rather than poisoning requested keyExact
+                            chainCache.set(`${symAlias}:${actualExp}:full`, { data: d, ts: Date.now() });
+                        } else {
+                            chainCache.set(k, { data: d, ts: Date.now() });
+                        }
+                        if (actualExp && !e) {
+                            chainCache.set(`${symAlias}:${actualExp}:full`, { data: d, ts: Date.now() });
                         }
                     }
                 }).catch(() => {}).finally(() => {
@@ -1094,13 +1104,12 @@ export default async function handler(req, res) {
             };
 
             if (hit && age < ttl) return hit.data;
-            if (hit && age < 45000) {
+            const maxStaleMs = isMcx ? 180000 : 45000;
+            if (hit && age < maxStaleMs) {
                 triggerRefresh(useKey, useExp);
                 return hit.data;
             }
-            // No fresh cache yet — start background fetch (never stall batch)
-            triggerRefresh(keyDefault, '');
-            if (expIso) triggerRefresh(keyExact, expIso);
+            triggerRefresh(useKey, useExp);
             return hit ? hit.data : null;
         };
 
@@ -1116,6 +1125,10 @@ export default async function handler(req, res) {
             const data = fetchChainForSwr(symAlias, expIso);
             if (!data || !Array.isArray(data.rows) || data.rows.length === 0) continue;
 
+            // Strict expiry check so we never mix premiums across expiries
+            const dataExpIso = normalizeExpIso(data.expiry);
+            if (expIso && dataExpIso && dataExpIso !== expIso) continue;
+
             let bestRow = null;
             let matchedExact = false;
             const refStrike = targetStrike > 0 ? targetStrike : toNum(data.atmStrike);
@@ -1130,7 +1143,12 @@ export default async function handler(req, res) {
                         bestRow = r;
                     }
                 }
-                matchedExact = bestDiff < 0.5;
+                const tol = Math.max(0.5, refStrike * 0.002);
+                matchedExact = bestDiff <= tol;
+                if (targetStrike > 0 && !matchedExact) {
+                    // Reject wrong-strike fallback (prevents price jumps across strikes or USD/INR mismatch)
+                    continue;
+                }
             }
             if (!bestRow) bestRow = data.rows[Math.floor(data.rows.length / 2)];
             const ltp = toNum(isPut ? bestRow?.peLtp : bestRow?.ceLtp);

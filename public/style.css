@@ -11569,12 +11569,13 @@ body.light-mode .notif-tbl tbody tr.notif-row.is-selected { background: #fee2e2 
 }
 
 .notif-pipe-grid {
-    display: inline-flex;
-    flex-wrap: nowrap;
+    display: flex;
+    flex-wrap: wrap;
     align-items: center;
-    gap: 0.14rem;
+    gap: 0.12rem 0.14rem;
     font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-    font-size: 0.6rem;
+    font-size: 0.59rem;
+    line-height: 1.25;
 }
 .np-side.is-call { color: #34d399; font-weight: 700; }
 .np-side.is-put { color: #f87171; font-weight: 700; }
@@ -11584,12 +11585,12 @@ body.light-mode .notif-tbl tbody tr.notif-row.is-selected { background: #fee2e2 
 .np-strike { color: #38bdf8; font-weight: 700; }
 .np-lot { color: #94a3b8; white-space: nowrap; }
 .notif-exp-today {
-    margin-left: 0.22rem;
+    margin-left: 0.14rem;
     color: #ef4444;
     font-weight: 800;
-    font-size: 0.54rem;
+    font-size: 0.52rem;
     border: 1px solid rgba(239, 68, 68, 0.5);
-    padding: 0.04rem 0.22rem;
+    padding: 0.03rem 0.2rem;
     border-radius: 4px;
     white-space: nowrap;
 }

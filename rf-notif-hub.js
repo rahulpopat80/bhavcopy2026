@@ -5,6 +5,8 @@
     const LIFETIME_KEY = 'rf_notif_lifetime_stats_v1';
     const NOTIF_EVENTS_KEY = 'rf_notif_events_log_v1';
     const DELETED_KEY = 'rf_notif_deleted_keys_v1';
+    const PINNED_KEY = 'rf_notif_pinned_keys_v1';
+    const LIFETIME_SCHEMA_VERSION = 2;
     const MAX_ACTIVE_ROWS = 400;
     const MAX_ARCHIVE_ROWS = 800;
     const MAX_EVENT_ROWS = 400;
@@ -62,7 +64,9 @@
         selectedIds: new Set(),
         selectedEventKeys: new Set(),
         deletedIds: new Set(),
-        deletedSeKeys: new Set()
+        deletedSeKeys: new Set(),
+        pinnedIds: new Set(),
+        pinnedSeKeys: new Set()
     };
 
     let __rfBeepAudioCtx = null;
@@ -139,7 +143,7 @@
     }
 
     function createEmptyLifetime() {
-        const out = {};
+        const out = { schemaV: LIFETIME_SCHEMA_VERSION };
         MODULES.forEach(m => {
             out[m.id] = { tgt1: 0, tgt2: 0, sl: 0, totalProfit: 0, totalLoss: 0, settledIds: {} };
         });
@@ -512,11 +516,93 @@
         return `${base}::${entryNum.toFixed(1)}`;
     }
 
+    function isPinnedKey(id, seKey) {
+        const sId = id ? String(id) : '';
+        if (sId && state.pinnedIds.has(sId)) return true;
+        if (seKey && state.pinnedSeKeys.has(seKey)) return true;
+        return false;
+    }
+
+    function isPinnedRecord(rec) {
+        if (!rec) return false;
+        return isPinnedKey(rec.id || rec.recId, getScriptEntryKey(rec));
+    }
+
+    function savePinnedKeys() {
+        try {
+            localStorage.setItem(PINNED_KEY, JSON.stringify({
+                ids: Array.from(state.pinnedIds).slice(-1000),
+                seKeys: Array.from(state.pinnedSeKeys).slice(-1000)
+            }));
+        } catch (_) {}
+    }
+
+    function setRecordPinned(rec, checked) {
+        if (!rec) return;
+        const isPin = Boolean(checked);
+        const recId = String(rec.id || '');
+        const seKey = getScriptEntryKey(rec);
+        const mk = getDedupKey(rec);
+
+        const matchesSameSignal = r =>
+            Boolean(r) && (
+                (recId && r.id === recId) ||
+                (seKey && getScriptEntryKey(r) === seKey) ||
+                (mk && r.strike !== '--' && rec.strike !== '--' && getDedupKey(r) === mk && Math.abs((Number(r.entry) || 0) - (Number(rec.entry) || 0)) <= 1.0)
+            );
+
+        if (isPin) {
+            if (recId) state.pinnedIds.add(recId);
+            if (seKey) state.pinnedSeKeys.add(seKey);
+        } else {
+            if (recId) state.pinnedIds.delete(recId);
+            if (seKey) state.pinnedSeKeys.delete(seKey);
+        }
+
+        for (const r of state.entries) {
+            if (matchesSameSignal(r)) {
+                r.pinned = isPin;
+                if (isPin) {
+                    if (r.id) state.pinnedIds.add(String(r.id));
+                } else {
+                    if (r.id) state.pinnedIds.delete(String(r.id));
+                    const sk = getScriptEntryKey(r);
+                    if (sk) state.pinnedSeKeys.delete(sk);
+                }
+            }
+        }
+        for (const r of state.archive) {
+            if (matchesSameSignal(r)) {
+                r.pinned = isPin;
+                if (isPin) {
+                    if (r.id) state.pinnedIds.add(String(r.id));
+                } else {
+                    if (r.id) state.pinnedIds.delete(String(r.id));
+                    const sk = getScriptEntryKey(r);
+                    if (sk) state.pinnedSeKeys.delete(sk);
+                }
+            }
+        }
+
+        enforceContractOverTransitions();
+        savePinnedKeys();
+        savePersisted();
+        renderTable();
+    }
+
     function normalizeResultStatus(rawStatus, rawResultText) {
-        const s = `${rawStatus || ''} ${rawResultText || ''}`.toUpperCase();
-        if (s.includes('TGT 2') || s.includes('TGT2') || s.includes('TARGET 2')) return 'TGT_2_HIT';
-        if (s.includes('SL HIT') || s.includes('SL 1 HIT') || s.includes('SL 2 HIT') || s.includes('SL_HIT') || s.includes('STOP LOSS')) return 'SL_HIT';
-        if (s.includes('TGT 1') || s.includes('TGT1') || s.includes('TARGET 1') || s.includes('TARGET_HIT')) return 'TGT_1_HIT';
+        const s = String(rawStatus || '').trim().toUpperCase();
+        const r = String(rawResultText || '').trim().toUpperCase();
+        const combined = `${s} ${r}`;
+        if (s === 'TGT_2_HIT' || combined.includes('TGT 2') || combined.includes('TARGET 2') || combined.includes('TARGET_2') || combined.includes('T2 HIT')) {
+            return 'TGT_2_HIT';
+        }
+        if (s === 'TGT_1_HIT' || s === 'TARGET_HIT' || combined.includes('TGT 1') || combined.includes('TARGET 1') || combined.includes('TARGET_1') || combined.includes('T1 HIT')) {
+            return 'TGT_1_HIT';
+        }
+        if (s === 'SL_HIT' || combined.includes('SL HIT') || combined.includes('SL_HIT') || combined.includes('STOPLOSS') || combined.includes('STOP LOSS')) {
+            return 'SL_HIT';
+        }
         return 'OPEN';
     }
 
@@ -527,12 +613,109 @@
         return 'OPEN';
     }
 
-    function computeRowPnl(entry) {
-        const e = Number(entry.entry) || 0;
-        const ltp = Number(entry.liveLtp) || e;
-        const lot = Math.max(1, Number(entry.lotSize) || 1);
-        if (e <= 0 || ltp <= 0) return 0;
-        return Math.round((ltp - e) * lot);
+    function computeRowPnl(rec) {
+        if (!rec) return 0;
+        const entry = Number(rec.entry) || 0;
+        const ltp = Number(rec.liveLtp) || 0;
+        if (entry <= 0 || ltp <= 0) return 0;
+        const lot = resolveLotSize(rec.symbolBase || rec.symbol, rec.lotSize);
+        return Math.round((ltp - entry) * lot);
+    }
+
+    function computeOpenChancePct(rec) {
+        const entry = Number(rec?.entry) || 0;
+        const ltp = Number(rec?.liveLtp) || 0;
+        const t1 = Number(rec?.target1) || 0;
+        const sl = Number(rec?.sl) || 0;
+        if (entry <= 0 || ltp <= 0) return 70;
+        if (t1 > entry && sl > 0 && sl < entry) {
+            const ratio = (ltp - sl) / Math.max(0.01, t1 - sl);
+            return Math.max(8, Math.min(95, Math.round(10 + ratio * 84)));
+        }
+        if (ltp >= entry) {
+            return Math.max(55, Math.min(92, Math.round(55 + ((ltp - entry) / Math.max(1, entry)) * 120)));
+        }
+        return Math.max(12, Math.min(49, Math.round(50 - ((entry - ltp) / Math.max(1, entry)) * 150)));
+    }
+
+    function reconcileOptionResultFromPrices(rec, fromLiveOptionFeed = false) {
+        if (!rec || typeof rec !== 'object') return rec;
+        const entry = Number(rec.entry) || 0;
+        if (rec.target1 > 0 && rec.target2 > 0 && rec.target2 < rec.target1) {
+            const tmp = rec.target1;
+            rec.target1 = rec.target2;
+            rec.target2 = tmp;
+        }
+        if (entry > 0 && rec.sl >= entry) {
+            rec.sl = roundSlInt(Math.max(1, entry * 0.85));
+        }
+
+        const ltp = Number(rec.liveLtp) || 0;
+        const t1 = Number(rec.target1) || 0;
+        const t2 = Number(rec.target2) || 0;
+        const sl = Number(rec.sl) || 0;
+
+        if (fromLiveOptionFeed && ltp > 0) {
+            rec.isLiveOcLtp = true;
+            rec.optPeakLtp = Math.max(Number(rec.optPeakLtp) || 0, ltp);
+            rec.optTroughLtp = (Number(rec.optTroughLtp) > 0) ? Math.min(Number(rec.optTroughLtp), ltp) : ltp;
+        }
+
+        if (entry > 0 && ltp > 0) {
+            const peak = Math.max(ltp, Number(rec.optPeakLtp) || 0);
+            const troughRaw = Number(rec.optTroughLtp) || 0;
+            const trough = troughRaw > 0 ? Math.min(ltp, troughRaw) : ltp;
+
+            // Validate pre-existing confirmed flag against tracked option peaks/troughs
+            if (rec.optOutcomeConfirmed) {
+                if (rec.status === 'TGT_2_HIT' && !(t2 > entry && peak >= t2)) {
+                    rec.optOutcomeConfirmed = false;
+                } else if (rec.status === 'TGT_1_HIT' && !(t1 > entry && peak >= t1)) {
+                    rec.optOutcomeConfirmed = false;
+                } else if (rec.status === 'SL_HIT' && !(sl > 0 && trough <= sl && trough < entry)) {
+                    rec.optOutcomeConfirmed = false;
+                }
+            }
+
+            if (fromLiveOptionFeed) {
+                if (t2 > entry && ltp >= t2) {
+                    rec.status = 'TGT_2_HIT';
+                    rec.optOutcomeConfirmed = true;
+                } else if (t1 > entry && ltp >= t1 && rec.status !== 'TGT_2_HIT') {
+                    rec.status = 'TGT_1_HIT';
+                    rec.optOutcomeConfirmed = true;
+                } else if (sl > 0 && ltp <= sl && ltp < entry && !rec.optOutcomeConfirmed) {
+                    rec.status = 'SL_HIT';
+                    rec.optOutcomeConfirmed = true;
+                }
+            }
+
+            if (!rec.optOutcomeConfirmed) {
+                // Unconfirmed or spot-derived status MUST NOT show false Target/SL Hit when option prices never reached it
+                if (t2 > entry && ltp >= t2) {
+                    rec.status = 'TGT_2_HIT';
+                    if (fromLiveOptionFeed || rec.isLiveOcLtp) rec.optOutcomeConfirmed = true;
+                } else if (t1 > entry && ltp >= t1) {
+                    rec.status = 'TGT_1_HIT';
+                    if (fromLiveOptionFeed || rec.isLiveOcLtp) rec.optOutcomeConfirmed = true;
+                } else if (sl > 0 && ltp <= sl && ltp < entry) {
+                    rec.status = 'SL_HIT';
+                    if (fromLiveOptionFeed || rec.isLiveOcLtp) rec.optOutcomeConfirmed = true;
+                } else {
+                    rec.status = 'OPEN';
+                }
+            }
+        }
+
+        rec.resultText = statusDisplayText(rec.status);
+        if (rec.status === 'TGT_2_HIT' || rec.status === 'TGT_1_HIT') {
+            rec.chancePct = 100;
+        } else if (rec.status === 'SL_HIT') {
+            rec.chancePct = 0;
+        } else if (entry > 0 && ltp > 0) {
+            rec.chancePct = computeOpenChancePct(rec);
+        }
+        return rec;
     }
 
     function normalizeRecord(raw) {
@@ -556,18 +739,9 @@
         if (String(raw.resultText || '').toUpperCase().includes('MARKET CLOSE') && !(liveLtp > 0 && sl > 0 && liveLtp <= sl)) {
             status = 'OPEN';
         }
-        // Auto-repair stuck OPEN rows whose live LTP already breached SL
-        if (status === 'OPEN' && liveLtp > 0 && sl > 0 && liveLtp <= sl) {
-            status = 'SL_HIT';
-        }
-        if (status !== 'TGT_2_HIT' && target2 > 0 && liveLtp >= target2 && entry > 0 && liveLtp > entry) {
-            status = 'TGT_2_HIT';
-        } else if (status === 'OPEN' && target1 > 0 && liveLtp >= target1 && entry > 0 && liveLtp > entry) {
-            status = 'TGT_1_HIT';
-        }
 
         const id = String(raw.id || `${modMeta.id}_${dt.isoDate}_${parsed.base}_${parsed.side}_${parsed.strike}_${Math.round(entry)}`);
-        return {
+        const rec = {
             id,
             moduleId: modMeta.id,
             moduleLabel: modMeta.label,
@@ -593,11 +767,32 @@
             status,
             resultText: statusDisplayText(status),
             chancePct: Number.isFinite(Number(raw.chancePct ?? raw.possibilityPct)) ? Math.round(Number(raw.chancePct ?? raw.possibilityPct)) : 70,
-            pinned: Boolean(raw.pinned),
+            pinned: Boolean(raw.pinned) || isPinnedKey(id, `${parsed.base}::${entry.toFixed(1)}`),
+            optOutcomeConfirmed: Boolean(raw.optOutcomeConfirmed),
+            isLiveOcLtp: Boolean(raw.isLiveOcLtp),
+            lastLtpAt: Number(raw.lastLtpAt) > 0 ? Number(raw.lastLtpAt) : 0,
+            optPeakLtp: Number(raw.optPeakLtp) > 0 ? Number(raw.optPeakLtp) : 0,
+            optTroughLtp: Number(raw.optTroughLtp) > 0 ? Number(raw.optTroughLtp) : 0,
             interval: String(raw.interval || '5m').toLowerCase(),
             sigId: raw.sigId || null,
             signalTimeSec: Number(raw.signalTimeSec) || Math.floor(createdMs / 1000)
         };
+        return reconcileOptionResultFromPrices(rec, false);
+    }
+
+    function shouldAdoptIncomingLtp(target, incoming) {
+        const incLtp = Number(incoming?.liveLtp) || 0;
+        if (incLtp <= 0) return false;
+        const curLtp = Number(target?.liveLtp) || 0;
+        if (curLtp <= 0) return true;
+        const curLive = Boolean(target?.isLiveOcLtp) || (Number(target?.lastLtpAt) || 0) > 0;
+        const incLive = Boolean(incoming?.isLiveOcLtp) || (Number(incoming?.lastLtpAt) || 0) > 0;
+        if (curLive && !incLive) return false;
+        if (incLive && !curLive) return true;
+        const curTs = Number(target?.lastLtpAt) || 0;
+        const incTs = Number(incoming?.lastLtpAt) || 0;
+        if (curTs > 0 && incTs > 0) return incTs >= curTs;
+        return curTs === 0;
     }
 
     function dedupKeepEarliest(list, tsField = 'createdMs') {
@@ -620,18 +815,22 @@
             const seKey = getScriptEntryKey(item);
             if (seKey && byScriptEntry.has(seKey)) {
                 const kept = byScriptEntry.get(seKey);
-                kept.pinned = Boolean(kept.pinned || item.pinned);
-                if (Number(item.liveLtp) > 0) kept.liveLtp = item.liveLtp;
+                kept.pinned = Boolean(kept.pinned || item.pinned || isPinnedRecord(kept) || isPinnedRecord(item));
+                if (shouldAdoptIncomingLtp(kept, item)) {
+                    kept.liveLtp = item.liveLtp;
+                    if (Number(item.lastLtpAt) > 0) kept.lastLtpAt = Number(item.lastLtpAt);
+                }
                 if (item.target1 > 0 && !(kept.target1 > 0)) kept.target1 = item.target1;
                 if (item.target2 > 0 && !(kept.target2 > 0)) kept.target2 = item.target2;
                 if (item.sl > 0 && !(kept.sl > 0)) kept.sl = item.sl;
-                if (kept.status === 'OPEN' && item.status && item.status !== 'OPEN') {
+                if (item.optPeakLtp > (kept.optPeakLtp || 0)) kept.optPeakLtp = item.optPeakLtp;
+                if (item.optTroughLtp > 0 && (!(kept.optTroughLtp > 0) || item.optTroughLtp < kept.optTroughLtp)) kept.optTroughLtp = item.optTroughLtp;
+                if (item.isLiveOcLtp) kept.isLiveOcLtp = true;
+                if (item.optOutcomeConfirmed) {
+                    kept.optOutcomeConfirmed = true;
                     kept.status = item.status;
-                    kept.resultText = statusDisplayText(item.status);
-                } else if (item.status === 'TGT_2_HIT' || item.status === 'SL_HIT') {
-                    kept.status = item.status;
-                    kept.resultText = statusDisplayText(item.status);
                 }
+                reconcileOptionResultFromPrices(kept, false);
                 continue;
             }
 
@@ -639,12 +838,19 @@
                 const mk = getDedupKey(item);
                 const prevSameMk = byModKey.get(mk);
                 if (prevSameMk && item.strike !== '--' && prevSameMk.strike !== '--' && Math.abs((Number(prevSameMk.entry) || 0) - (Number(item.entry) || 0)) <= 1.0) {
-                    prevSameMk.pinned = Boolean(prevSameMk.pinned || item.pinned);
-                    if (Number(item.liveLtp) > 0) prevSameMk.liveLtp = item.liveLtp;
-                    if (prevSameMk.status === 'OPEN' && item.status && item.status !== 'OPEN') {
-                        prevSameMk.status = item.status;
-                        prevSameMk.resultText = statusDisplayText(item.status);
+                    prevSameMk.pinned = Boolean(prevSameMk.pinned || item.pinned || isPinnedRecord(prevSameMk) || isPinnedRecord(item));
+                    if (shouldAdoptIncomingLtp(prevSameMk, item)) {
+                        prevSameMk.liveLtp = item.liveLtp;
+                        if (Number(item.lastLtpAt) > 0) prevSameMk.lastLtpAt = Number(item.lastLtpAt);
                     }
+                    if (item.optPeakLtp > (prevSameMk.optPeakLtp || 0)) prevSameMk.optPeakLtp = item.optPeakLtp;
+                    if (item.optTroughLtp > 0 && (!(prevSameMk.optTroughLtp > 0) || item.optTroughLtp < prevSameMk.optTroughLtp)) prevSameMk.optTroughLtp = item.optTroughLtp;
+                    if (item.isLiveOcLtp) prevSameMk.isLiveOcLtp = true;
+                    if (item.optOutcomeConfirmed) {
+                        prevSameMk.optOutcomeConfirmed = true;
+                        prevSameMk.status = item.status;
+                    }
+                    reconcileOptionResultFromPrices(prevSameMk, false);
                     continue;
                 }
                 if (!prevSameMk) byModKey.set(mk, item);
@@ -664,18 +870,21 @@
         const bySe = new Map();
         const byKey = new Map();
         for (const ev of sortedAsc) {
+            reconcileOptionResultFromPrices(ev, false);
             const ek = String(ev.eventKey || '');
             const seKey = getScriptEntryKey(ev);
             const existing = (seKey && bySe.get(seKey)) || (ek && byKey.get(ek)) || null;
             if (existing) {
-                if (Number(ev.liveLtp) > 0) existing.liveLtp = ev.liveLtp;
-                if (existing.status === 'OPEN' && ev.status && ev.status !== 'OPEN') {
-                    existing.status = ev.status;
-                    existing.resultText = statusDisplayText(ev.status);
-                } else if (ev.status === 'TGT_2_HIT' || ev.status === 'SL_HIT') {
-                    existing.status = ev.status;
-                    existing.resultText = statusDisplayText(ev.status);
+                if (shouldAdoptIncomingLtp(existing, ev)) {
+                    existing.liveLtp = ev.liveLtp;
+                    if (Number(ev.lastLtpAt) > 0) existing.lastLtpAt = Number(ev.lastLtpAt);
+                    if (ev.isLiveOcLtp) existing.isLiveOcLtp = true;
                 }
+                if (ev.optOutcomeConfirmed) {
+                    existing.optOutcomeConfirmed = true;
+                    existing.status = ev.status;
+                }
+                reconcileOptionResultFromPrices(existing, false);
                 continue;
             }
             if (seKey) bySe.set(seKey, ev);
@@ -695,6 +904,28 @@
         return false;
     }
 
+    function rebuildLifetimeFromArchive() {
+        const fresh = createEmptyLifetime();
+        for (const rec of state.archive) {
+            if (!rec || !fresh[rec.moduleId]) continue;
+            if (rec.status !== 'TGT_2_HIT' && rec.status !== 'SL_HIT') continue;
+            const bucket = fresh[rec.moduleId];
+            if (bucket.settledIds[rec.id]) continue;
+            bucket.settledIds[rec.id] = rec.status;
+            const pnl = computeRowPnl(rec);
+            if (rec.status === 'TGT_2_HIT') {
+                bucket.tgt2 += 1;
+                if (pnl >= 0) bucket.totalProfit += pnl;
+                else bucket.totalLoss += Math.abs(pnl);
+            } else if (rec.status === 'SL_HIT') {
+                bucket.sl += 1;
+                if (pnl < 0) bucket.totalLoss += Math.abs(pnl);
+                else bucket.totalProfit += pnl;
+            }
+        }
+        state.lifetime = fresh;
+    }
+
     function loadPersisted() {
         try {
             const rawDel = localStorage.getItem(DELETED_KEY);
@@ -702,6 +933,16 @@
                 const parsedDel = JSON.parse(rawDel);
                 if (Array.isArray(parsedDel.ids)) state.deletedIds = new Set(parsedDel.ids.filter(Boolean).map(String));
                 if (Array.isArray(parsedDel.seKeys)) state.deletedSeKeys = new Set(parsedDel.seKeys.filter(Boolean).map(String));
+            }
+        } catch (_) {}
+        let hasPinnedStore = false;
+        try {
+            const rawPin = localStorage.getItem(PINNED_KEY);
+            if (rawPin) {
+                hasPinnedStore = true;
+                const parsedPin = JSON.parse(rawPin);
+                if (Array.isArray(parsedPin.ids)) state.pinnedIds = new Set(parsedPin.ids.filter(Boolean).map(String));
+                if (Array.isArray(parsedPin.seKeys)) state.pinnedSeKeys = new Set(parsedPin.seKeys.filter(Boolean).map(String));
             }
         } catch (_) {}
         try {
@@ -714,26 +955,48 @@
                 if (Array.isArray(parsed.archive)) {
                     state.archive = parsed.archive.map(normalizeRecord).filter(r => r && !isDeletedRecord(r));
                 }
+                if (!hasPinnedStore) {
+                    [...state.entries, ...state.archive].forEach(r => {
+                        if (r && r.pinned) {
+                            if (r.id) state.pinnedIds.add(String(r.id));
+                            const sk = getScriptEntryKey(r);
+                            if (sk) state.pinnedSeKeys.add(sk);
+                        }
+                    });
+                }
             }
         } catch (_) {}
+
+        enforceContractOverTransitions();
+
+        let loadedSchemaV = 0;
         try {
             const rawLife = localStorage.getItem(LIFETIME_KEY);
             if (rawLife) {
                 const parsed = JSON.parse(rawLife);
-                MODULES.forEach(m => {
-                    if (parsed && parsed[m.id]) {
-                        state.lifetime[m.id] = {
-                            tgt1: Number(parsed[m.id].tgt1) || 0,
-                            tgt2: Number(parsed[m.id].tgt2) || 0,
-                            sl: Number(parsed[m.id].sl) || 0,
-                            totalProfit: Number(parsed[m.id].totalProfit) || 0,
-                            totalLoss: Number(parsed[m.id].totalLoss) || 0,
-                            settledIds: (parsed[m.id].settledIds && typeof parsed[m.id].settledIds === 'object') ? parsed[m.id].settledIds : {}
-                        };
-                    }
-                });
+                loadedSchemaV = Number(parsed?.schemaV) || 0;
+                if (loadedSchemaV >= LIFETIME_SCHEMA_VERSION) {
+                    state.lifetime.schemaV = LIFETIME_SCHEMA_VERSION;
+                    MODULES.forEach(m => {
+                        if (parsed && parsed[m.id]) {
+                            state.lifetime[m.id] = {
+                                tgt1: Number(parsed[m.id].tgt1) || 0,
+                                tgt2: Number(parsed[m.id].tgt2) || 0,
+                                sl: Number(parsed[m.id].sl) || 0,
+                                totalProfit: Number(parsed[m.id].totalProfit) || 0,
+                                totalLoss: Number(parsed[m.id].totalLoss) || 0,
+                                settledIds: (parsed[m.id].settledIds && typeof parsed[m.id].settledIds === 'object') ? parsed[m.id].settledIds : {}
+                            };
+                        }
+                    });
+                }
             }
         } catch (_) {}
+
+        if (loadedSchemaV < LIFETIME_SCHEMA_VERSION) {
+            rebuildLifetimeFromArchive();
+        }
+
         try {
             const rawEvents = localStorage.getItem(NOTIF_EVENTS_KEY);
             if (rawEvents) {
@@ -744,7 +1007,11 @@
                         .map(e => {
                             const expRaw = String(e.expiryTag || '').trim().toUpperCase();
                             const validExp = expRaw.match(/^\d{2}[A-Z]{3}\d{4}$/) ? expRaw : (isoToExpiryTag(expRaw) || resolveActiveExpiryTag(e.symbolBase || e.symbol, e.eventMs));
-                            return { ...e, expiryTag: validExp || '--', expToday: isExpiryToday(validExp) };
+                            return reconcileOptionResultFromPrices({
+                                ...e,
+                                expiryTag: validExp || '--',
+                                expToday: isExpiryToday(validExp)
+                            }, false);
                         });
                     state.notifEvents = dedupEventsKeepEarliest(repaired);
                 }
@@ -759,6 +1026,7 @@
                 seKeys: Array.from(state.deletedSeKeys).slice(-2000)
             }));
         } catch (_) {}
+        savePinnedKeys();
         try {
             localStorage.setItem(STORE_KEY, JSON.stringify({
                 entries: state.entries.slice(0, MAX_ACTIVE_ROWS),
@@ -801,6 +1069,10 @@
             target1: rec.target1,
             target2: rec.target2,
             sl: rec.sl,
+            optOutcomeConfirmed: Boolean(rec.optOutcomeConfirmed),
+            isLiveOcLtp: Boolean(rec.isLiveOcLtp),
+            optPeakLtp: Number(rec.optPeakLtp) || 0,
+            optTroughLtp: Number(rec.optTroughLtp) || 0,
             status: rec.status,
             resultText: statusDisplayText(rec.status),
             eventMs,
@@ -813,20 +1085,24 @@
         if (existingIdx !== -1) {
             const prev = state.notifEvents[existingIdx];
             const keepPrevTime = (Number(prev.eventMs) || Infinity) <= eventMs;
-            state.notifEvents[existingIdx] = {
+            const mergedEv = {
                 ...prev,
-                liveLtp: Number(rec.liveLtp) > 0 ? rec.liveLtp : prev.liveLtp,
+                liveLtp: shouldAdoptIncomingLtp(prev, rec) ? rec.liveLtp : prev.liveLtp,
+                lastLtpAt: Math.max(Number(rec.lastLtpAt) || 0, Number(prev.lastLtpAt) || 0),
                 target1: rec.target1 > 0 ? rec.target1 : prev.target1,
                 target2: rec.target2 > 0 ? rec.target2 : prev.target2,
                 sl: rec.sl > 0 ? rec.sl : prev.sl,
-                status: (prev.status === 'OPEN' || rec.status === 'TGT_2_HIT' || rec.status === 'SL_HIT') ? rec.status : prev.status,
-                resultText: statusDisplayText((prev.status === 'OPEN' || rec.status === 'TGT_2_HIT' || rec.status === 'SL_HIT') ? rec.status : prev.status),
+                optOutcomeConfirmed: Boolean(rec.optOutcomeConfirmed || prev.optOutcomeConfirmed),
+                isLiveOcLtp: Boolean(rec.isLiveOcLtp || prev.isLiveOcLtp),
+                optPeakLtp: Math.max(Number(rec.optPeakLtp) || 0, Number(prev.optPeakLtp) || 0),
+                status: rec.optOutcomeConfirmed ? rec.status : prev.status,
                 eventMs: keepPrevTime ? prev.eventMs : eventMs,
                 dateLabel: keepPrevTime ? prev.dateLabel : ist.dateLabel,
                 time12: keepPrevTime ? prev.time12 : ist.time12
             };
+            state.notifEvents[existingIdx] = reconcileOptionResultFromPrices(mergedEv, false);
         } else {
-            state.notifEvents.unshift(payload);
+            state.notifEvents.unshift(reconcileOptionResultFromPrices(payload, false));
         }
         state.notifEvents = dedupEventsKeepEarliest(state.notifEvents);
     }
@@ -877,10 +1153,8 @@
         const stay = [];
         const moved = [];
         for (const rec of combined) {
-            if (rec.status === 'OPEN' && rec.liveLtp > 0 && rec.sl > 0 && rec.liveLtp <= rec.sl) {
-                rec.status = 'SL_HIT';
-                rec.resultText = 'SL Hit';
-            }
+            if (isPinnedRecord(rec)) rec.pinned = true;
+            reconcileOptionResultFromPrices(rec, false);
             if (!rec.pinned && (rec.status === 'TGT_2_HIT' || rec.status === 'SL_HIT')) {
                 registerLifetimeOutcome(rec);
                 moved.push(rec);
@@ -891,16 +1165,18 @@
                 stay.push(rec);
             }
         }
+        sortEntriesInPlace(stay);
+        sortEntriesInPlace(moved);
         state.entries = stay.slice(0, MAX_ACTIVE_ROWS);
         state.archive = moved.slice(0, MAX_ARCHIVE_ROWS);
         state.notifEvents = dedupEventsKeepEarliest(state.notifEvents);
-        sortEntriesInPlace(state.entries);
-        sortEntriesInPlace(state.archive);
     }
 
     function sortEntriesInPlace(arr) {
         arr.sort((a, b) => {
-            if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
+            const aPin = Boolean(a.pinned);
+            const bPin = Boolean(b.pinned);
+            if (aPin !== bPin) return aPin ? -1 : 1;
             const aOpen = a.status === 'OPEN' || a.status === 'TGT_1_HIT';
             const bOpen = b.status === 'OPEN' || b.status === 'TGT_1_HIT';
             if (aOpen !== bOpen) return aOpen ? -1 : 1;
@@ -931,22 +1207,38 @@
         if (idx !== -1) {
             const existing = foundIn[idx];
             const prevStatus = existing.status;
-            if (rec.liveLtp > 0 && Math.abs(rec.liveLtp - (Number(existing.liveLtp) || 0)) > 0.005) {
+            const existingHasFreshLiveLtp = Boolean(
+                existing.isLiveOcLtp ||
+                (Number(existing.lastLtpAt) || 0) > 0 ||
+                optionLtpCache.has(getOptionBatchKey(existing))
+            );
+            const allowIncomingLtp = Boolean(
+                rec.liveLtp > 0 &&
+                !opts.preserveLiveLtp &&
+                !(existingHasFreshLiveLtp && !rec.isLiveOcLtp)
+            );
+            if (allowIncomingLtp && Math.abs(rec.liveLtp - (Number(existing.liveLtp) || 0)) > 0.005) {
                 existing.prevLiveLtp = Number(existing.liveLtp) || rec.liveLtp;
                 existing.ltpTrend = rec.liveLtp > existing.prevLiveLtp ? 1 : -1;
                 existing.liveLtp = rec.liveLtp;
+                if (rec.isLiveOcLtp) existing.lastLtpAt = Number(rec.lastLtpAt) || Date.now();
             }
+            applyOptionBatchQuoteToRecord(existing);
             if (rec.target1 > 0) existing.target1 = rec.target1;
             if (rec.target2 > 0) existing.target2 = rec.target2;
             if (rec.sl > 0) existing.sl = rec.sl;
-            if (rec.status !== 'OPEN' && existing.status === 'OPEN') {
+            if (rec.isLiveOcLtp) existing.isLiveOcLtp = true;
+            if (rec.optOutcomeConfirmed) {
+                existing.optOutcomeConfirmed = true;
                 existing.status = rec.status;
-                existing.resultText = statusDisplayText(rec.status);
-            } else if (rec.status === 'TGT_2_HIT' || rec.status === 'SL_HIT') {
-                existing.status = rec.status;
-                existing.resultText = statusDisplayText(rec.status);
             }
-            if (existing.pinned) existing.pinned = true;
+            reconcileOptionResultFromPrices(existing, Boolean(rec.isLiveOcLtp));
+            existing.pinned = Boolean(existing.pinned || isPinnedRecord(existing) || rec.pinned);
+            if (existing.pinned) {
+                if (existing.id) state.pinnedIds.add(String(existing.id));
+                const ek = getScriptEntryKey(existing);
+                if (ek) state.pinnedSeKeys.add(ek);
+            }
             // Sync live fields into matching notification event log entries
             if (existing.status !== prevStatus && (existing.status === 'TGT_1_HIT' || existing.status === 'TGT_2_HIT' || existing.status === 'SL_HIT')) {
                 recordNotificationEvent(existing, existing.status, Date.now());
@@ -956,6 +1248,8 @@
             }
         } else {
             isBrandNew = true;
+            applyOptionBatchQuoteToRecord(rec);
+            reconcileOptionResultFromPrices(rec, Boolean(rec.isLiveOcLtp));
             state.entries.unshift(rec);
             recordNotificationEvent(rec, 'NEW', state.hydrated ? Date.now() : (rec.createdMs || Date.now()));
             if (state.hydrated && !opts.silent) {
@@ -1003,12 +1297,14 @@
                 sl: parsePriceNum(item.sl ?? item.sl1),
                 status: item.status,
                 resultText: item.resultText,
+                isLiveOcLtp: Boolean(item.isLiveOc && Number(item.liveLtp) > 0 && Number(item.liveLtp) !== entryNum),
+                optOutcomeConfirmed: Boolean(item.optOutcomeConfirmed),
                 chancePct: item.possibilityPct,
                 signalTimeSec: Number(item.signalTimeSec) || (Number(item.timestamp) ? Math.floor(Number(item.timestamp) / 1000) : 0),
                 timestampMs: Number(item.timestamp || item.createdAt) || 0,
                 interval: item.interval || '5m',
                 sigId: item.sigId || item.id
-            }, { skipRender: true });
+            }, { skipRender: true, preserveLiveLtp: opts.preserveLiveLtp !== false });
         }
         if (!opts.skipRender) {
             enforceContractOverTransitions();
@@ -1077,7 +1373,7 @@
                     chancePct: item.possibilityPct ?? item.chancePct ?? 74,
                     timestampMs: item.timestampMs || item.createdAtMs || (Number(item.signalTime) ? Number(item.signalTime) * 1000 : Date.now()),
                     sigId: item.id
-                }, { skipRender: true });
+                }, { skipRender: true, preserveLiveLtp: true });
             }
         } catch (_) {}
 
@@ -1086,7 +1382,7 @@
             if (Array.isArray(global.RahulAllInOneTerminal?.getSignals?.())) {
                 for (const item of global.RahulAllInOneTerminal.getSignals()) {
                     if (!item) continue;
-                    upsertSignal({ ...item, module: 'ALL-IN-ONE TERMINAL' }, { skipRender: true });
+                    upsertSignal({ ...item, module: 'ALL-IN-ONE TERMINAL' }, { skipRender: true, preserveLiveLtp: true });
                 }
             }
         } catch (_) {}
@@ -1186,6 +1482,11 @@
                         const t2Val = plan ? Number(plan.optTgt2) : Number(sig.tgt2);
                         const slVal = plan ? Number(plan.optSl ?? plan.optSl1) : Number(sig.sl);
                         const liveVal = (plan && Number(plan.liveAtmPrice) > 0) ? Number(plan.liveAtmPrice) : entryVal;
+                        const optStatus = (plan?.isLiveOc && Number(plan?.liveAtmPrice) > 0 && entryVal > 0)
+                            ? ((t2Val > entryVal && liveVal >= t2Val) ? 'TGT 2 HIT'
+                                : ((t1Val > entryVal && liveVal >= t1Val) ? 'TGT 1 HIT'
+                                    : ((slVal > 0 && liveVal <= slVal && liveVal < entryVal) ? 'SL HIT' : 'OPEN')))
+                            : 'OPEN';
                         upsertSignal({
                             id: `ccb_${sig.id}`,
                             module: 'CANDLE CHART BASIC',
@@ -1202,12 +1503,14 @@
                             target1: t1Val,
                             target2: t2Val,
                             sl: slVal,
-                            status: sig.status === 'TARGET_HIT' ? 'TGT 2 HIT' : (sig.status === 'SL_HIT' ? 'SL HIT' : 'OPEN'),
+                            status: optStatus,
+                            isLiveOcLtp: Boolean(plan?.isLiveOc && Number(plan?.liveAtmPrice) > 0),
+                            optOutcomeConfirmed: Boolean(plan?.isLiveOc && Number(plan?.liveAtmPrice) > 0 && optStatus !== 'OPEN'),
                             chancePct: sig.strengthScore || 75,
                             signalTimeSec: sig.signalTime || sig.time,
                             interval: '5m',
                             sigId: sig.id
-                        }, { skipRender: true });
+                        }, { skipRender: true, preserveLiveLtp: !(plan?.isLiveOc && Number(plan?.liveAtmPrice) > 0) });
                     }
 
                     // Also record into AI DIGITAL LIST with flag 'Candle Chart Basic'
@@ -1381,21 +1684,7 @@
             if (!res.ok) return;
             const json = await res.json();
             if (!json || !Array.isArray(json.quotes)) return;
-            const ts = Date.now();
-            for (const q of json.quotes) {
-                if (q && q.key && Number(q.ltp) > 0) {
-                    optionLtpCache.set(q.key, {
-                        ltp: Number(q.ltp),
-                        change: Number(q.change || 0),
-                        expiry: q.expiry || '',
-                        strike: Number(q.strike || 0),
-                        atmStrike: Number(q.atmStrike || 0),
-                        delta: Number(q.delta || 0),
-                        matchedExact: Boolean(q.matchedExact),
-                        ts
-                    });
-                }
-            }
+            ingestOptionBatchQuotes(json.quotes);
         } catch (_) {
             // Silent retry on next 220ms tick
         } finally {
@@ -1403,10 +1692,55 @@
         }
     }
 
+    function ingestOptionBatchQuotes(quotes) {
+        if (!Array.isArray(quotes) || quotes.length === 0) return 0;
+        const ts = Date.now();
+        let count = 0;
+        for (const q of quotes) {
+            if (q && q.key && Number(q.ltp) > 0) {
+                optionLtpCache.set(q.key, {
+                    ltp: Number(q.ltp),
+                    change: Number(q.change || 0),
+                    expiry: q.expiry || '',
+                    strike: Number(q.strike || 0),
+                    atmStrike: Number(q.atmStrike || 0),
+                    delta: Number(q.delta || 0),
+                    matchedExact: q.matchedExact !== false,
+                    ts
+                });
+                count += 1;
+            }
+        }
+        return count;
+    }
+
+    function expiryTagToIso(tag) {
+        const s = String(tag || '').trim().toUpperCase();
+        if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
+        const m = s.match(/^(\d{1,2})([A-Z]{3})(\d{2,4})$/);
+        if (!m) return '';
+        const idx = MONTHS_SHORT.indexOf(m[2]);
+        if (idx === -1) return '';
+        const yr = m[3].length === 2 ? `20${m[3]}` : m[3];
+        return `${yr}-${String(idx + 1).padStart(2, '0')}-${m[1].padStart(2, '0')}`;
+    }
+
     function applyOptionBatchQuoteToRecord(rec) {
         const key = getOptionBatchKey(rec);
         const q = optionLtpCache.get(key);
         if (!q || !(q.ltp > 0)) return 0;
+
+        // Strictly require matching strike & expiry so LTP only tracks this exact option contract
+        const recStrike = Number(String(rec.strike || '').replace(/[^0-9.]/g, '')) || 0;
+        if (recStrike > 0) {
+            if (q.matchedExact === false) return 0;
+            if (q.strike > 0 && Math.abs(q.strike - recStrike) > Math.max(0.5, recStrike * 0.002)) return 0;
+        }
+        const recExpIso = expiryTagToIso(rec.expiryTag);
+        const qExpIso = expiryTagToIso(q.expiry);
+        if (recExpIso && qExpIso && qExpIso !== recExpIso) return 0;
+
+        rec.isLiveOcLtp = true;
         const prev = Number(rec.liveLtp || 0);
         if (Math.abs(q.ltp - prev) > 0.004) {
             rec.prevLiveLtp = prev > 0 ? prev : q.ltp;
@@ -1415,6 +1749,7 @@
             rec.lastLtpAt = q.ts;
             return rec.ltpTrend;
         }
+        rec.lastLtpAt = Math.max(Number(rec.lastLtpAt) || 0, Number(q.ts) || 0);
         if (!rec.ltpTrend && q.change !== 0) {
             rec.ltpTrend = q.change > 0 ? 1 : -1;
         }
@@ -1463,25 +1798,10 @@
             if (flashDir !== 0) {
                 ltpChanged = true;
             }
-
-            // Re-evaluate SL / TGT transitions strictly on real option-price breach
-            if (rec.status === 'OPEN' && rec.liveLtp > 0) {
-                if (rec.sl > 0 && rec.liveLtp <= rec.sl) {
-                    rec.status = 'SL_HIT';
-                    rec.resultText = 'SL Hit';
-                    statusChanged = true;
-                } else if (rec.target2 > 0 && rec.liveLtp >= rec.target2) {
-                    rec.status = 'TGT_2_HIT';
-                    rec.resultText = 'Tgt 2 Hit';
-                    statusChanged = true;
-                } else if (rec.target1 > 0 && rec.liveLtp >= rec.target1) {
-                    rec.status = 'TGT_1_HIT';
-                    rec.resultText = 'Tgt 1 Hit';
-                    statusChanged = true;
-                }
-            } else if (rec.status === 'TGT_1_HIT' && rec.target2 > 0 && rec.liveLtp >= rec.target2) {
-                rec.status = 'TGT_2_HIT';
-                rec.resultText = 'Tgt 2 Hit';
+            const hasLiveOptQuote = optionLtpCache.has(getOptionBatchKey(rec));
+            const prevStatus = rec.status;
+            reconcileOptionResultFromPrices(rec, hasLiveOptQuote);
+            if (rec.status !== prevStatus) {
                 statusChanged = true;
             }
 
@@ -1502,6 +1822,14 @@
                 const ageStr = `${rec.time12} ${formatAgeSuffix(rec.createdMs, nowMs)}`;
                 if (cached.timeEl && cached.timeEl.textContent !== ageStr) {
                     cached.timeEl.textContent = ageStr;
+                }
+                if (cached.resEl) {
+                    if (cached.resEl.textContent !== rec.resultText) cached.resEl.textContent = rec.resultText;
+                    cached.resEl.className = `notif-res-badge ${rec.status === 'TGT_2_HIT' || rec.status === 'TGT_1_HIT' ? 'is-res-tgt' : (rec.status === 'SL_HIT' ? 'is-res-sl' : 'is-res-open')}`;
+                }
+                const chStr = `${rec.chancePct}%`;
+                if (cached.chanceEl && cached.chanceEl.textContent !== chStr) {
+                    cached.chanceEl.textContent = chStr;
                 }
             }
         }
@@ -1537,19 +1865,31 @@
                 const liveRec = liveById.get(ev.recId) || ev;
                 const evFlash = applyOptionBatchQuoteToRecord(liveRec);
                 if (evFlash !== 0) ltpChanged = true;
-                const merged = {
+                const hasEvOptQuote = optionLtpCache.has(getOptionBatchKey(liveRec));
+                const merged = reconcileOptionResultFromPrices({
                     ...ev,
                     entry: Number(ev.entry) > 0 ? ev.entry : liveRec.entry,
                     liveLtp: (Number(liveRec.liveLtp) > 0 ? liveRec.liveLtp : ev.liveLtp),
+                    target1: Number(liveRec.target1) > 0 ? liveRec.target1 : ev.target1,
+                    target2: Number(liveRec.target2) > 0 ? liveRec.target2 : ev.target2,
+                    sl: Number(liveRec.sl) > 0 ? liveRec.sl : ev.sl,
+                    optOutcomeConfirmed: Boolean(liveRec.optOutcomeConfirmed || ev.optOutcomeConfirmed),
+                    isLiveOcLtp: Boolean(liveRec.isLiveOcLtp || ev.isLiveOcLtp),
+                    optPeakLtp: Math.max(Number(liveRec.optPeakLtp) || 0, Number(ev.optPeakLtp) || 0),
+                    optTroughLtp: Math.min(Number(liveRec.optTroughLtp) || Infinity, Number(ev.optTroughLtp) || Infinity) || 0,
                     ltpTrend: liveRec.ltpTrend || ev.ltpTrend || 0,
                     status: liveRec.status || ev.status
-                };
+                }, hasEvOptQuote);
                 const evPnl = computeRowPnl(merged);
                 if (evPnl >= 0) evProfit += evPnl;
                 else evLoss += Math.abs(evPnl);
                 const cachedEv = state.eventRowDomMap.get(ev.eventKey);
                 if (!cachedEv) continue;
                 applyLtpDomUpdate(cachedEv.ltpEl, merged.liveLtp, merged, evFlash);
+                if (cachedEv.resEl) {
+                    if (cachedEv.resEl.textContent !== merged.resultText) cachedEv.resEl.textContent = merged.resultText;
+                    cachedEv.resEl.className = `notif-res-badge ${merged.status === 'TGT_2_HIT' || merged.status === 'TGT_1_HIT' ? 'is-res-tgt' : (merged.status === 'SL_HIT' ? 'is-res-sl' : 'is-res-open')}`;
+                }
                 const evPnlStr = fmtInr(evPnl, 0);
                 if (cachedEv.pnlEl && cachedEv.pnlEl.textContent !== evPnlStr) {
                     cachedEv.pnlEl.textContent = evPnlStr;
@@ -1735,15 +2075,22 @@
             const mod = getModuleMeta(ev.moduleId);
             const rawExp = String(ev.expiryTag || liveRec.expiryTag || '').trim().toUpperCase();
             const safeExpiryTag = rawExp.match(/^\d{2}[A-Z]{3}\d{4}$/) ? rawExp : (isoToExpiryTag(rawExp) || resolveActiveExpiryTag(ev.symbolBase || ev.symbol, ev.eventMs));
-            const merged = {
+            const hasEvOptQuote = optionLtpCache.has(getOptionBatchKey(liveRec));
+            const merged = reconcileOptionResultFromPrices({
                 ...ev,
                 expiryTag: safeExpiryTag || '--',
                 expToday: isExpiryToday(safeExpiryTag),
                 entry: Number(ev.entry) > 0 ? ev.entry : liveRec.entry,
                 liveLtp: (Number(liveRec.liveLtp) > 0 ? liveRec.liveLtp : ev.liveLtp),
-                status: liveRec.status || ev.status,
-                resultText: statusDisplayText(liveRec.status || ev.status)
-            };
+                target1: Number(liveRec.target1) > 0 ? liveRec.target1 : ev.target1,
+                target2: Number(liveRec.target2) > 0 ? liveRec.target2 : ev.target2,
+                sl: Number(liveRec.sl) > 0 ? liveRec.sl : ev.sl,
+                optOutcomeConfirmed: Boolean(liveRec.optOutcomeConfirmed || ev.optOutcomeConfirmed),
+                isLiveOcLtp: Boolean(liveRec.isLiveOcLtp || ev.isLiveOcLtp),
+                optPeakLtp: Math.max(Number(liveRec.optPeakLtp) || 0, Number(ev.optPeakLtp) || 0),
+                optTroughLtp: Math.min(Number(liveRec.optTroughLtp) || Infinity, Number(ev.optTroughLtp) || Infinity) || 0,
+                status: liveRec.status || ev.status
+            }, hasEvOptQuote);
             const pnl = computeRowPnl(merged);
             if (pnl >= 0) totalProfit += pnl;
             else totalLoss += Math.abs(pnl);
@@ -1770,11 +2117,11 @@
                 <td class="notif-td-strike" data-label="Strike"><span class="np-strike">${escapeHtml(merged.strike)}</span></td>
                 <td class="notif-td-num notif-td-entry" data-label="Entry">₹${fmtNum(merged.entry, 2)}</td>
                 <td class="notif-td-num notif-td-ltp ${getLtpTrendClass(merged)}" data-role="ltp" data-label="Live LTP">₹${fmtNum(merged.liveLtp, 2)}</td>
-                <td class="notif-td-num notif-td-tgtpts ${tgtPtsInfo.pos ? 'is-pos' : ''}" data-label="Tgt Points" title="${escapeHtml(tgtPtsInfo.title)}">${escapeHtml(tgtPtsInfo.text)}</td>
                 <td class="notif-td-num notif-td-tgts" data-label="Target 1 / 2">₹${fmtNum(merged.target1, 2)} / ₹${fmtNum(merged.target2, 2)}</td>
                 <td class="notif-td-num notif-td-sl" data-label="Stop Loss">₹${fmtNum(merged.sl, 0)}</td>
+                <td class="notif-td-num notif-td-tgtpts ${tgtPtsInfo.pos ? 'is-pos' : ''}" data-label="Tgt Points" title="${escapeHtml(tgtPtsInfo.title)}">${escapeHtml(tgtPtsInfo.text)}</td>
                 <td class="notif-td-num notif-td-pnl ${pnl > 0 ? 'is-pos' : (pnl < 0 ? 'is-neg' : '')}" data-role="pnl" data-label="Profit / Loss">${escapeHtml(fmtInr(pnl, 0))}</td>
-                <td class="notif-td-res" data-label="Result"><span class="notif-res-badge ${resCls}">${escapeHtml(merged.resultText)}</span></td>
+                <td class="notif-td-res" data-label="Result"><span class="notif-res-badge ${resCls}" data-role="res">${escapeHtml(merged.resultText)}</span></td>
                 <td class="notif-td-sel" data-label="Delete"><label class="notif-inline-chk-lbl" title="Select to delete"><span class="notif-chk-mob-tag is-del">Del</span><input type="checkbox" class="notif-sel-chk" ${isSel ? 'checked' : ''} aria-label="Select notification ${escapeHtml(merged.symbolBase)}"></label></td>
             `;
             const selTd = tr.querySelector('.notif-td-sel');
@@ -1796,6 +2143,7 @@
             state.eventRowDomMap.set(ev.eventKey, {
                 ltpEl: tr.querySelector('[data-role="ltp"]'),
                 pnlEl: tr.querySelector('[data-role="pnl"]'),
+                resEl: tr.querySelector('[data-role="res"]'),
                 timeEl: tr.querySelector('[data-role="time"]')
             });
         }
@@ -2024,12 +2372,12 @@
                 </td>
                 <td class="notif-td-num notif-td-entry" data-label="Entry">₹${fmtNum(rec.entry, 2)}</td>
                 <td class="notif-td-num notif-td-ltp ${getLtpTrendClass(rec)}" data-role="ltp" data-label="Live LTP">₹${fmtNum(rec.liveLtp, 2)}</td>
-                <td class="notif-td-num notif-td-tgtpts ${tgtPtsInfo.pos ? 'is-pos' : ''}" data-label="Tgt Points" title="${escapeHtml(tgtPtsInfo.title)}">${escapeHtml(tgtPtsInfo.text)}</td>
                 <td class="notif-td-num notif-td-tgts" data-label="Target 1 / 2">₹${fmtNum(rec.target1, 2)} / ₹${fmtNum(rec.target2, 2)}</td>
                 <td class="notif-td-num notif-td-sl" data-label="Stop Loss">₹${fmtNum(rec.sl, 0)}</td>
+                <td class="notif-td-num notif-td-tgtpts ${tgtPtsInfo.pos ? 'is-pos' : ''}" data-label="Tgt Points" title="${escapeHtml(tgtPtsInfo.title)}">${escapeHtml(tgtPtsInfo.text)}</td>
                 <td class="notif-td-num notif-td-pnl ${pnl > 0 ? 'is-pos' : (pnl < 0 ? 'is-neg' : '')}" data-role="pnl" data-label="P/L (1 Lot)">${escapeHtml(fmtInr(pnl, 0))}</td>
-                <td class="notif-td-res" data-label="Result"><span class="notif-res-badge ${resCls}">${escapeHtml(rec.resultText)}</span></td>
-                <td class="notif-td-chance" data-label="Chance">${escapeHtml(String(rec.chancePct))}%</td>
+                <td class="notif-td-res" data-label="Result"><span class="notif-res-badge ${resCls}" data-role="res">${escapeHtml(rec.resultText)}</span></td>
+                <td class="notif-td-chance" data-role="chance" data-label="Chance">${escapeHtml(String(rec.chancePct))}%</td>
                 <td class="notif-td-sel" data-label="Delete"><label class="notif-inline-chk-lbl" title="Select to delete"><span class="notif-chk-mob-tag is-del">Del</span><input type="checkbox" class="notif-sel-chk" ${isSel ? 'checked' : ''} aria-label="Select ${escapeHtml(rec.symbolBase)}"></label></td>
             `;
 
@@ -2042,11 +2390,7 @@
             if (pinChk) {
                 pinChk.addEventListener('click', ev => ev.stopPropagation());
                 pinChk.addEventListener('change', ev => {
-                    rec.pinned = Boolean(ev.target.checked);
-                    sortEntriesInPlace(state.entries);
-                    sortEntriesInPlace(state.archive);
-                    savePersisted();
-                    renderTable();
+                    setRecordPinned(rec, Boolean(ev.target.checked));
                 });
             }
 
@@ -2071,7 +2415,9 @@
             state.rowDomMap.set(rec.id, {
                 ltpEl: tr.querySelector('[data-role="ltp"]'),
                 pnlEl: tr.querySelector('[data-role="pnl"]'),
-                timeEl: tr.querySelector('[data-role="time"]')
+                timeEl: tr.querySelector('[data-role="time"]'),
+                resEl: tr.querySelector('[data-role="res"]'),
+                chanceEl: tr.querySelector('[data-role="chance"]')
             });
         }
 
@@ -2455,7 +2801,7 @@
     global.syncAioSignalsToNotifHub = function (signals) {
         if (!Array.isArray(signals)) return;
         for (const s of signals) {
-            upsertSignal({ ...s, module: 'ALL-IN-ONE TERMINAL' }, { skipRender: true });
+            upsertSignal({ ...s, module: 'ALL-IN-ONE TERMINAL' }, { skipRender: true, preserveLiveLtp: true });
         }
         scheduleRender();
     };
@@ -2496,6 +2842,11 @@
         triggerAllModuleScans,
         scanCandleChartBasicSignals,
         setFullscreen,
+        setRecordPinned,
+        reconcileOptionResultFromPrices,
+        ingestOptionBatchQuotes,
+        applyOptionBatchQuoteToRecord,
+        getOptionBatchKey,
         playBeep: playNewSuggestionBeep,
         getEntries: () => [...state.entries],
         getArchive: () => [...state.archive],

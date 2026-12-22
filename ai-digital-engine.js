@@ -1819,6 +1819,19 @@
             : { isPut: false, optType: 'CE', side: 'CALL', arrow: '▲', cls: 'is-call' };
     }
 
+    function normalizeOptExpiryIso(raw) {
+        const s = String(raw || '').trim().toUpperCase();
+        if (!s || s === '--') return '';
+        if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
+        const m = s.match(/^(\d{1,2})([A-Z]{3})(\d{2,4})$/);
+        if (!m) return '';
+        const mons = { JAN: '01', FEB: '02', MAR: '03', APR: '04', MAY: '05', JUN: '06', JUL: '07', AUG: '08', SEP: '09', OCT: '10', NOV: '11', DEC: '12' };
+        const mo = mons[m[2]];
+        if (!mo) return '';
+        const yr = m[3].length === 2 ? `20${m[3]}` : m[3];
+        return `${yr}-${mo}-${m[1].padStart(2, '0')}`;
+    }
+
     function resolveLedgerItemLiveLtp(item, ocData = null, liveSpotPrice = null) {
         if (!item) return { ltp: null, text: '--', isLive: false };
         const dec = Number.isFinite(Number(item.optDecimals))
@@ -1827,8 +1840,12 @@
         const hasRupee = String(item.entry || '').includes('₹') || Boolean(item.contractLabel);
         const pfx = hasRupee ? '₹' : '';
 
-        // 1) Exact Option Chain contract LTP lookup (matches entry's exact Strike + CE/PE from /api/option-chain)
-        if (ocData && Array.isArray(ocData.rows) && ocData.rows.length > 0) {
+        const itemExpIso = normalizeOptExpiryIso(item.expiryTag || item.expiry);
+        const ocExpIso = normalizeOptExpiryIso(ocData?.expiry);
+        const expiryCompatible = !itemExpIso || !ocExpIso || itemExpIso === ocExpIso;
+
+        // 1) Exact Option Chain contract LTP lookup (matches entry's exact Expiry + Strike + CE/PE from /api/option-chain)
+        if (ocData && expiryCompatible && Array.isArray(ocData.rows) && ocData.rows.length > 0) {
             const parsed = parseContractStrikeAndType(item.contractLabel, item.direction);
             const targetStrike = Number.isFinite(Number(item.optStrike)) && Number(item.optStrike) > 0
                 ? Number(item.optStrike)
@@ -1839,16 +1856,19 @@
 
             let row = null;
             if (Number.isFinite(targetStrike) && targetStrike > 0) {
+                const tol = Math.max(0.5, targetStrike * 0.002);
                 row = ocData.rows.find(r => Math.abs(Number(r?.strike) - targetStrike) < 0.01) || null;
                 if (!row) {
                     let bestDist = Infinity;
+                    let bestRow = null;
                     for (let i = 0; i < ocData.rows.length; i++) {
                         const d = Math.abs(Number(ocData.rows[i]?.strike) - targetStrike);
                         if (Number.isFinite(d) && d < bestDist) {
                             bestDist = d;
-                            row = ocData.rows[i];
+                            bestRow = ocData.rows[i];
                         }
                     }
+                    if (bestRow && bestDist <= tol) row = bestRow;
                 }
             } else {
                 row = ocData.rows.find(r => Boolean(r && r.isAtm)) || null;
@@ -1979,15 +1999,38 @@
             : (Number.isFinite(entryV) && entryV > 0 ? entryV : 0);
 
         let status = String(sig.status || 'ACTIVE');
-        // Repair stuck OPEN positions where live LTP has already fallen to/below Stop Loss (e.g. ITC 300 PUT Entry 13, SL 11, LTP 6.35)
-        if (status === 'ACTIVE' && Number.isFinite(liveLtpVal) && liveLtpVal > 0 && s1 > 0 && liveLtpVal <= s1 && plan?.isLiveOc) {
-            status = 'SL_HIT';
-        }
         let targetHitLevel = Number(sig.targetHitLevel) || (sig.tgt2Hit ? 2 : (status === 'TARGET_HIT' ? 1 : 0));
+        const hasLiveOptionQuote = Boolean(plan?.isLiveOc && Number.isFinite(Number(plan?.liveAtmPrice)) && Number(plan?.liveAtmPrice) > 0);
+        let optOutcomeConfirmed = false;
+
+        if (hasLiveOptionQuote && entryV > 0) {
+            if (t2 > entryV && liveLtpVal >= t2) {
+                status = 'TARGET_HIT';
+                targetHitLevel = 2;
+                optOutcomeConfirmed = true;
+            } else if (t1 > entryV && liveLtpVal >= t1) {
+                status = 'TARGET_HIT';
+                targetHitLevel = 1;
+                optOutcomeConfirmed = true;
+            } else if (s1 > 0 && liveLtpVal <= s1 && liveLtpVal < entryV) {
+                status = 'SL_HIT';
+                targetHitLevel = 0;
+                optOutcomeConfirmed = true;
+            } else {
+                status = 'ACTIVE';
+                targetHitLevel = 0;
+            }
+        } else {
+            // Repair stuck OPEN positions where live LTP has already fallen to/below Stop Loss
+            if (status === 'ACTIVE' && Number.isFinite(liveLtpVal) && liveLtpVal > 0 && s1 > 0 && liveLtpVal <= s1 && plan?.isLiveOc) {
+                status = 'SL_HIT';
+            }
+        }
+
         let resultText = 'OPEN';
         let badgeClass = 'is-open';
         if (status === 'TARGET_HIT') {
-            const isT2 = sig.tgt2Hit || targetHitLevel >= 2;
+            const isT2 = (hasLiveOptionQuote ? targetHitLevel >= 2 : (sig.tgt2Hit || targetHitLevel >= 2));
             targetHitLevel = isT2 ? 2 : 1;
             resultText = isT2 ? 'Tgt 2 Hit' : 'Tgt 1 Hit';
             badgeClass = 'is-target';
@@ -1997,7 +2040,10 @@
         }
 
         let possibilityPct = Number(sig.possibilityPct);
-        if (!Number.isFinite(possibilityPct)) {
+        if (hasLiveOptionQuote && status === 'ACTIVE' && targetHitLevel === 0 && t1 > s1 && liveLtpVal > 0) {
+            const ratio = (liveLtpVal - s1) / Math.max(0.01, t1 - s1);
+            possibilityPct = Math.round(clampNum(10 + ratio * 84, 8, 95));
+        } else if (!Number.isFinite(possibilityPct) || (hasLiveOptionQuote && status !== 'ACTIVE')) {
             if (status === 'TARGET_HIT') possibilityPct = 100;
             else if (status === 'SL_HIT') possibilityPct = 0;
             else possibilityPct = Math.round(clampNum(Number(sig.confidence ?? sig.strengthScore ?? 74), 40, 92));
@@ -2100,6 +2146,7 @@
             sl1: `${pfx}${formatLedgerNumber(Math.round(s1), 0)}`,
             sl2: `${pfx}${formatLedgerNumber(Math.round(s2), 0)}`,
             targetHitLevel,
+            optOutcomeConfirmed,
             status,
             resultText,
             badgeClass,
@@ -2202,7 +2249,7 @@
         const trackedFields = [
             'entry', 'tgt1', 'tgt2', 'sl1', 'sl2', 'pointsTargeted', 'maxProfitPts',
             'contractLabel', 'optStrike', 'optType', 'optDecimals', 'liveLtp',
-            'dateStr', 'timeStr', 'status', 'resultText', 'badgeClass',
+            'dateStr', 'timeStr', 'status', 'resultText', 'badgeClass', 'targetHitLevel', 'optOutcomeConfirmed',
             'isLiveOc', 'possibilityPct', 'aiChartsScore', 'masterCallScore', 'source', 'sigId', 'interval', 'outcomeTimeSec'
         ];
 
@@ -2248,6 +2295,8 @@
                     timestamp: ts,
                     createdAt: ts,
                     status: rec.status,
+                    targetHitLevel: rec.targetHitLevel,
+                    optOutcomeConfirmed: Boolean(rec.optOutcomeConfirmed || existing.optOutcomeConfirmed),
                     resultText: rec.resultText,
                     badgeClass: rec.badgeClass,
                     possibilityPct: rec.possibilityPct,

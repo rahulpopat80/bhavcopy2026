@@ -510,12 +510,11 @@
         const normSrc = normalizeLedgerSource(source);
         const tf = String(interval || '5m').toLowerCase();
         if (tf === '1d' || tf === '1y' || tf === '1wk' || tf === '1mo') return true;
-        if (normSrc === 'ai_charts') {
+        if (normSrc === 'ai_charts' || normSrc === 'candle_chart_basic') {
             const m = getIstMinutesOfDay(unixSec);
             if (!Number.isFinite(m) || m < 0) return false;
             const isStock = isStockSymbol(symbol);
-            // AI CHARTS captures real market candles from 09:00 AM IST (NSE 09:15–15:35, MCX 09:00–23:55)
-            const startMin = 9 * 60; // 09:00 AM = 540
+            const startMin = 9 * 60;
             const endMin = isStock ? (15 * 60 + 35) : (23 * 60 + 55);
             return m >= startMin && m <= endMin;
         }
@@ -1496,6 +1495,9 @@
 
     function normalizeLedgerSource(src) {
         const s = String(src || '').trim().toLowerCase();
+        if (s === 'candle_chart_basic' || s === 'candle chart basic' || s === 'ccb' || s === 'candle_basic') {
+            return 'candle_chart_basic';
+        }
         if (s === 'ai_charts' || s === 'aicharts' || s === 'ai charts' || s === 'standard' || s === 'aic') {
             return 'ai_charts';
         }
@@ -1817,6 +1819,19 @@
             : { isPut: false, optType: 'CE', side: 'CALL', arrow: '▲', cls: 'is-call' };
     }
 
+    function normalizeOptExpiryIso(raw) {
+        const s = String(raw || '').trim().toUpperCase();
+        if (!s || s === '--') return '';
+        if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
+        const m = s.match(/^(\d{1,2})([A-Z]{3})(\d{2,4})$/);
+        if (!m) return '';
+        const mons = { JAN: '01', FEB: '02', MAR: '03', APR: '04', MAY: '05', JUN: '06', JUL: '07', AUG: '08', SEP: '09', OCT: '10', NOV: '11', DEC: '12' };
+        const mo = mons[m[2]];
+        if (!mo) return '';
+        const yr = m[3].length === 2 ? `20${m[3]}` : m[3];
+        return `${yr}-${mo}-${m[1].padStart(2, '0')}`;
+    }
+
     function resolveLedgerItemLiveLtp(item, ocData = null, liveSpotPrice = null) {
         if (!item) return { ltp: null, text: '--', isLive: false };
         const dec = Number.isFinite(Number(item.optDecimals))
@@ -1825,8 +1840,12 @@
         const hasRupee = String(item.entry || '').includes('₹') || Boolean(item.contractLabel);
         const pfx = hasRupee ? '₹' : '';
 
-        // 1) Exact Option Chain contract LTP lookup (matches entry's exact Strike + CE/PE from /api/option-chain)
-        if (ocData && Array.isArray(ocData.rows) && ocData.rows.length > 0) {
+        const itemExpIso = normalizeOptExpiryIso(item.expiryTag || item.expiry);
+        const ocExpIso = normalizeOptExpiryIso(ocData?.expiry);
+        const expiryCompatible = !itemExpIso || !ocExpIso || itemExpIso === ocExpIso;
+
+        // 1) Exact Option Chain contract LTP lookup (matches entry's exact Expiry + Strike + CE/PE from /api/option-chain)
+        if (ocData && expiryCompatible && Array.isArray(ocData.rows) && ocData.rows.length > 0) {
             const parsed = parseContractStrikeAndType(item.contractLabel, item.direction);
             const targetStrike = Number.isFinite(Number(item.optStrike)) && Number(item.optStrike) > 0
                 ? Number(item.optStrike)
@@ -1837,16 +1856,19 @@
 
             let row = null;
             if (Number.isFinite(targetStrike) && targetStrike > 0) {
+                const tol = Math.max(0.5, targetStrike * 0.002);
                 row = ocData.rows.find(r => Math.abs(Number(r?.strike) - targetStrike) < 0.01) || null;
                 if (!row) {
                     let bestDist = Infinity;
+                    let bestRow = null;
                     for (let i = 0; i < ocData.rows.length; i++) {
                         const d = Math.abs(Number(ocData.rows[i]?.strike) - targetStrike);
                         if (Number.isFinite(d) && d < bestDist) {
                             bestDist = d;
-                            row = ocData.rows[i];
+                            bestRow = ocData.rows[i];
                         }
                     }
+                    if (bestRow && bestDist <= tol) row = bestRow;
                 }
             } else {
                 row = ocData.rows.find(r => Boolean(r && r.isAtm)) || null;
@@ -1935,11 +1957,18 @@
         const pDec = plan && Number.isFinite(plan.optDecimals) ? plan.optDecimals : fallbackDec;
         const pfx = plan ? '₹' : '';
 
-        const entryV = plan ? Number(plan.optEntry) : Number(sig.entry);
+        const entryRaw = plan ? Number(plan.optEntry) : Number(sig.entry);
+        const entryV = (Shared && typeof Shared.roundEntryPrice010 === 'function')
+            ? Shared.roundEntryPrice010(entryRaw)
+            : (Math.round(entryRaw * 10) / 10);
         const t1 = plan ? Number(plan.optTgt1) : Number(sig.tgt1 ?? sig.target);
         const t2 = plan ? Number(plan.optTgt2) : Number(sig.tgt2 ?? sig.target);
-        const s1 = plan ? Number(plan.optSl1) : Number(sig.sl1 ?? sig.sl);
-        const s2 = plan ? Number(plan.optSl2) : Number(sig.sl2 ?? sig.sl);
+        const s1Raw = plan ? Number(plan.optSl ?? plan.optSl1) : Number(sig.sl ?? sig.sl1);
+        const sSingle = (Shared && typeof Shared.roundStopLossInt === 'function')
+            ? Shared.roundStopLossInt(s1Raw)
+            : Math.round(s1Raw);
+        const s1 = sSingle > 0 ? sSingle : Math.max(1, Math.floor(entryV - 1));
+        const s2 = s1;
 
         const rawPts1 = (plan && Number.isFinite(Number(plan.optPts1)))
             ? Number(plan.optPts1)
@@ -1965,20 +1994,56 @@
             timeZone: 'Asia/Kolkata'
         }).toUpperCase();
 
-        const status = String(sig.status || 'ACTIVE');
+        const liveLtpVal = (plan && Number.isFinite(Number(plan.liveAtmPrice)) && Number(plan.liveAtmPrice) > 0)
+            ? Number(plan.liveAtmPrice)
+            : (Number.isFinite(entryV) && entryV > 0 ? entryV : 0);
+
+        let status = String(sig.status || 'ACTIVE');
+        let targetHitLevel = Number(sig.targetHitLevel) || (sig.tgt2Hit ? 2 : (status === 'TARGET_HIT' ? 1 : 0));
+        const hasLiveOptionQuote = Boolean(plan?.isLiveOc && Number.isFinite(Number(plan?.liveAtmPrice)) && Number(plan?.liveAtmPrice) > 0);
+        let optOutcomeConfirmed = false;
+
+        if (hasLiveOptionQuote && entryV > 0) {
+            if (t2 > entryV && liveLtpVal >= t2) {
+                status = 'TARGET_HIT';
+                targetHitLevel = 2;
+                optOutcomeConfirmed = true;
+            } else if (t1 > entryV && liveLtpVal >= t1) {
+                status = 'TARGET_HIT';
+                targetHitLevel = 1;
+                optOutcomeConfirmed = true;
+            } else if (s1 > 0 && liveLtpVal <= s1 && liveLtpVal < entryV) {
+                status = 'SL_HIT';
+                targetHitLevel = 0;
+                optOutcomeConfirmed = true;
+            } else {
+                status = 'ACTIVE';
+                targetHitLevel = 0;
+            }
+        } else {
+            // Repair stuck OPEN positions where live LTP has already fallen to/below Stop Loss
+            if (status === 'ACTIVE' && Number.isFinite(liveLtpVal) && liveLtpVal > 0 && s1 > 0 && liveLtpVal <= s1 && plan?.isLiveOc) {
+                status = 'SL_HIT';
+            }
+        }
+
         let resultText = 'OPEN';
         let badgeClass = 'is-open';
         if (status === 'TARGET_HIT') {
-            const isT2 = sig.tgt2Hit || Number(sig.targetHitLevel) >= 2;
-            resultText = isT2 ? 'Target 2 Achieved' : 'Target 1 Achieved';
+            const isT2 = (hasLiveOptionQuote ? targetHitLevel >= 2 : (sig.tgt2Hit || targetHitLevel >= 2));
+            targetHitLevel = isT2 ? 2 : 1;
+            resultText = isT2 ? 'Tgt 2 Hit' : 'Tgt 1 Hit';
             badgeClass = 'is-target';
         } else if (status === 'SL_HIT') {
-            resultText = 'Stop Loss Triggered';
+            resultText = 'SL Hit';
             badgeClass = 'is-sl';
         }
 
         let possibilityPct = Number(sig.possibilityPct);
-        if (!Number.isFinite(possibilityPct)) {
+        if (hasLiveOptionQuote && status === 'ACTIVE' && targetHitLevel === 0 && t1 > s1 && liveLtpVal > 0) {
+            const ratio = (liveLtpVal - s1) / Math.max(0.01, t1 - s1);
+            possibilityPct = Math.round(clampNum(10 + ratio * 84, 8, 95));
+        } else if (!Number.isFinite(possibilityPct) || (hasLiveOptionQuote && status !== 'ACTIVE')) {
             if (status === 'TARGET_HIT') possibilityPct = 100;
             else if (status === 'SL_HIT') possibilityPct = 0;
             else possibilityPct = Math.round(clampNum(Number(sig.confidence ?? sig.strengthScore ?? 74), 40, 92));
@@ -1990,13 +2055,54 @@
             ? Math.round(clampNum(Number(sig.masterCallScore), 0, 100))
             : computeRawMasterSignalScore(sig, possibilityPct, aiChartsScore);
 
-        const sourceLabel = source === 'ai_charts' ? 'AI CHARTS' : 'AI DIGITAL';
+        const sourceLabel = source === 'candle_chart_basic'
+            ? 'Candle Chart Basic'
+            : (source === 'ai_charts' ? 'AI CHARTS' : 'AI DIGITAL');
+        const srcPrefix = source === 'candle_chart_basic' ? 'CCB' : (source === 'ai_charts' ? 'AIC' : 'AID');
         const rawSigId = String(sig.sigId || sig.id || '');
         const recordId = rawSigId
-            ? (source === 'ai_charts'
-                ? (rawSigId.startsWith('AIC_') ? rawSigId : `AIC_${rawSigId}`)
-                : rawSigId)
-            : `${source === 'ai_charts' ? 'AIC' : 'AID'}_${scriptCode}_${sec}_${sig.direction || 'BUY'}`;
+            ? (rawSigId.startsWith(`${srcPrefix}_`) ? rawSigId : `${srcPrefix}_${rawSigId}`)
+            : `${srcPrefix}_${scriptCode}_${sec}_${sig.direction || 'BUY'}`;
+
+        const expiryIso = (Shared && typeof Shared.resolveCurrentMonthOptionExpiry === 'function')
+            ? Shared.resolveCurrentMonthOptionExpiry(opts.ocData || null, sig.symbol || displaySym, scriptCode, nowMs)
+            : String(plan?.expiry || '');
+        const expiryTag = String(plan?.expiryTag || (Shared?.formatOptionExpiryTag ? Shared.formatOptionExpiryTag(expiryIso) : '')).toUpperCase();
+        const lotSize = (Shared && typeof Shared.getLotSizeForSymbol === 'function')
+            ? Shared.getLotSizeForSymbol(scriptCode || displaySym, Number(plan?.lotSize || opts.ocData?.lotSize || 0))
+            : (Number(plan?.lotSize) || 100);
+        const expiringToday = (Shared && typeof Shared.isExpiringTodayIst === 'function')
+            ? Shared.isExpiringTodayIst(expiryIso, nowMs)
+            : false;
+        const optStrike = Number.isFinite(Number(plan?.atmStrike))
+            ? Number(plan.atmStrike)
+            : (parseContractStrikeAndType(plan?.contractLabel, sig.direction).strike || 0);
+        const optType = (plan?.optType === 'CE' || plan?.optType === 'PE')
+            ? plan.optType
+            : (String(sig.direction || '').toUpperCase() === 'SELL' ? 'PE' : 'CE');
+        const unifiedLabel = (Shared && typeof Shared.formatUnifiedScriptName === 'function')
+            ? Shared.formatUnifiedScriptName({
+                direction: sig.direction,
+                symbol: scriptCode || displaySym,
+                expiryTag,
+                strike: optStrike || '',
+                optType,
+                lotSize,
+                pipeMode: false
+            })
+            : String(plan?.contractLabel || `${scriptCode} ${expiryTag} ${optStrike} ${optType} (Lot = ${lotSize})`).trim();
+        const pipeLabel = (Shared && typeof Shared.formatUnifiedScriptName === 'function')
+            ? Shared.formatUnifiedScriptName({
+                direction: sig.direction,
+                symbol: scriptCode || displaySym,
+                expiryTag,
+                strike: optStrike || '',
+                optType,
+                lotSize,
+                pipeMode: true,
+                isExpiringToday: expiringToday
+            })
+            : `${optType === 'PE' ? 'PUT' : 'CALL'} | ${scriptCode} | ${expiryTag} | ${optStrike} | Lot = ${lotSize}`;
 
         const outcomeTimeSec = (Number.isFinite(Number(sig.outcomeTime)) && Number(sig.outcomeTime) > 1e8)
             ? Math.round(Number(sig.outcomeTime))
@@ -2009,7 +2115,7 @@
             sourceLabel,
             interval,
             strengthTier: String(sig.strengthTier || ''),
-            ledgerV: 4,
+            ledgerV: 5,
             signalTimeSec: sec,
             outcomeTimeSec,
             timestamp: exactMs,
@@ -2020,21 +2126,27 @@
             scriptCode,
             category: isStock ? 'stock' : 'index',
             direction: String(sig.direction || 'BUY'),
-            contractLabel: String(plan?.contractLabel || ''),
-            optStrike: Number.isFinite(Number(plan?.atmStrike)) ? Number(plan.atmStrike) : (parseContractStrikeAndType(plan?.contractLabel, sig.direction).strike || 0),
-            optType: (plan?.optType === 'CE' || plan?.optType === 'PE') ? plan.optType : (String(sig.direction || '').toUpperCase() === 'SELL' ? 'PE' : 'CE'),
+            contractLabel: unifiedLabel,
+            pipeLabel,
+            expiryIso,
+            expiryTag,
+            expiringToday,
+            lotSize,
+            optStrike,
+            optType,
             optDecimals: pDec,
-            liveLtp: (plan && Number.isFinite(Number(plan.liveAtmPrice)) && Number(plan.liveAtmPrice) > 0)
-                ? Number(plan.liveAtmPrice)
-                : (Number.isFinite(entryV) && entryV > 0 ? entryV : 0),
+            liveLtp: liveLtpVal,
             isLiveOc: Boolean(plan?.isLiveOc),
             pointsTargeted: ptsText,
             maxProfitPts: Math.max(Number(pts2) || 0, Number(pts1) || 0),
             entry: `${pfx}${formatLedgerNumber(entryV, pDec)}`,
             tgt1: `${pfx}${formatLedgerNumber(t1, pDec)}`,
             tgt2: `${pfx}${formatLedgerNumber(t2, pDec)}`,
-            sl1: `${pfx}${formatLedgerNumber(s1, pDec)}`,
-            sl2: `${pfx}${formatLedgerNumber(s2, pDec)}`,
+            sl: `${pfx}${formatLedgerNumber(Math.round(s1), 0)}`,
+            sl1: `${pfx}${formatLedgerNumber(Math.round(s1), 0)}`,
+            sl2: `${pfx}${formatLedgerNumber(Math.round(s2), 0)}`,
+            targetHitLevel,
+            optOutcomeConfirmed,
             status,
             resultText,
             badgeClass,
@@ -2101,7 +2213,9 @@
                 mutated = true;
                 continue;
             }
-            const normSourceLabel = normSource === 'ai_charts' ? 'AI CHARTS' : 'AI DIGITAL';
+            const normSourceLabel = normSource === 'candle_chart_basic'
+                ? 'Candle Chart Basic'
+                : (normSource === 'ai_charts' ? 'AI CHARTS' : 'AI DIGITAL');
             const normStatus = String(raw.status || 'ACTIVE');
             const normResultText = normStatus === 'ACTIVE' ? 'OPEN' : String(raw.resultText || 'OPEN');
             const normBadgeClass = normStatus === 'ACTIVE' ? 'is-open' : String(raw.badgeClass || 'is-open');
@@ -2135,7 +2249,7 @@
         const trackedFields = [
             'entry', 'tgt1', 'tgt2', 'sl1', 'sl2', 'pointsTargeted', 'maxProfitPts',
             'contractLabel', 'optStrike', 'optType', 'optDecimals', 'liveLtp',
-            'dateStr', 'timeStr', 'status', 'resultText', 'badgeClass',
+            'dateStr', 'timeStr', 'status', 'resultText', 'badgeClass', 'targetHitLevel', 'optOutcomeConfirmed',
             'isLiveOc', 'possibilityPct', 'aiChartsScore', 'masterCallScore', 'source', 'sigId', 'interval', 'outcomeTimeSec'
         ];
 
@@ -2172,13 +2286,17 @@
                     id: rec.id,
                     sigId: rec.sigId || existing.sigId || rec.id,
                     source: normalizeLedgerSource(rec.source || existing.source),
-                    sourceLabel: normalizeLedgerSource(rec.source || existing.source) === 'ai_charts' ? 'AI CHARTS' : 'AI DIGITAL',
+                    sourceLabel: normalizeLedgerSource(rec.source || existing.source) === 'candle_chart_basic'
+                        ? 'Candle Chart Basic'
+                        : (normalizeLedgerSource(rec.source || existing.source) === 'ai_charts' ? 'AI CHARTS' : 'AI DIGITAL'),
                     interval: rec.interval || existing.interval || '5m',
                     signalTimeSec: rec.signalTimeSec || existing.signalTimeSec,
                     outcomeTimeSec: rec.outcomeTimeSec || existing.outcomeTimeSec || 0,
                     timestamp: ts,
                     createdAt: ts,
                     status: rec.status,
+                    targetHitLevel: rec.targetHitLevel,
+                    optOutcomeConfirmed: Boolean(rec.optOutcomeConfirmed || existing.optOutcomeConfirmed),
                     resultText: rec.resultText,
                     badgeClass: rec.badgeClass,
                     possibilityPct: rec.possibilityPct,
