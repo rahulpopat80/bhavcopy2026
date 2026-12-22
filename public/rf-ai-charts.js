@@ -4807,16 +4807,46 @@
             }
         }
 
-        if (!silent && Array.isArray(merged.notifications) && merged.notifications.length > 0) {
+        if (Array.isArray(merged.notifications) && merged.notifications.length > 0) {
             const nowSec = Math.floor(Date.now() / 1000);
             for (const notif of merged.notifications) {
                 const rec = notif.record;
                 if (!rec) continue;
                 const recSrc = normalizeChartTabSource(rec.source || source);
                 const recTf = String(rec.interval || interval || '5m').toLowerCase();
+                const srcLabel = recSrc === 'candle_chart_basic' ? 'CANDLE CHART BASIC' : (recSrc === 'ai_charts' ? 'AI CHARTS' : 'AI DIGITAL');
 
-                // STRICT RULE: Only pop up NEW suggestions (or Target/SL hits) formed AFTER the app was opened.
+                // ALWAYS reflect every new/updated signal immediately in NOTIFICATION MSG -> ALL tab
+                if (typeof window.appendNotificationMsgLog === 'function') {
+                    window.appendNotificationMsgLog({
+                        id: `aid_${recSrc}_${rec.id}`,
+                        module: srcLabel,
+                        symbol: rec.scriptCode || rec.symbol,
+                        symbolCode: rec.scriptCode || rec.symbol,
+                        contractLabel: rec.contractLabel || rec.pipeLabel || rec.symbol,
+                        direction: rec.direction,
+                        optionType: rec.optType || rec.optionType || rec.direction,
+                        expiryTag: rec.expiryTag,
+                        strike: rec.optStrike || rec.strike,
+                        lotSize: rec.lotSize,
+                        entry: rec.entry,
+                        liveLtp: rec.liveLtp ?? rec.entry,
+                        target1: rec.tgt1 ?? rec.target1 ?? rec.entry,
+                        target2: rec.tgt2 ?? rec.target2 ?? rec.entry,
+                        sl: rec.sl ?? rec.sl1 ?? rec.entry,
+                        status: rec.status === 'TARGET_HIT' ? 'TGT 1 HIT' : (rec.status === 'SL_HIT' ? 'SL HIT' : String(rec.status || 'OPEN')),
+                        resultText: rec.resultText,
+                        chancePct: rec.possibilityPct,
+                        signalTimeSec: rec.signalTimeSec,
+                        timestampMs: Number(rec.timestamp || rec.createdAt) || 0,
+                        interval: recTf,
+                        sigId: rec.sigId
+                    });
+                }
+
+                // STRICT RULE: Only pop up toast/push alerts for NEW suggestions (or Target/SL hits) formed AFTER the app was opened.
                 // Pre-existing / historical entries from earlier today or previous days NEVER burst as popups!
+                if (silent) continue;
                 const allowNotify = (api && typeof api.shouldEmitLiveLedgerNotification === 'function')
                     ? api.shouldEmitLiveLedgerNotification(notif, {
                         appOpenedAtSec: APP_SESSION_OPENED_SEC,
@@ -4832,33 +4862,6 @@
                 const evKey = `${notif.type}|${recSrc}|${rec.id}|${rec.status}`;
                 if (!opts.forceNotify && notifiedAidEventKeys.has(evKey)) continue;
                 notifiedAidEventKeys.add(evKey);
-
-                const srcLabel = recSrc === 'candle_chart_basic' ? 'CANDLE CHART BASIC' : (recSrc === 'ai_charts' ? 'AI CHARTS' : 'AI DIGITAL');
-                if (typeof window.appendNotificationMsgLog === 'function') {
-                    window.appendNotificationMsgLog({
-                        id: `aid_${recSrc}_${rec.id}`,
-                        module: srcLabel,
-                        symbol: rec.symbol,
-                        symbolCode: rec.symbol,
-                        contractLabel: rec.contractLabel || rec.pipeLabel || rec.symbol,
-                        direction: rec.direction,
-                        optionType: rec.optionType || rec.direction,
-                        expiryTag: rec.expiryTag,
-                        strike: rec.optStrike || rec.strike,
-                        lotSize: rec.lotSize,
-                        entry: rec.entry,
-                        liveLtp: rec.liveLtp ?? rec.entry,
-                        target1: rec.target1 ?? rec.entry,
-                        target2: rec.target2 ?? rec.entry,
-                        sl: rec.sl ?? rec.sl1 ?? rec.entry,
-                        status: rec.status === 'TARGET_HIT' ? 'TGT 1 HIT' : (rec.status === 'SL_HIT' ? 'SL HIT' : String(rec.status || 'OPEN')),
-                        resultText: rec.resultText,
-                        chancePct: rec.possibilityPct,
-                        signalTimeSec: rec.signalTimeSec,
-                        interval: recTf,
-                        sigId: rec.sigId
-                    });
-                }
                 if (notif.type === 'NEW') {
                     showAidNotificationToast(
                         `New ${srcLabel} Signal (${rec.direction})`,

@@ -91,7 +91,9 @@ const stockSlugCache = new Map([
     ['LT', { searchId: 'larsen-toubro-ltd', title: 'Larsen & Toubro Ltd' }],
     ['AXISBANK', { searchId: 'axis-bank-ltd', title: 'Axis Bank Ltd' }],
     ['KOTAKBANK', { searchId: 'kotak-mahindra-bank-ltd', title: 'Kotak Mahindra Bank Ltd' }],
-    ['SUNPHARMA', { searchId: 'sun-pharmaceutical-industries-ltd', title: 'Sun Pharmaceutical Industries Ltd' }]
+    ['SUNPHARMA', { searchId: 'sun-pharmaceutical-industries-ltd', title: 'Sun Pharmaceutical Industries Ltd' }],
+    ['M&M', { searchId: 'mahindra-mahindra-ltd', title: 'Mahindra & Mahindra Ltd' }],
+    ['M&MFIN', { searchId: 'mahindra-mahindra-financial-services-ltd', title: 'Mahindra & Mahindra Financial Services Ltd' }]
 ]);
 
 // Short-lived per-symbol/expiry/mode micro-cache + in-flight deduplication
@@ -1014,6 +1016,145 @@ export default async function handler(req, res) {
         });
     }
 
+    // Fast lightweight batch LTP endpoint for live option-contract streaming (4-5x/sec)
+    if (req.query?.action === 'ltp-batch') {
+        const itemsRaw = String(req.query?.items || '').trim();
+        const rawList = itemsRaw ? itemsRaw.split(',').slice(0, 80) : [];
+        const normalizeSym = (raw) => {
+            const s = String(raw || '').trim().toUpperCase().replace(/[^A-Z0-9&.-]/g, '');
+            if (s === '^NSEI' || s === 'NIFTY50') return 'NIFTY';
+            if (s === '^NSEBANK') return 'BANKNIFTY';
+            if (s === '^BSESN') return 'SENSEX';
+            if (s === '^IXIC' || s === '^NDX' || s === 'NDX') return 'NASDAQ';
+            if (s === '^HSI' || s === 'HSI') return 'HANGSENG';
+            if (s === 'GOLDM_INR' || s === 'GOLDM' || s === 'GOLDMINI') return 'GOLDM';
+            if (s === 'SILVERM_INR' || s === 'SILVERM' || s === 'SILVERMINI') return 'SILVERM';
+            if (s === 'GOLD_INR' || s === 'GC=F') return 'GOLD';
+            if (s === 'SILVER_INR' || s === 'SI=F') return 'SILVER';
+            return s || 'NIFTY';
+        };
+        const parseExpIso = (raw) => {
+            const s = String(raw || '').trim().toUpperCase();
+            if (!s || s === '--') return '';
+            if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
+            const m = s.match(/^(\d{1,2})([A-Z]{3})(\d{2,4})$/);
+            if (m) {
+                const mons = { JAN: '01', FEB: '02', MAR: '03', APR: '04', MAY: '05', JUN: '06', JUL: '07', AUG: '08', SEP: '09', OCT: '10', NOV: '11', DEC: '12' };
+                const mo = mons[m[2]];
+                if (mo) {
+                    const yr = m[3].length === 2 ? `20${m[3]}` : m[3];
+                    return `${yr}-${mo}-${m[1].padStart(2, '0')}`;
+                }
+            }
+            return '';
+        };
+        const fetchChainForSwr = (symAlias, expIso) => {
+            const isMcx = Boolean(GROWW_MCX_SLUGS[symAlias]);
+            const ttl = isMcx ? 450 : 210;
+            const keyExact = `${symAlias}:${expIso}:full`;
+            const keyDefault = `${symAlias}::full`;
+            const hitExact = expIso ? chainCache.get(keyExact) : null;
+            const hitDef = chainCache.get(keyDefault);
+            const hit = hitExact || hitDef;
+            const useKey = (hitExact || !expIso) ? keyExact : keyDefault;
+            const useExp = (hitExact || !expIso) ? expIso : '';
+            const age = hit ? (Date.now() - hit.ts) : Infinity;
+
+            const triggerRefresh = (k, e) => {
+                if (chainInFlight.has(k)) return chainInFlight.get(k);
+                const p = (async () => {
+                    if (isMcx) {
+                        try { return await fetchGrowwMcxOptionChain(symAlias, e, true); }
+                        catch (_) { return await fetchYahooOptionChain(symAlias, e, true); }
+                    }
+                    if (symAlias === 'NASDAQ' || symAlias === 'HANGSENG') {
+                        return await fetchYahooOptionChain(symAlias, e, true);
+                    }
+                    if (symAlias === 'GIFTNIFTY') {
+                        return await fetchGiftNiftyOptionChain(e, true);
+                    }
+                    if (symAlias === 'SENSEX') {
+                        try { return await fetchGrowwOptionChain('SENSEX', e, true); }
+                        catch (_) { return await fetchBseSensexOptionChain(e, true); }
+                    }
+                    return await fetchGrowwOptionChain(symAlias, e, true);
+                })();
+                chainInFlight.set(k, p);
+                p.then(d => {
+                    if (d && Array.isArray(d.rows) && d.rows.length > 0) {
+                        chainCache.set(k, { data: d, ts: Date.now() });
+                        if (d.expiry && !e) {
+                            chainCache.set(`${symAlias}:${d.expiry}:full`, { data: d, ts: Date.now() });
+                        }
+                    }
+                }).catch(() => {}).finally(() => {
+                    if (chainInFlight.get(k) === p) chainInFlight.delete(k);
+                });
+                return p;
+            };
+
+            if (hit && age < ttl) return hit.data;
+            if (hit && age < 45000) {
+                triggerRefresh(useKey, useExp);
+                return hit.data;
+            }
+            // No fresh cache yet — start background fetch (never stall batch)
+            triggerRefresh(keyDefault, '');
+            if (expIso) triggerRefresh(keyExact, expIso);
+            return hit ? hit.data : null;
+        };
+
+        const quotes = [];
+        for (const rawItem of rawList) {
+            const parts = rawItem.split('|');
+            if (parts.length < 4) continue;
+            const symAlias = normalizeSym(parts[0]);
+            const expIso = parseExpIso(parts[1]);
+            const targetStrike = toNum(parts[2]);
+            const sideRaw = String(parts[3] || 'CE').trim().toUpperCase();
+            const isPut = sideRaw === 'PE' || sideRaw === 'PUT' || sideRaw === 'SELL';
+            const data = fetchChainForSwr(symAlias, expIso);
+            if (!data || !Array.isArray(data.rows) || data.rows.length === 0) continue;
+
+            let bestRow = null;
+            let matchedExact = false;
+            const refStrike = targetStrike > 0 ? targetStrike : toNum(data.atmStrike);
+            if (refStrike > 0) {
+                let bestDiff = Infinity;
+                for (const r of data.rows) {
+                    const rs = toNum(r.strike);
+                    if (rs <= 0) continue;
+                    const diff = Math.abs(rs - refStrike);
+                    if (diff < bestDiff) {
+                        bestDiff = diff;
+                        bestRow = r;
+                    }
+                }
+                matchedExact = bestDiff < 0.5;
+            }
+            if (!bestRow) bestRow = data.rows[Math.floor(data.rows.length / 2)];
+            const ltp = toNum(isPut ? bestRow?.peLtp : bestRow?.ceLtp);
+            if (!(ltp > 0)) continue;
+            const chg = toNum(isPut ? bestRow?.peChange : bestRow?.ceChange);
+            const delta = toNum(isPut ? bestRow?.peDelta : bestRow?.ceDelta);
+            quotes.push({
+                key: rawItem,
+                symbol: symAlias,
+                expiry: data.expiry || expIso,
+                strike: toNum(bestRow.strike),
+                atmStrike: toNum(data.atmStrike),
+                side: isPut ? 'PE' : 'CE',
+                ltp,
+                change: chg,
+                delta: delta || 0,
+                spotPrice: toNum(data.spotPrice ?? data.underlyingPrice),
+                matchedExact
+            });
+        }
+        res.setHeader('Cache-Control', 'no-store');
+        return res.status(200).json({ ts: Date.now(), quotes });
+    }
+
     const rawSymbol = String(req.query?.symbol || 'NIFTY').trim().toUpperCase().replace(/[^A-Z0-9&.-]/g, '');
     const symbolAlias = rawSymbol === '^NSEI' || rawSymbol === 'NIFTY50' ? 'NIFTY'
         : (rawSymbol === '^NSEBANK' ? 'BANKNIFTY'
@@ -1030,13 +1171,13 @@ export default async function handler(req, res) {
     const cacheKey = `${symbolAlias}:${expiry}:${fullChain ? 'full' : 'win'}`;
 
     const isMcxMetal = Boolean(GROWW_MCX_SLUGS[symbolAlias]);
-    const cacheTtlMs = isMcxMetal ? 1500 : 350;
+    const cacheTtlMs = isMcxMetal ? 450 : 210;
     const cached = chainCache.get(cacheKey);
     if (cached && (Date.now() - cached.ts) < cacheTtlMs) {
         return res.status(200).json(cached.data);
     }
 
-    try {
+    const startChainRefresh = () => {
         let promise = chainInFlight.get(cacheKey);
         if (!promise) {
             promise = (async () => {
@@ -1065,12 +1206,25 @@ export default async function handler(req, res) {
                 return await fetchGrowwOptionChain(symbolAlias, expiry, fullChain);
             })();
             chainInFlight.set(cacheKey, promise);
-            promise.finally(() => {
+            promise.then(d => {
+                if (d && Array.isArray(d.rows) && d.rows.length > 0) {
+                    chainCache.set(cacheKey, { data: d, ts: Date.now() });
+                }
+            }).catch(() => {}).finally(() => {
                 if (chainInFlight.get(cacheKey) === promise) chainInFlight.delete(cacheKey);
             });
         }
+        return promise;
+    };
 
-        const data = await promise;
+    // Stale-while-revalidate: never stall 4-5x/s callers while refreshing upstream
+    if (cached && (Date.now() - cached.ts) < 30000) {
+        startChainRefresh();
+        return res.status(200).json(cached.data);
+    }
+
+    try {
+        const data = await startChainRefresh();
         chainCache.set(cacheKey, { data, ts: Date.now() });
         return res.status(200).json(data);
     } catch (err) {

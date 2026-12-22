@@ -819,6 +819,9 @@
             state.masterSignals = Array.from(state.signalsById.values());
             saveLockedSignalsStore();
             updateTabCounts();
+            if (typeof window.syncAioSignalsToNotifHub === 'function') {
+                window.syncAioSignalsToNotifHub(newSignals);
+            }
         }
     }
 

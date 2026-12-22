@@ -11440,7 +11440,22 @@ body.light-mode .notif-tbl tbody td.notif-td-pnl {
 .notif-td-num { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-variant-numeric: tabular-nums; font-size: 0.59rem; }
 .notif-td-tgtpts { color: #94a3b8; font-weight: 600; }
 .notif-td-tgtpts.is-pos { color: #34d399; }
-.notif-td-ltp { color: #e2e8f0; font-weight: 600; }
+.notif-td-ltp { color: #e2e8f0; font-weight: 700; transition: color 0.16s ease, background-color 0.22s ease; }
+.notif-td-ltp.is-ltp-up { color: #22c55e !important; }
+.notif-td-ltp.is-ltp-down { color: #f87171 !important; }
+body.light-mode .notif-td-ltp { color: #0f172a; }
+body.light-mode .notif-td-ltp.is-ltp-up { color: #15803d !important; }
+body.light-mode .notif-td-ltp.is-ltp-down { color: #dc2626 !important; }
+.notif-td-ltp.is-ltp-flash-up { animation: rfNotifLtpFlashUp 0.35s ease; }
+.notif-td-ltp.is-ltp-flash-down { animation: rfNotifLtpFlashDown 0.35s ease; }
+@keyframes rfNotifLtpFlashUp {
+    0% { background-color: rgba(34, 197, 94, 0.28); }
+    100% { background-color: transparent; }
+}
+@keyframes rfNotifLtpFlashDown {
+    0% { background-color: rgba(248, 113, 113, 0.28); }
+    100% { background-color: transparent; }
+}
 .notif-td-pnl.is-pos { color: #34d399; font-weight: 700; }
 .notif-td-pnl.is-neg { color: #f87171; font-weight: 700; }
 .notif-td-sl { color: #fca5a5; font-weight: 600; }

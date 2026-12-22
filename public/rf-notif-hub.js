@@ -927,10 +927,15 @@
             if (idx !== -1) foundIn = state.archive;
         }
 
+        let isBrandNew = false;
         if (idx !== -1) {
             const existing = foundIn[idx];
             const prevStatus = existing.status;
-            existing.liveLtp = rec.liveLtp > 0 ? rec.liveLtp : existing.liveLtp;
+            if (rec.liveLtp > 0 && Math.abs(rec.liveLtp - (Number(existing.liveLtp) || 0)) > 0.005) {
+                existing.prevLiveLtp = Number(existing.liveLtp) || rec.liveLtp;
+                existing.ltpTrend = rec.liveLtp > existing.prevLiveLtp ? 1 : -1;
+                existing.liveLtp = rec.liveLtp;
+            }
             if (rec.target1 > 0) existing.target1 = rec.target1;
             if (rec.target2 > 0) existing.target2 = rec.target2;
             if (rec.sl > 0) existing.sl = rec.sl;
@@ -950,6 +955,7 @@
                 }
             }
         } else {
+            isBrandNew = true;
             state.entries.unshift(rec);
             recordNotificationEvent(rec, 'NEW', state.hydrated ? Date.now() : (rec.createdMs || Date.now()));
             if (state.hydrated && !opts.silent) {
@@ -960,6 +966,9 @@
         enforceContractOverTransitions();
         savePersisted();
 
+        if (isBrandNew) {
+            queueImmediateOptionLtpPoll();
+        }
         if (!opts.skipRender) {
             scheduleRender();
         }
@@ -1285,9 +1294,139 @@
         return state.lastPriceCache[clean] || null;
     }
 
+    // Real-time Option Chain Contract Live LTP Batch Cache (4-5x/sec exact strike/expiry CE/PE premiums)
+    const optionLtpCache = new Map(); // batchKey -> { ltp, change, expiry, strike, atmStrike, delta, ts }
+    let optBatchInFlight = false;
+    let optBatchLastAt = 0;
+
+    function normalizeBatchSymbol(raw) {
+        const s = cleanBaseScript(raw || '');
+        if (s === 'NIFTY50' || s === '^NSEI') return 'NIFTY';
+        if (s === '^NSEBANK') return 'BANKNIFTY';
+        if (s === '^BSESN') return 'SENSEX';
+        return s || 'NIFTY';
+    }
+
+    function getOptionBatchKey(rec) {
+        const sym = normalizeBatchSymbol(rec.symbolBase || rec.symbol);
+        const exp = String(rec.expiryTag || '').trim().toUpperCase().replace(/[^A-Z0-9-]/g, '');
+        const strikeNum = Number(String(rec.strike || '').replace(/[^0-9.]/g, '')) || 0;
+        const side = (rec.side === 'PUT' || rec.optionType === 'PE') ? 'PE' : 'CE';
+        return `${sym}|${exp === '--' ? '' : exp}|${strikeNum}|${side}`;
+    }
+
+    function getLtpTrendClass(rec) {
+        const trend = Number(rec.ltpTrend || 0);
+        if (trend > 0) return 'is-ltp-up';
+        if (trend < 0) return 'is-ltp-down';
+        const ltp = Number(rec.liveLtp || 0);
+        const entry = Number(rec.entry || 0);
+        if (ltp > 0 && entry > 0) {
+            if (ltp > entry + 0.004) return 'is-ltp-up';
+            if (ltp < entry - 0.004) return 'is-ltp-down';
+        }
+        return '';
+    }
+
+    function applyLtpDomUpdate(el, ltpVal, rec, flashDir) {
+        if (!el) return;
+        const ltpStr = `₹${fmtNum(ltpVal, 2)}`;
+        if (el.textContent !== ltpStr) {
+            el.textContent = ltpStr;
+        }
+        const cls = getLtpTrendClass(rec);
+        el.classList.toggle('is-ltp-up', cls === 'is-ltp-up');
+        el.classList.toggle('is-ltp-down', cls === 'is-ltp-down');
+        if (flashDir !== 0) {
+            el.classList.remove('is-ltp-flash-up', 'is-ltp-flash-down');
+            void el.offsetWidth;
+            el.classList.add(flashDir > 0 ? 'is-ltp-flash-up' : 'is-ltp-flash-down');
+        }
+    }
+
+    function queueImmediateOptionLtpPoll() {
+        optBatchLastAt = 0;
+        if (!optBatchInFlight) pollLiveOptionLtps(true);
+    }
+
+    async function pollLiveOptionLtps(force = false) {
+        if (document.hidden && !force) return;
+        if (optBatchInFlight) return;
+        const now = Date.now();
+        if (!force && (now - optBatchLastAt) < 195) return;
+
+        const keySet = new Set();
+        const collectSource = state.entries.slice(0, 60);
+        for (const r of collectSource) {
+            if (!r) continue;
+            keySet.add(getOptionBatchKey(r));
+            if (keySet.size >= 60) break;
+        }
+        if (state.activeView === 'notifications' && keySet.size < 60) {
+            for (const ev of state.notifEvents.slice(0, 40)) {
+                if (!ev) continue;
+                keySet.add(getOptionBatchKey(ev));
+                if (keySet.size >= 60) break;
+            }
+        }
+        if (keySet.size === 0) return;
+
+        optBatchInFlight = true;
+        optBatchLastAt = now;
+        try {
+            const itemsParam = Array.from(keySet).join(',');
+            const res = await fetch(`/api/option-chain?action=ltp-batch&items=${encodeURIComponent(itemsParam)}`, {
+                cache: 'no-store'
+            });
+            if (!res.ok) return;
+            const json = await res.json();
+            if (!json || !Array.isArray(json.quotes)) return;
+            const ts = Date.now();
+            for (const q of json.quotes) {
+                if (q && q.key && Number(q.ltp) > 0) {
+                    optionLtpCache.set(q.key, {
+                        ltp: Number(q.ltp),
+                        change: Number(q.change || 0),
+                        expiry: q.expiry || '',
+                        strike: Number(q.strike || 0),
+                        atmStrike: Number(q.atmStrike || 0),
+                        delta: Number(q.delta || 0),
+                        matchedExact: Boolean(q.matchedExact),
+                        ts
+                    });
+                }
+            }
+        } catch (_) {
+            // Silent retry on next 220ms tick
+        } finally {
+            optBatchInFlight = false;
+        }
+    }
+
+    function applyOptionBatchQuoteToRecord(rec) {
+        const key = getOptionBatchKey(rec);
+        const q = optionLtpCache.get(key);
+        if (!q || !(q.ltp > 0)) return 0;
+        const prev = Number(rec.liveLtp || 0);
+        if (Math.abs(q.ltp - prev) > 0.004) {
+            rec.prevLiveLtp = prev > 0 ? prev : q.ltp;
+            rec.ltpTrend = q.ltp > rec.prevLiveLtp ? 1 : -1;
+            rec.liveLtp = q.ltp;
+            rec.lastLtpAt = q.ts;
+            return rec.ltpTrend;
+        }
+        if (!rec.ltpTrend && q.change !== 0) {
+            rec.ltpTrend = q.change > 0 ? 1 : -1;
+        }
+        return 0;
+    }
+
     function tickLivePricesFast() {
         const panel = document.getElementById('notification-msg-tab-content');
         if (!panel || panel.classList.contains('hidden')) return;
+
+        // Kick off non-blocking 4-5x/sec exact option-contract LTP batch poll
+        pollLiveOptionLtps(false);
 
         // 1. Update fullscreen 5-ticker strip (NIFTY 50, SENSEX, BANK NIFTY, SILVER MINI, GOLD MINI)
         if (state.isFullscreen) {
@@ -1311,25 +1450,18 @@
             }
         }
 
-        // 2. Patch visible row LTP & P/L cells in place (4–5x/s without full DOM rebuild)
+        // 2. Patch visible row LTP (exact option premium), color (green up / red down), & P/L cells in place (4–5x/s)
         const nowMs = Date.now();
         let mutatedState = false;
         let runningPnlTotal = 0;
 
         for (const rec of getFilteredRows()) {
-            const liveQuote = readLivePriceForSymbol(rec.contractLabel) || readLivePriceForSymbol(rec.symbolBase);
-            // Only overwrite option LTP if quote is reasonably in option price range (avoid writing spot 25000 into ₹150 option)
-            if (liveQuote && liveQuote.price > 0) {
-                const ref = rec.entry || rec.liveLtp || 1;
-                if (liveQuote.price <= ref * 6 && liveQuote.price >= ref * 0.05) {
-                    if (Math.abs(liveQuote.price - rec.liveLtp) > 0.005) {
-                        rec.liveLtp = liveQuote.price;
-                        mutatedState = true;
-                    }
-                }
+            const flashDir = applyOptionBatchQuoteToRecord(rec);
+            if (flashDir !== 0) {
+                mutatedState = true;
             }
 
-            // Re-evaluate SL / TGT transitions strictly on price breach
+            // Re-evaluate SL / TGT transitions strictly on real option-price breach
             if (rec.status === 'OPEN' && rec.liveLtp > 0) {
                 if (rec.sl > 0 && rec.liveLtp <= rec.sl) {
                     rec.status = 'SL_HIT';
@@ -1355,10 +1487,7 @@
 
             const cached = state.rowDomMap.get(rec.id);
             if (cached) {
-                const ltpStr = `₹${fmtNum(rec.liveLtp, 2)}`;
-                if (cached.ltpEl && cached.ltpEl.textContent !== ltpStr) {
-                    cached.ltpEl.textContent = ltpStr;
-                }
+                applyLtpDomUpdate(cached.ltpEl, rec.liveLtp, rec, flashDir);
                 const pnlStr = fmtInr(pnl, 0);
                 if (cached.pnlEl && cached.pnlEl.textContent !== pnlStr) {
                     cached.pnlEl.textContent = pnlStr;
@@ -1382,7 +1511,7 @@
             }
         }
 
-        // Also keep Notifications tab live P/L, Min Ago & totals footer ticking smoothly
+        // Also keep Notifications tab live LTP, green/red color, P/L, Min Ago & totals footer ticking 4-5x/s
         if (state.activeView === 'notifications' && state.eventRowDomMap.size > 0) {
             const liveById = new Map();
             for (const r of state.entries) liveById.set(r.id, r);
@@ -1391,10 +1520,12 @@
             let evLoss = 0;
             for (const ev of state.notifEvents) {
                 const liveRec = liveById.get(ev.recId) || ev;
+                const evFlash = applyOptionBatchQuoteToRecord(liveRec);
                 const merged = {
                     ...ev,
                     entry: Number(ev.entry) > 0 ? ev.entry : liveRec.entry,
                     liveLtp: (Number(liveRec.liveLtp) > 0 ? liveRec.liveLtp : ev.liveLtp),
+                    ltpTrend: liveRec.ltpTrend || ev.ltpTrend || 0,
                     status: liveRec.status || ev.status
                 };
                 const evPnl = computeRowPnl(merged);
@@ -1402,10 +1533,7 @@
                 else evLoss += Math.abs(evPnl);
                 const cachedEv = state.eventRowDomMap.get(ev.eventKey);
                 if (!cachedEv) continue;
-                const evLtpStr = `₹${fmtNum(merged.liveLtp, 2)}`;
-                if (cachedEv.ltpEl && cachedEv.ltpEl.textContent !== evLtpStr) {
-                    cachedEv.ltpEl.textContent = evLtpStr;
-                }
+                applyLtpDomUpdate(cachedEv.ltpEl, merged.liveLtp, merged, evFlash);
                 const evPnlStr = fmtInr(evPnl, 0);
                 if (cachedEv.pnlEl && cachedEv.pnlEl.textContent !== evPnlStr) {
                     cachedEv.pnlEl.textContent = evPnlStr;
@@ -1622,7 +1750,7 @@
                 <td class="notif-td-exp" data-label="Expiry"><span class="np-exp">${escapeHtml(merged.expiryTag)}</span>${expTodayHtml}</td>
                 <td class="notif-td-strike" data-label="Strike"><span class="np-strike">${escapeHtml(merged.strike)}</span></td>
                 <td class="notif-td-num notif-td-entry" data-label="Entry">₹${fmtNum(merged.entry, 2)}</td>
-                <td class="notif-td-num notif-td-ltp" data-role="ltp" data-label="Live LTP">₹${fmtNum(merged.liveLtp, 2)}</td>
+                <td class="notif-td-num notif-td-ltp ${getLtpTrendClass(merged)}" data-role="ltp" data-label="Live LTP">₹${fmtNum(merged.liveLtp, 2)}</td>
                 <td class="notif-td-num notif-td-tgtpts ${tgtPtsInfo.pos ? 'is-pos' : ''}" data-label="Tgt Points" title="${escapeHtml(tgtPtsInfo.title)}">${escapeHtml(tgtPtsInfo.text)}</td>
                 <td class="notif-td-num notif-td-tgts" data-label="Target 1 / 2">₹${fmtNum(merged.target1, 2)} / ₹${fmtNum(merged.target2, 2)}</td>
                 <td class="notif-td-num notif-td-sl" data-label="Stop Loss">₹${fmtNum(merged.sl, 0)}</td>
@@ -1876,7 +2004,7 @@
                     <label class="notif-inline-chk-lbl" title="Pin signal"><span class="notif-chk-mob-tag is-pin">Pin</span><input type="checkbox" class="notif-pin-chk" ${rec.pinned ? 'checked' : ''} aria-label="Pin signal ${escapeHtml(rec.symbolBase)}"></label>
                 </td>
                 <td class="notif-td-num notif-td-entry" data-label="Entry">₹${fmtNum(rec.entry, 2)}</td>
-                <td class="notif-td-num notif-td-ltp" data-role="ltp" data-label="Live LTP">₹${fmtNum(rec.liveLtp, 2)}</td>
+                <td class="notif-td-num notif-td-ltp ${getLtpTrendClass(rec)}" data-role="ltp" data-label="Live LTP">₹${fmtNum(rec.liveLtp, 2)}</td>
                 <td class="notif-td-num notif-td-tgtpts ${tgtPtsInfo.pos ? 'is-pos' : ''}" data-label="Tgt Points" title="${escapeHtml(tgtPtsInfo.title)}">${escapeHtml(tgtPtsInfo.text)}</td>
                 <td class="notif-td-num notif-td-tgts" data-label="Target 1 / 2">₹${fmtNum(rec.target1, 2)} / ₹${fmtNum(rec.target2, 2)}</td>
                 <td class="notif-td-num notif-td-sl" data-label="Stop Loss">₹${fmtNum(rec.sl, 0)}</td>
@@ -2268,7 +2396,8 @@
         // Only play beep alerts for genuinely NEW suggestions arriving after initial load
         setTimeout(() => { state.hydrated = true; }, 3000);
 
-        // Trigger initial live scans across AI DIGITAL, AI CHARTS, and Candle Chart Basic
+        // Trigger initial live scans & exact option LTP fetch immediately
+        pollLiveOptionLtps(true);
         setTimeout(() => { triggerAllModuleScans(false); }, 1800);
 
         if (!state.liveTimer) {
@@ -2280,7 +2409,18 @@
                 if ((Date.now() - ccbLastScanAt) >= 60000) {
                     scanCandleChartBasicSignals(false);
                 }
-            }, 15000);
+            }, 5000);
+        }
+        // Cross-tab instant sync whenever another tab saves a new AI/Candle/AIO signal
+        if (!global.__rfNotifStorageBound) {
+            global.__rfNotifStorageBound = true;
+            global.addEventListener('storage', ev => {
+                const k = String(ev && ev.key || '');
+                if (k.startsWith('rf_ai_digital_') || k.startsWith('rf_aio_locked_signals_') || k.startsWith('rf_aio_master_signal_log')) {
+                    syncFromExistingLedgers();
+                    queueImmediateOptionLtpPoll();
+                }
+            });
         }
     }
 
