@@ -638,7 +638,7 @@
             if (tsField === 'createdMs') {
                 const mk = getDedupKey(item);
                 const prevSameMk = byModKey.get(mk);
-                if (prevSameMk && Math.abs((Number(prevSameMk.entry) || 0) - (Number(item.entry) || 0)) <= 50) {
+                if (prevSameMk && item.strike !== '--' && prevSameMk.strike !== '--' && Math.abs((Number(prevSameMk.entry) || 0) - (Number(item.entry) || 0)) <= 1.0) {
                     prevSameMk.pinned = Boolean(prevSameMk.pinned || item.pinned);
                     if (Number(item.liveLtp) > 0) prevSameMk.liveLtp = item.liveLtp;
                     if (prevSameMk.status === 'OPEN' && item.status && item.status !== 'OPEN') {
@@ -918,7 +918,7 @@
         const isMatch = r =>
             r.id === rec.id ||
             (seKey && getScriptEntryKey(r) === seKey) ||
-            (getDedupKey(r) === key && Math.abs((r.entry || 0) - (rec.entry || 0)) <= 50);
+            (getDedupKey(r) === key && r.strike !== '--' && rec.strike !== '--' && Math.abs((Number(r.entry) || 0) - (Number(rec.entry) || 0)) <= 1.0);
 
         let foundIn = state.entries;
         let idx = state.entries.findIndex(isMatch);
@@ -977,7 +977,7 @@
 
     function ingestAidLedgerArray(list, opts = {}) {
         if (!Array.isArray(list)) return;
-        for (const item of list.slice(0, 250)) {
+        for (const item of list.slice(0, 600)) {
             if (!item || typeof item !== 'object') continue;
             const srcRaw = String(item.source || '').toLowerCase();
             const modLabel = srcRaw.includes('candle')
@@ -1450,15 +1450,18 @@
             }
         }
 
-        // 2. Patch visible row LTP (exact option premium), color (green up / red down), & P/L cells in place (4–5x/s)
+        // 2. Patch visible row LTP (exact option premium), color (green up / red down), & P/L cells in place (ZERO table rebuild!)
         const nowMs = Date.now();
-        let mutatedState = false;
+        let statusChanged = false;
+        let ltpChanged = false;
         let runningPnlTotal = 0;
+        let runningProfit = 0;
+        let runningLoss = 0;
 
         for (const rec of getFilteredRows()) {
             const flashDir = applyOptionBatchQuoteToRecord(rec);
             if (flashDir !== 0) {
-                mutatedState = true;
+                ltpChanged = true;
             }
 
             // Re-evaluate SL / TGT transitions strictly on real option-price breach
@@ -1466,24 +1469,26 @@
                 if (rec.sl > 0 && rec.liveLtp <= rec.sl) {
                     rec.status = 'SL_HIT';
                     rec.resultText = 'SL Hit';
-                    mutatedState = true;
+                    statusChanged = true;
                 } else if (rec.target2 > 0 && rec.liveLtp >= rec.target2) {
                     rec.status = 'TGT_2_HIT';
                     rec.resultText = 'Tgt 2 Hit';
-                    mutatedState = true;
+                    statusChanged = true;
                 } else if (rec.target1 > 0 && rec.liveLtp >= rec.target1) {
                     rec.status = 'TGT_1_HIT';
                     rec.resultText = 'Tgt 1 Hit';
-                    mutatedState = true;
+                    statusChanged = true;
                 }
             } else if (rec.status === 'TGT_1_HIT' && rec.target2 > 0 && rec.liveLtp >= rec.target2) {
                 rec.status = 'TGT_2_HIT';
                 rec.resultText = 'Tgt 2 Hit';
-                mutatedState = true;
+                statusChanged = true;
             }
 
             const pnl = computeRowPnl(rec);
             runningPnlTotal += pnl;
+            if (pnl >= 0) runningProfit += pnl;
+            else runningLoss += Math.abs(pnl);
 
             const cached = state.rowDomMap.get(rec.id);
             if (cached) {
@@ -1501,6 +1506,16 @@
             }
         }
 
+        const totalProfEl = document.getElementById('notif-total-profit-val');
+        if (totalProfEl) {
+            const pStr = `Profit: ₹${Math.round(runningProfit).toLocaleString('en-IN')}`;
+            if (totalProfEl.textContent !== pStr) totalProfEl.textContent = pStr;
+        }
+        const totalLossEl = document.getElementById('notif-total-loss-val');
+        if (totalLossEl) {
+            const lStr = `Loss: -₹${Math.round(runningLoss).toLocaleString('en-IN')}`;
+            if (totalLossEl.textContent !== lStr) totalLossEl.textContent = lStr;
+        }
         const totalEl = document.getElementById('notif-total-pnl-val');
         if (totalEl) {
             const totalStr = fmtInr(runningPnlTotal, 0);
@@ -1521,6 +1536,7 @@
             for (const ev of state.notifEvents) {
                 const liveRec = liveById.get(ev.recId) || ev;
                 const evFlash = applyOptionBatchQuoteToRecord(liveRec);
+                if (evFlash !== 0) ltpChanged = true;
                 const merged = {
                     ...ev,
                     entry: Number(ev.entry) > 0 ? ev.entry : liveRec.entry,
@@ -1563,10 +1579,13 @@
             }
         }
 
-        if (mutatedState) {
+        if (statusChanged) {
             enforceContractOverTransitions();
             savePersisted();
             scheduleRender();
+        } else if (ltpChanged && (nowMs - (state.lastLtpSaveAt || 0)) >= 2500) {
+            state.lastLtpSaveAt = nowMs;
+            savePersisted();
         }
     }
 
@@ -2068,9 +2087,9 @@
                     <td colspan="10" class="notif-total-label">
                         Total Suggestions: <strong>${tTotals.count}</strong>
                         <span class="notif-tot-sep">·</span>
-                        <span class="is-pos">Profit: ₹${tTotals.profit.toLocaleString('en-IN')}</span>
+                        <span id="notif-total-profit-val" class="is-pos">Profit: ₹${tTotals.profit.toLocaleString('en-IN')}</span>
                         <span class="notif-tot-sep">·</span>
-                        <span class="is-neg">Loss: -₹${tTotals.loss.toLocaleString('en-IN')}</span>
+                        <span id="notif-total-loss-val" class="is-neg">Loss: -₹${tTotals.loss.toLocaleString('en-IN')}</span>
                         <span class="notif-tot-sep">·</span>
                         <span>Net P/L:</span>
                     </td>

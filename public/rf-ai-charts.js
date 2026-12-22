@@ -4405,7 +4405,7 @@
             valid.sort((a, b) => parseEntryTimestamp(b) - parseEntryTimestamp(a));
             localStorage.setItem(AID_LIST_STORAGE_KEY, JSON.stringify(valid.slice(0, 3000)));
             if (typeof window.syncAidLedgerToNotifHub === 'function') {
-                window.syncAidLedgerToNotifHub(valid.slice(0, 250));
+                window.syncAidLedgerToNotifHub(valid.slice(0, 600));
             }
         } catch (_) {}
     }
@@ -5257,6 +5257,11 @@
         const filteredRaw = activeAidSourceFilter === 'all'
             ? catItems
             : catItems.filter(item => normalizeChartTabSource(item.source) === activeAidSourceFilter);
+
+        // Guarantee every entry shown in AI DIGITAL LIST -> All Signals (indices + stocks) appears immediately in NOTIFICATION MSG -> ALL tab
+        if (typeof window.syncAidLedgerToNotifHub === 'function' && ledger.length > 0) {
+            window.syncAidLedgerToNotifHub(ledger);
+        }
 
         // Rank Master Call(s) within the active category using AI CHARTS all-indicator confluence + profit potential + market movement
         const filtered = (api && typeof api.applyMasterCallRanking === 'function')
