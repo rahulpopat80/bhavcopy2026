@@ -45,8 +45,17 @@
         { id: 'GOLDM', label: 'GOLD MINI', aliases: ['GOLDM', 'GOLDM_INR', 'GOLD MINI'] }
     ];
 
+    const DURABLE_IDB_NAME = 'rf_notif_durable_v1';
+    const DURABLE_IDB_STORE = 'hub_state';
+    const CLOUD_DOC_ID = '__rf_notif_hub_state_v1';
+
+    let persistedLoaded = false;
+    let initStarted = false;
+    let cloudSyncTimer = null;
+
     const state = {
         activeView: 'main', // 'main' | 'contract_over' | 'notifications' | 'tips_count'
+        contractOverFilter: 'all', // 'all' | 'aio' | 'candle_chart_basic' | 'ai_digital' | 'ai_charts'
         selectedModules: new Set(['all']),
         isFullscreen: false,
         entries: [],
@@ -70,8 +79,14 @@
         pinnedIds: new Set(),
         pinnedSeKeys: new Set(),
         lockedRecordsMap: new Map(),
+        lockedTs: Object.create(null),
+        unlockedTs: Object.create(null),
         seenIds: new Set(),
-        seenSeKeys: new Set()
+        seenSeKeys: new Set(),
+        explicitUnseenIds: new Set(),
+        explicitUnseenSeKeys: new Set(),
+        seenTs: Object.create(null),
+        unseenTs: Object.create(null)
     };
 
     let __rfBeepAudioCtx = null;
@@ -588,9 +603,74 @@
         }
     }
 
-    function isPinnedKey(id, seKey) {
-        const sId = id ? String(id) : '';
-        if (sId && (state.pinnedIds.has(sId) || state.lockedRecordsMap.has(sId))) return true;
+    function extractCanonicalIdTokens(rawId) {
+        const s = String(rawId || '').trim();
+        if (!s) return [];
+        const set = new Set([s]);
+        const noEventTag = s.replace(/::(NEW|TGT_1_HIT|TGT_2_HIT|SL_HIT|TARGET_HIT|OPEN)$/i, '');
+        if (noEventTag && noEventTag !== s) set.add(noEventTag);
+        const stripPrefixes = token => {
+            let cur = token;
+            const m = cur.match(/^(?:aid_(?:ai_digital|ai_charts|candle_chart_basic|ai)_|ccb_|aio_)(.+)$/i);
+            if (m && m[1]) {
+                cur = m[1];
+                set.add(cur);
+            }
+            return cur;
+        };
+        stripPrefixes(s);
+        stripPrefixes(noEventTag);
+        return Array.from(set).filter(Boolean);
+    }
+
+    function getCanonicalSignalKeys(rec) {
+        if (!rec) return { ids: [], seKey: '' };
+        if (typeof rec === 'string') {
+            return { ids: extractCanonicalIdTokens(rec), seKey: '' };
+        }
+        const idSet = new Set();
+        [rec.id, rec.recId, rec.sigId, rec.eventKey].forEach(val => {
+            extractCanonicalIdTokens(val).forEach(t => idSet.add(t));
+        });
+        const seKey = getScriptEntryKey(rec);
+        return { ids: Array.from(idSet), seKey };
+    }
+
+    function syncAioPinnedStorageForRecord(rec, isPin) {
+        try {
+            if (typeof localStorage === 'undefined' || !rec) return;
+            const rawIds = [rec.sigId, rec.id].filter(Boolean).map(v => String(v).replace(/^aio_/, ''));
+            if (!rawIds.length) return;
+            const storageKey = 'rf_aio_pinned_ids_v1';
+            let cur = [];
+            try {
+                const raw = localStorage.getItem(storageKey);
+                const parsed = raw ? JSON.parse(raw) : [];
+                if (Array.isArray(parsed)) cur = parsed.map(String);
+            } catch (_) {}
+            const nextSet = new Set(cur);
+            let changed = false;
+            rawIds.forEach(rid => {
+                if (isPin) {
+                    if (!nextSet.has(rid)) { nextSet.add(rid); changed = true; }
+                } else {
+                    if (nextSet.has(rid)) { nextSet.delete(rid); changed = true; }
+                }
+            });
+            if (changed) {
+                localStorage.setItem(storageKey, JSON.stringify(Array.from(nextSet)));
+            }
+        } catch (_) {}
+    }
+
+    function isPinnedKey(id, seKey, sigId) {
+        const tokens = [
+            ...extractCanonicalIdTokens(id),
+            ...extractCanonicalIdTokens(sigId)
+        ];
+        for (const t of tokens) {
+            if (state.pinnedIds.has(t) || state.lockedRecordsMap.has(t)) return true;
+        }
         if (seKey && state.pinnedSeKeys.has(seKey)) return true;
         return false;
     }
@@ -598,20 +678,32 @@
     function isPinnedRecord(rec) {
         if (!rec) return false;
         if (isDeletedRecord(rec)) return false;
-        return Boolean(rec.pinned) || isPinnedKey(rec.id || rec.recId, getScriptEntryKey(rec));
+        if (rec.pinned) return true;
+        const { ids, seKey } = getCanonicalSignalKeys(rec);
+        if (ids.some(t => state.pinnedIds.has(t) || state.lockedRecordsMap.has(t))) return true;
+        return Boolean(seKey && state.pinnedSeKeys.has(seKey));
     }
 
     function syncLockedRecordsMap() {
+        const now = Date.now();
         for (const r of state.entries) {
             if (!r || isDeletedRecord(r)) continue;
             if (r.pinned && r.id) {
-                state.pinnedIds.add(String(r.id));
-                const sk = getScriptEntryKey(r);
-                if (sk) state.pinnedSeKeys.add(sk);
+                const { ids, seKey } = getCanonicalSignalKeys(r);
+                ids.forEach(t => {
+                    state.pinnedIds.add(t);
+                    if (!state.lockedTs[t]) state.lockedTs[t] = Number(r.lockedAtMs) || now;
+                    delete state.unlockedTs[t];
+                });
+                if (seKey) {
+                    state.pinnedSeKeys.add(seKey);
+                    if (!state.lockedTs[seKey]) state.lockedTs[seKey] = Number(r.lockedAtMs) || now;
+                    delete state.unlockedTs[seKey];
+                }
                 state.lockedRecordsMap.set(String(r.id), {
                     ...r,
                     pinned: true,
-                    lockedAtMs: Number(r.lockedAtMs) || Date.now()
+                    lockedAtMs: Number(r.lockedAtMs) || now
                 });
             }
         }
@@ -620,20 +712,22 @@
                 state.lockedRecordsMap.delete(idKey);
                 continue;
             }
-            if (!state.pinnedIds.has(idKey)) {
-                const sk = getScriptEntryKey(lockedRec);
-                if (!sk || !state.pinnedSeKeys.has(sk)) {
-                    state.lockedRecordsMap.delete(idKey);
-                }
+            const { ids, seKey } = getCanonicalSignalKeys(lockedRec);
+            const hasPin = state.pinnedIds.has(idKey) || ids.some(t => state.pinnedIds.has(t)) || (seKey && state.pinnedSeKeys.has(seKey));
+            if (!hasPin) {
+                state.lockedRecordsMap.delete(idKey);
             }
         }
     }
 
     function savePinnedKeys() {
+        if (!persistedLoaded) return;
         syncLockedRecordsMap();
         safeSetStorageJson(PINNED_KEY, {
-            ids: Array.from(state.pinnedIds).slice(-1000),
-            seKeys: Array.from(state.pinnedSeKeys).slice(-1000)
+            ids: Array.from(state.pinnedIds).slice(-2000),
+            seKeys: Array.from(state.pinnedSeKeys).slice(-2000),
+            lockedTs: state.lockedTs,
+            unlockedTs: state.unlockedTs
         });
         const lockedObj = Object.create(null);
         for (const [idKey, val] of state.lockedRecordsMap.entries()) {
@@ -646,94 +740,182 @@
 
     function setRecordPinned(rec, checked) {
         if (!rec) return;
+        ensurePersistedLoaded();
         const isPin = Boolean(checked);
+        const nowMs = Date.now();
         const recId = String(rec.id || rec.recId || '');
-        const seKey = getScriptEntryKey(rec);
+        const { ids, seKey } = getCanonicalSignalKeys(rec);
         const mk = getDedupKey(rec);
 
-        const matchesSameSignal = r =>
-            Boolean(r) && (
-                (recId && (r.id === recId || r.recId === recId)) ||
-                (seKey && getScriptEntryKey(r) === seKey) ||
-                (mk && r.strike !== '--' && rec.strike !== '--' && getDedupKey(r) === mk && Math.abs((Number(r.entry) || 0) - (Number(rec.entry) || 0)) <= 1.0)
-            );
+        const matchesSameSignal = r => {
+            if (!r) return false;
+            const other = getCanonicalSignalKeys(r);
+            if (ids.some(t => other.ids.includes(t))) return true;
+            if (seKey && other.seKey && seKey === other.seKey) return true;
+            if (mk && r.strike && r.strike !== '--' && rec.strike && rec.strike !== '--' && getDedupKey(r) === mk && Math.abs((Number(r.entry) || 0) - (Number(rec.entry) || 0)) <= 1.0) return true;
+            return false;
+        };
 
         if (isPin) {
-            const nowMs = Date.now();
-            if (recId) {
-                state.pinnedIds.add(recId);
-                state.lockedRecordsMap.set(recId, { ...rec, pinned: true, lockedAtMs: rec.lockedAtMs || nowMs });
+            ids.forEach(t => {
+                state.pinnedIds.add(t);
+                state.lockedTs[t] = nowMs;
+                delete state.unlockedTs[t];
+            });
+            if (seKey) {
+                state.pinnedSeKeys.add(seKey);
+                state.lockedTs[seKey] = nowMs;
+                delete state.unlockedTs[seKey];
             }
-            if (seKey) state.pinnedSeKeys.add(seKey);
+            if (recId) {
+                const norm = normalizeRecord({ ...rec, pinned: true, lockedAtMs: rec.lockedAtMs || nowMs }) || { ...rec, pinned: true, lockedAtMs: rec.lockedAtMs || nowMs };
+                state.lockedRecordsMap.set(recId, { ...norm, pinned: true, lockedAtMs: rec.lockedAtMs || nowMs });
+            }
         } else {
-            if (recId) {
-                state.pinnedIds.delete(recId);
-                state.lockedRecordsMap.delete(recId);
+            ids.forEach(t => {
+                state.pinnedIds.delete(t);
+                state.lockedRecordsMap.delete(t);
+                state.unlockedTs[t] = nowMs;
+                delete state.lockedTs[t];
+            });
+            if (seKey) {
+                state.pinnedSeKeys.delete(seKey);
+                state.unlockedTs[seKey] = nowMs;
+                delete state.lockedTs[seKey];
             }
-            if (seKey) state.pinnedSeKeys.delete(seKey);
             for (const [lk, lv] of state.lockedRecordsMap.entries()) {
-                if (matchesSameSignal(lv)) state.lockedRecordsMap.delete(lk);
+                if (matchesSameSignal(lv)) {
+                    state.lockedRecordsMap.delete(lk);
+                    state.unlockedTs[lk] = nowMs;
+                    delete state.lockedTs[lk];
+                }
             }
         }
 
         for (const r of state.entries) {
             if (matchesSameSignal(r)) {
                 r.pinned = isPin;
-                r.lockedAtMs = isPin ? (r.lockedAtMs || Date.now()) : 0;
+                r.lockedAtMs = isPin ? (r.lockedAtMs || nowMs) : 0;
+                const rKeys = getCanonicalSignalKeys(r);
                 if (isPin) {
-                    if (r.id) {
-                        state.pinnedIds.add(String(r.id));
-                        state.lockedRecordsMap.set(String(r.id), { ...r, pinned: true, lockedAtMs: r.lockedAtMs });
+                    rKeys.ids.forEach(t => {
+                        state.pinnedIds.add(t);
+                        state.lockedTs[t] = nowMs;
+                        delete state.unlockedTs[t];
+                    });
+                    if (rKeys.seKey) {
+                        state.pinnedSeKeys.add(rKeys.seKey);
+                        state.lockedTs[rKeys.seKey] = nowMs;
+                        delete state.unlockedTs[rKeys.seKey];
                     }
-                    const sk = getScriptEntryKey(r);
-                    if (sk) state.pinnedSeKeys.add(sk);
+                    if (r.id) state.lockedRecordsMap.set(String(r.id), { ...r, pinned: true, lockedAtMs: r.lockedAtMs });
                 } else {
-                    if (r.id) {
-                        state.pinnedIds.delete(String(r.id));
-                        state.lockedRecordsMap.delete(String(r.id));
+                    rKeys.ids.forEach(t => {
+                        state.pinnedIds.delete(t);
+                        state.lockedRecordsMap.delete(t);
+                        state.unlockedTs[t] = nowMs;
+                        delete state.lockedTs[t];
+                    });
+                    if (rKeys.seKey) {
+                        state.pinnedSeKeys.delete(rKeys.seKey);
+                        state.unlockedTs[rKeys.seKey] = nowMs;
+                        delete state.lockedTs[rKeys.seKey];
                     }
-                    const sk = getScriptEntryKey(r);
-                    if (sk) state.pinnedSeKeys.delete(sk);
                 }
             }
         }
         for (const r of state.archive) {
             if (matchesSameSignal(r)) {
                 r.pinned = isPin;
-                r.lockedAtMs = isPin ? (r.lockedAtMs || Date.now()) : 0;
+                r.lockedAtMs = isPin ? (r.lockedAtMs || nowMs) : 0;
+                const rKeys = getCanonicalSignalKeys(r);
                 if (isPin) {
-                    if (r.id) {
-                        state.pinnedIds.add(String(r.id));
-                        state.lockedRecordsMap.set(String(r.id), { ...r, pinned: true, lockedAtMs: r.lockedAtMs });
+                    rKeys.ids.forEach(t => {
+                        state.pinnedIds.add(t);
+                        state.lockedTs[t] = nowMs;
+                        delete state.unlockedTs[t];
+                    });
+                    if (rKeys.seKey) {
+                        state.pinnedSeKeys.add(rKeys.seKey);
+                        state.lockedTs[rKeys.seKey] = nowMs;
+                        delete state.unlockedTs[rKeys.seKey];
                     }
+                    if (r.id) state.lockedRecordsMap.set(String(r.id), { ...r, pinned: true, lockedAtMs: r.lockedAtMs });
                 } else {
-                    if (r.id) {
-                        state.pinnedIds.delete(String(r.id));
-                        state.lockedRecordsMap.delete(String(r.id));
+                    rKeys.ids.forEach(t => {
+                        state.pinnedIds.delete(t);
+                        state.lockedRecordsMap.delete(t);
+                        state.unlockedTs[t] = nowMs;
+                        delete state.lockedTs[t];
+                    });
+                    if (rKeys.seKey) {
+                        state.pinnedSeKeys.delete(rKeys.seKey);
+                        state.unlockedTs[rKeys.seKey] = nowMs;
+                        delete state.lockedTs[rKeys.seKey];
                     }
-                    const sk = getScriptEntryKey(r);
-                    if (sk) state.pinnedSeKeys.delete(sk);
                 }
             }
         }
 
+        syncAioPinnedStorageForRecord(rec, isPin);
         enforceContractOverTransitions();
-        savePinnedKeys();
         savePersisted();
         renderTable();
+
+        try {
+            if (typeof global.renderAiDigitalListTable === 'function') {
+                const aidTab = document.getElementById('ai-digital-list-tab-content');
+                if (aidTab && !aidTab.classList.contains('hidden')) {
+                    global.renderAiDigitalListTable({ skipAutoScan: true, skipPaneSync: true });
+                }
+            }
+            if (global.RahulAllInOneTerminal && typeof global.RahulAllInOneTerminal.renderMasterLog === 'function') {
+                const aioTab = document.getElementById('all-in-one-tab-content');
+                if (aioTab && !aioTab.classList.contains('hidden')) {
+                    global.RahulAllInOneTerminal.renderMasterLog();
+                }
+            }
+        } catch (_) {}
     }
 
-    function isSeenKey(id, seKey) {
-        const sId = id ? String(id) : '';
-        if (sId && state.seenIds.has(sId)) return true;
+    function isExplicitlyUnseen(rec) {
+        if (!rec) return false;
+        const { ids, seKey } = getCanonicalSignalKeys(rec);
+        if (ids.some(k => state.explicitUnseenIds.has(k))) return true;
+        if (seKey && state.explicitUnseenSeKeys.has(seKey)) return true;
+        return false;
+    }
+
+    function isSettledOrOutcomeStatus(rec) {
+        if (!rec) return false;
+        const st = String(rec.status || '').trim().toUpperCase();
+        if (st === 'TGT_1_HIT' || st === 'TGT_2_HIT' || st === 'SL_HIT' || st === 'TARGET_HIT') return true;
+        const tag = String(rec.eventTag || '').trim().toUpperCase();
+        if (tag && tag !== 'NEW') return true;
+        return false;
+    }
+
+    function isSeenKey(id, seKey, sigId) {
+        const tokens = [
+            ...extractCanonicalIdTokens(id),
+            ...extractCanonicalIdTokens(sigId)
+        ];
+        if (tokens.some(t => state.explicitUnseenIds.has(t))) return false;
+        if (seKey && state.explicitUnseenSeKeys.has(seKey)) return false;
+        if (tokens.some(t => state.seenIds.has(t))) return true;
         if (seKey && state.seenSeKeys.has(seKey)) return true;
         return false;
     }
 
     function isRecordSeen(rec) {
         if (!rec) return false;
+        if (isExplicitlyUnseen(rec)) return false;
         if (rec.seen === true) return true;
-        return isSeenKey(rec.id || rec.recId || rec.eventKey, getScriptEntryKey(rec));
+        const { ids, seKey } = getCanonicalSignalKeys(rec);
+        if (ids.some(t => state.seenIds.has(t))) return true;
+        if (seKey && state.seenSeKeys.has(seKey)) return true;
+        if (isSettledOrOutcomeStatus(rec)) return true;
+        return false;
     }
 
     function isRecordUnseen(rec) {
@@ -741,10 +923,34 @@
         return !isRecordSeen(rec);
     }
 
+    function markRecordAutoSeen(rec) {
+        if (!rec) return;
+        const nowMs = Date.now();
+        rec.seen = true;
+        const { ids, seKey } = getCanonicalSignalKeys(rec);
+        ids.forEach(t => {
+            state.seenIds.add(t);
+            state.explicitUnseenIds.delete(t);
+            state.seenTs[t] = nowMs;
+            delete state.unseenTs[t];
+        });
+        if (seKey) {
+            state.seenSeKeys.add(seKey);
+            state.explicitUnseenSeKeys.delete(seKey);
+            state.seenTs[seKey] = nowMs;
+            delete state.unseenTs[seKey];
+        }
+    }
+
     function saveSeenKeys() {
+        if (!persistedLoaded) return;
         safeSetStorageJson(SEEN_KEY, {
-            ids: Array.from(state.seenIds).slice(-2000),
-            seKeys: Array.from(state.seenSeKeys).slice(-2000)
+            ids: Array.from(state.seenIds).slice(-5000),
+            seKeys: Array.from(state.seenSeKeys).slice(-5000),
+            unseenIds: Array.from(state.explicitUnseenIds).slice(-3000),
+            unseenSeKeys: Array.from(state.explicitUnseenSeKeys).slice(-3000),
+            seenTs: state.seenTs,
+            unseenTs: state.unseenTs
         });
     }
 
@@ -778,45 +984,166 @@
         } catch (_) {}
     }
 
-    function setRecordSeen(rec, seen = true) {
-        if (!rec) return;
-        const isSeen = Boolean(seen);
-        const recId = String(rec.id || rec.recId || '');
-        const evKey = String(rec.eventKey || '');
-        const seKey = getScriptEntryKey(rec);
-        const idsToTouch = [recId, evKey].filter(Boolean);
+    function syncHeaderSeenButtonState(btn, records, checkSeenFn = isRecordSeen) {
+        if (!btn) return;
+        const list = Array.isArray(records) ? records : [];
+        const hasRows = list.length > 0;
+        const allSeen = hasRows && list.every(r => Boolean(checkSeenFn(r)));
+        const hasUnseen = hasRows && !allSeen;
+        btn.classList.toggle('is-all-seen', allSeen);
+        btn.classList.toggle('has-unseen', hasUnseen);
+        btn.setAttribute('aria-pressed', allSeen ? 'true' : 'false');
+        btn.title = allSeen
+            ? 'All entries Seen (click to mark all Unseen)'
+            : (hasUnseen ? 'Click to mark all visible entries Seen' : 'Toggle all entries Seen / Unseen');
+        const ico = typeof btn.querySelector === 'function' ? btn.querySelector('i') : null;
+        if (ico) {
+            ico.classList.toggle('fa-eye-slash', allSeen);
+            ico.classList.toggle('fa-eye', !allSeen);
+        }
+    }
 
-        idsToTouch.forEach(k => {
-            if (isSeen) state.seenIds.add(k);
-            else state.seenIds.delete(k);
+    function applySeenStateToRecordInternal(rec, isSeen, nowMs, touchedDomIds) {
+        if (!rec) return;
+        const { ids, seKey } = getCanonicalSignalKeys(rec);
+        ids.forEach(k => {
+            if (isSeen) {
+                state.seenIds.add(k);
+                state.explicitUnseenIds.delete(k);
+                state.seenTs[k] = nowMs;
+                delete state.unseenTs[k];
+            } else {
+                state.seenIds.delete(k);
+                state.explicitUnseenIds.add(k);
+                state.unseenTs[k] = nowMs;
+                delete state.seenTs[k];
+            }
         });
         if (seKey) {
-            if (isSeen) state.seenSeKeys.add(seKey);
-            else state.seenSeKeys.delete(seKey);
+            if (isSeen) {
+                state.seenSeKeys.add(seKey);
+                state.explicitUnseenSeKeys.delete(seKey);
+                state.seenTs[seKey] = nowMs;
+                delete state.unseenTs[seKey];
+            } else {
+                state.seenSeKeys.delete(seKey);
+                state.explicitUnseenSeKeys.add(seKey);
+                state.unseenTs[seKey] = nowMs;
+                delete state.seenTs[seKey];
+            }
         }
 
-        const matchesSame = r => Boolean(r) && (
-            (recId && (r.id === recId || r.recId === recId)) ||
-            (evKey && r.eventKey === evKey) ||
-            (seKey && getScriptEntryKey(r) === seKey)
-        );
+        const idSet = new Set(ids);
+        const matchesSame = r => {
+            if (!r) return false;
+            const other = getCanonicalSignalKeys(r);
+            if (other.ids.some(t => idSet.has(t))) return true;
+            return Boolean(seKey && other.seKey && seKey === other.seKey);
+        };
+
         for (const r of state.entries) {
-            if (matchesSame(r)) r.seen = isSeen;
+            if (matchesSame(r)) {
+                r.seen = isSeen;
+                if (r.id) touchedDomIds.add(r.id);
+            }
         }
         for (const r of state.archive) {
-            if (matchesSame(r)) r.seen = isSeen;
+            if (matchesSame(r)) {
+                r.seen = isSeen;
+                if (r.id) touchedDomIds.add(r.id);
+            }
         }
         for (const ev of state.notifEvents) {
-            if (matchesSame(ev)) ev.seen = isSeen;
+            if (matchesSame(ev)) {
+                ev.seen = isSeen;
+                if (ev.eventKey) touchedDomIds.add(ev.eventKey);
+                if (ev.recId) touchedDomIds.add(ev.recId);
+            }
         }
-        if (recId && state.lockedRecordsMap.has(recId)) {
-            const locked = state.lockedRecordsMap.get(recId);
-            if (locked) locked.seen = isSeen;
+        for (const locked of state.lockedRecordsMap.values()) {
+            if (matchesSame(locked)) locked.seen = isSeen;
+        }
+        ids.forEach(k => touchedDomIds.add(k));
+    }
+
+    function refreshCrossTabViewsAfterSeen() {
+        try {
+            if (typeof global.renderAiDigitalListTable === 'function') {
+                const aidTab = document.getElementById('ai-digital-list-tab-content');
+                if (aidTab && !aidTab.classList.contains('hidden')) {
+                    global.renderAiDigitalListTable({ skipAutoScan: true, skipPaneSync: true });
+                }
+            }
+            if (global.RahulAllInOneTerminal && typeof global.RahulAllInOneTerminal.renderMasterLog === 'function') {
+                const aioTab = document.getElementById('all-in-one-tab-content');
+                if (aioTab && !aioTab.classList.contains('hidden')) {
+                    global.RahulAllInOneTerminal.renderMasterLog();
+                }
+            }
+        } catch (_) {}
+    }
+
+    function setRecordSeen(rec, seen = true, opts = {}) {
+        if (!rec) return;
+        ensurePersistedLoaded();
+        const isSeen = Boolean(seen);
+        const nowMs = Date.now();
+        const touchedDomIds = new Set();
+
+        applySeenStateToRecordInternal(rec, isSeen, nowMs, touchedDomIds);
+
+        if (!opts.skipDom) {
+            touchedDomIds.forEach(k => applySeenDomToRow(k, isSeen));
+            if (state.activeView === 'notifications') {
+                syncHeaderSeenButtonState(document.getElementById('notif-events-toggle-all-seen-btn'), dedupEventsKeepEarliest(state.notifEvents));
+            } else if (state.activeView !== 'tips_count') {
+                syncHeaderSeenButtonState(document.getElementById('notif-toggle-all-seen-btn'), getFilteredRows());
+            }
         }
 
-        idsToTouch.forEach(k => applySeenDomToRow(k, isSeen));
-        saveSeenKeys();
+        if (!opts.skipSave) {
+            savePersisted();
+            refreshCrossTabViewsAfterSeen();
+        }
+    }
+
+    function setRecordSeenBulk(recordsList, seen = true, opts = {}) {
+        ensurePersistedLoaded();
+        const list = Array.isArray(recordsList) ? recordsList.filter(Boolean) : [];
+        if (list.length === 0) return false;
+        const isSeen = Boolean(seen);
+        const nowMs = Date.now();
+        const touchedDomIds = new Set();
+
+        for (const rec of list) {
+            applySeenStateToRecordInternal(rec, isSeen, nowMs, touchedDomIds);
+        }
+
+        if (!opts.skipDom) {
+            touchedDomIds.forEach(k => applySeenDomToRow(k, isSeen));
+        }
+
         savePersisted();
+        if (!opts.skipRender) {
+            renderTable();
+            refreshCrossTabViewsAfterSeen();
+        }
+        return isSeen;
+    }
+
+    function toggleVisibleSeen(recordsList, opts = {}) {
+        ensurePersistedLoaded();
+        const list = Array.isArray(recordsList)
+            ? recordsList.filter(Boolean)
+            : (state.activeView === 'notifications'
+                ? dedupEventsKeepEarliest(state.notifEvents)
+                : (state.activeView === 'tips_count' ? [] : getFilteredRows()));
+        if (list.length === 0) return null;
+        const checkFn = typeof opts.checkSeenFn === 'function' ? opts.checkSeenFn : isRecordSeen;
+        const allSeen = list.every(r => Boolean(checkFn(r)));
+        const nextSeen = !allSeen;
+        setRecordSeenBulk(list, nextSeen, opts);
+        return nextSeen;
     }
 
     function normalizeResultStatus(rawStatus, rawResultText) {
@@ -970,6 +1297,13 @@
         }
 
         const id = String(raw.id || `${modMeta.id}_${dt.isoDate}_${parsed.base}_${parsed.side}_${parsed.strike}_${Math.round(entry)}`);
+        const initialSeen = !isExplicitlyUnseen({ id, sigId: raw.sigId, symbolBase: parsed.base, entry }) && (
+            Boolean(raw.seen) ||
+            isSeenKey(id, `${parsed.base}::${entry.toFixed(1)}`, raw.sigId) ||
+            status === 'TGT_1_HIT' ||
+            status === 'TGT_2_HIT' ||
+            status === 'SL_HIT'
+        );
         const rec = {
             id,
             moduleId: modMeta.id,
@@ -996,9 +1330,9 @@
             status,
             resultText: statusDisplayText(status),
             chancePct: Number.isFinite(Number(raw.chancePct ?? raw.possibilityPct)) ? Math.round(Number(raw.chancePct ?? raw.possibilityPct)) : 70,
-            pinned: Boolean(raw.pinned) || isPinnedKey(id, `${parsed.base}::${entry.toFixed(1)}`),
+            pinned: Boolean(raw.pinned) || isPinnedKey(id, `${parsed.base}::${entry.toFixed(1)}`, raw.sigId),
             lockedAtMs: Number(raw.lockedAtMs) || 0,
-            seen: Boolean(raw.seen) || isSeenKey(id, `${parsed.base}::${entry.toFixed(1)}`),
+            seen: initialSeen,
             optOutcomeConfirmed: Boolean(raw.optOutcomeConfirmed),
             isLiveOcLtp: Boolean(raw.isLiveOcLtp),
             lastLtpAt: Number(raw.lastLtpAt) > 0 ? Number(raw.lastLtpAt) : 0,
@@ -1008,7 +1342,11 @@
             sigId: raw.sigId || null,
             signalTimeSec: Number(raw.signalTimeSec) || Math.floor(createdMs / 1000)
         };
-        return reconcileOptionResultFromPrices(rec, false);
+        reconcileOptionResultFromPrices(rec, false);
+        if (isSettledOrOutcomeStatus(rec) && !isExplicitlyUnseen(rec)) {
+            rec.seen = true;
+        }
+        return rec;
     }
 
     function shouldAdoptIncomingLtp(target, incoming) {
@@ -1047,6 +1385,8 @@
             if (seKey && byScriptEntry.has(seKey)) {
                 const kept = byScriptEntry.get(seKey);
                 kept.pinned = Boolean(kept.pinned || item.pinned || isPinnedRecord(kept) || isPinnedRecord(item));
+                const expUnseen = isExplicitlyUnseen(kept) || isExplicitlyUnseen(item);
+                kept.seen = !expUnseen && Boolean(kept.seen || item.seen || isRecordSeen(kept) || isRecordSeen(item));
                 if (shouldAdoptIncomingLtp(kept, item)) {
                     kept.liveLtp = item.liveLtp;
                     if (Number(item.lastLtpAt) > 0) kept.lastLtpAt = Number(item.lastLtpAt);
@@ -1062,6 +1402,7 @@
                     kept.status = item.status;
                 }
                 reconcileOptionResultFromPrices(kept, false);
+                if (isSettledOrOutcomeStatus(kept) && !isExplicitlyUnseen(kept)) kept.seen = true;
                 continue;
             }
 
@@ -1070,6 +1411,8 @@
                 const prevSameMk = byModKey.get(mk);
                 if (prevSameMk && item.strike !== '--' && prevSameMk.strike !== '--' && Math.abs((Number(prevSameMk.entry) || 0) - (Number(item.entry) || 0)) <= 1.0) {
                     prevSameMk.pinned = Boolean(prevSameMk.pinned || item.pinned || isPinnedRecord(prevSameMk) || isPinnedRecord(item));
+                    const expUnseen = isExplicitlyUnseen(prevSameMk) || isExplicitlyUnseen(item);
+                    prevSameMk.seen = !expUnseen && Boolean(prevSameMk.seen || item.seen || isRecordSeen(prevSameMk) || isRecordSeen(item));
                     if (shouldAdoptIncomingLtp(prevSameMk, item)) {
                         prevSameMk.liveLtp = item.liveLtp;
                         if (Number(item.lastLtpAt) > 0) prevSameMk.lastLtpAt = Number(item.lastLtpAt);
@@ -1082,6 +1425,7 @@
                         prevSameMk.status = item.status;
                     }
                     reconcileOptionResultFromPrices(prevSameMk, false);
+                    if (isSettledOrOutcomeStatus(prevSameMk) && !isExplicitlyUnseen(prevSameMk)) prevSameMk.seen = true;
                     continue;
                 }
                 if (!prevSameMk) byModKey.set(mk, item);
@@ -1102,10 +1446,15 @@
         const byKey = new Map();
         for (const ev of sortedAsc) {
             reconcileOptionResultFromPrices(ev, false);
+            if (isSettledOrOutcomeStatus(ev) && !isExplicitlyUnseen(ev)) {
+                ev.seen = true;
+            }
             const ek = String(ev.eventKey || '');
             const seKey = getScriptEntryKey(ev);
             const existing = (seKey && bySe.get(seKey)) || (ek && byKey.get(ek)) || null;
             if (existing) {
+                const expUnseen = isExplicitlyUnseen(existing) || isExplicitlyUnseen(ev);
+                existing.seen = !expUnseen && Boolean(existing.seen || ev.seen || isRecordSeen(existing) || isRecordSeen(ev));
                 if (shouldAdoptIncomingLtp(existing, ev)) {
                     existing.liveLtp = ev.liveLtp;
                     if (Number(ev.lastLtpAt) > 0) existing.lastLtpAt = Number(ev.lastLtpAt);
@@ -1116,6 +1465,9 @@
                     existing.status = ev.status;
                 }
                 reconcileOptionResultFromPrices(existing, false);
+                if (isSettledOrOutcomeStatus(existing) && !isExplicitlyUnseen(existing)) {
+                    existing.seen = true;
+                }
                 continue;
             }
             if (seKey) bySe.set(seKey, ev);
@@ -1128,15 +1480,9 @@
 
     function isDeletedRecord(rec) {
         if (!rec) return false;
-        if (typeof rec === 'string') {
-            return state.deletedIds.has(rec) || state.deletedSeKeys.has(rec);
-        }
-        const id = String(rec.id || rec.recId || '');
-        if (id && state.deletedIds.has(id)) return true;
-        const sigId = String(rec.sigId || '');
-        if (sigId && state.deletedIds.has(sigId)) return true;
-        const se = getScriptEntryKey(rec);
-        if (se && state.deletedSeKeys.has(se)) return true;
+        const { ids, seKey } = getCanonicalSignalKeys(rec);
+        if (ids.some(t => state.deletedIds.has(t))) return true;
+        if (seKey && state.deletedSeKeys.has(seKey)) return true;
         return false;
     }
 
@@ -1168,16 +1514,60 @@
             const rawDel = localStorage.getItem(DELETED_KEY);
             if (rawDel) {
                 const parsedDel = JSON.parse(rawDel);
-                if (Array.isArray(parsedDel.ids)) state.deletedIds = new Set(parsedDel.ids.filter(Boolean).map(String));
-                if (Array.isArray(parsedDel.seKeys)) state.deletedSeKeys = new Set(parsedDel.seKeys.filter(Boolean).map(String));
+                if (Array.isArray(parsedDel.ids)) {
+                    parsedDel.ids.filter(Boolean).map(String).forEach(k => state.deletedIds.add(k));
+                }
+                if (Array.isArray(parsedDel.seKeys)) {
+                    parsedDel.seKeys.filter(Boolean).map(String).forEach(k => state.deletedSeKeys.add(k));
+                }
             }
         } catch (_) {}
         try {
             const rawSeen = localStorage.getItem(SEEN_KEY);
             if (rawSeen) {
                 const parsedSeen = JSON.parse(rawSeen);
-                if (Array.isArray(parsedSeen.ids)) state.seenIds = new Set(parsedSeen.ids.filter(Boolean).map(String));
-                if (Array.isArray(parsedSeen.seKeys)) state.seenSeKeys = new Set(parsedSeen.seKeys.filter(Boolean).map(String));
+                if (parsedSeen.seenTs && typeof parsedSeen.seenTs === 'object') {
+                    Object.entries(parsedSeen.seenTs).forEach(([k, v]) => {
+                        if (Number(v) > (state.seenTs[k] || 0)) state.seenTs[k] = Number(v);
+                    });
+                }
+                if (parsedSeen.unseenTs && typeof parsedSeen.unseenTs === 'object') {
+                    Object.entries(parsedSeen.unseenTs).forEach(([k, v]) => {
+                        if (Number(v) > (state.unseenTs[k] || 0)) state.unseenTs[k] = Number(v);
+                    });
+                }
+                if (Array.isArray(parsedSeen.ids)) {
+                    parsedSeen.ids.filter(Boolean).map(String).forEach(k => {
+                        if ((state.seenTs[k] || 1) >= (state.unseenTs[k] || 0)) {
+                            state.seenIds.add(k);
+                            state.explicitUnseenIds.delete(k);
+                        }
+                    });
+                }
+                if (Array.isArray(parsedSeen.seKeys)) {
+                    parsedSeen.seKeys.filter(Boolean).map(String).forEach(k => {
+                        if ((state.seenTs[k] || 1) >= (state.unseenTs[k] || 0)) {
+                            state.seenSeKeys.add(k);
+                            state.explicitUnseenSeKeys.delete(k);
+                        }
+                    });
+                }
+                if (Array.isArray(parsedSeen.unseenIds)) {
+                    parsedSeen.unseenIds.filter(Boolean).map(String).forEach(k => {
+                        if ((state.unseenTs[k] || 1) > (state.seenTs[k] || 0)) {
+                            state.explicitUnseenIds.add(k);
+                            state.seenIds.delete(k);
+                        }
+                    });
+                }
+                if (Array.isArray(parsedSeen.unseenSeKeys)) {
+                    parsedSeen.unseenSeKeys.filter(Boolean).map(String).forEach(k => {
+                        if ((state.unseenTs[k] || 1) > (state.seenTs[k] || 0)) {
+                            state.explicitUnseenSeKeys.add(k);
+                            state.seenSeKeys.delete(k);
+                        }
+                    });
+                }
             }
         } catch (_) {}
         let hasPinnedStore = false;
@@ -1186,8 +1576,42 @@
             if (rawPin) {
                 hasPinnedStore = true;
                 const parsedPin = JSON.parse(rawPin);
-                if (Array.isArray(parsedPin.ids)) state.pinnedIds = new Set(parsedPin.ids.filter(Boolean).map(String));
-                if (Array.isArray(parsedPin.seKeys)) state.pinnedSeKeys = new Set(parsedPin.seKeys.filter(Boolean).map(String));
+                if (parsedPin.lockedTs && typeof parsedPin.lockedTs === 'object') {
+                    Object.entries(parsedPin.lockedTs).forEach(([k, v]) => {
+                        if (Number(v) > (state.lockedTs[k] || 0)) state.lockedTs[k] = Number(v);
+                    });
+                }
+                if (parsedPin.unlockedTs && typeof parsedPin.unlockedTs === 'object') {
+                    Object.entries(parsedPin.unlockedTs).forEach(([k, v]) => {
+                        if (Number(v) > (state.unlockedTs[k] || 0)) state.unlockedTs[k] = Number(v);
+                    });
+                }
+                if (Array.isArray(parsedPin.ids)) {
+                    parsedPin.ids.filter(Boolean).map(String).forEach(k => {
+                        if ((state.lockedTs[k] || 1) >= (state.unlockedTs[k] || 0)) state.pinnedIds.add(k);
+                    });
+                }
+                if (Array.isArray(parsedPin.seKeys)) {
+                    parsedPin.seKeys.filter(Boolean).map(String).forEach(k => {
+                        if ((state.lockedTs[k] || 1) >= (state.unlockedTs[k] || 0)) state.pinnedSeKeys.add(k);
+                    });
+                }
+            }
+        } catch (_) {}
+        try {
+            const rawAioPinned = localStorage.getItem('rf_aio_pinned_ids_v1');
+            if (rawAioPinned) {
+                const arr = JSON.parse(rawAioPinned);
+                if (Array.isArray(arr)) {
+                    arr.filter(Boolean).map(String).forEach(rawId => {
+                        const hubId = rawId.startsWith('aio_') ? rawId : `aio_${rawId}`;
+                        if ((state.lockedTs[hubId] || state.lockedTs[rawId] || 1) >= (state.unlockedTs[hubId] || state.unlockedTs[rawId] || 0)) {
+                            state.pinnedIds.add(rawId);
+                            state.pinnedIds.add(hubId);
+                            hasPinnedStore = true;
+                        }
+                    });
+                }
             }
         } catch (_) {}
         try {
@@ -1197,14 +1621,17 @@
                 if (parsedLocked && typeof parsedLocked === 'object') {
                     Object.entries(parsedLocked).forEach(([k, v]) => {
                         if (!v || typeof v !== 'object') return;
+                        const lockTs = Number(v.lockedAtMs) || state.lockedTs[k] || 1;
+                        if ((state.unlockedTs[k] || 0) > lockTs) return;
                         const norm = normalizeRecord({ ...v, pinned: true });
                         if (norm && !isDeletedRecord(norm)) {
+                            const { ids, seKey } = getCanonicalSignalKeys(norm);
+                            if (ids.some(t => (state.unlockedTs[t] || 0) > lockTs) || (seKey && (state.unlockedTs[seKey] || 0) > lockTs)) return;
                             norm.pinned = true;
                             norm.lockedAtMs = Number(v.lockedAtMs) || norm.lockedAtMs || Date.now();
                             state.lockedRecordsMap.set(String(k || norm.id), norm);
-                            if (norm.id) state.pinnedIds.add(String(norm.id));
-                            const sk = getScriptEntryKey(norm);
-                            if (sk) state.pinnedSeKeys.add(sk);
+                            ids.forEach(t => state.pinnedIds.add(t));
+                            if (seKey) state.pinnedSeKeys.add(seKey);
                             hasPinnedStore = true;
                         }
                     });
@@ -1216,17 +1643,23 @@
             if (raw) {
                 const parsed = JSON.parse(raw);
                 if (Array.isArray(parsed.entries)) {
-                    state.entries = parsed.entries.map(normalizeRecord).filter(r => r && !isDeletedRecord(r));
+                    const loadedEntries = parsed.entries.map(normalizeRecord).filter(r => r && !isDeletedRecord(r));
+                    if (loadedEntries.length > 0 || state.entries.length === 0) {
+                        state.entries = loadedEntries;
+                    }
                 }
                 if (Array.isArray(parsed.archive)) {
-                    state.archive = parsed.archive.map(normalizeRecord).filter(r => r && !isDeletedRecord(r));
+                    const loadedArch = parsed.archive.map(normalizeRecord).filter(r => r && !isDeletedRecord(r));
+                    if (loadedArch.length > 0 || state.archive.length === 0) {
+                        state.archive = loadedArch;
+                    }
                 }
                 if (!hasPinnedStore) {
                     [...state.entries, ...state.archive].forEach(r => {
                         if (r && r.pinned) {
-                            if (r.id) state.pinnedIds.add(String(r.id));
-                            const sk = getScriptEntryKey(r);
-                            if (sk) state.pinnedSeKeys.add(sk);
+                            const { ids, seKey } = getCanonicalSignalKeys(r);
+                            ids.forEach(t => state.pinnedIds.add(t));
+                            if (seKey) state.pinnedSeKeys.add(seKey);
                         }
                     });
                 }
@@ -1284,20 +1717,282 @@
                         .map(e => {
                             const expRaw = String(e.expiryTag || '').trim().toUpperCase();
                             const validExp = expRaw.match(/^\d{2}[A-Z]{3}\d{4}$/) ? expRaw : (isoToExpiryTag(expRaw) || resolveActiveExpiryTag(e.symbolBase || e.symbol, e.eventMs));
-                            return reconcileOptionResultFromPrices({
+                            const obj = reconcileOptionResultFromPrices({
                                 ...e,
-                                seen: Boolean(e.seen) || isSeenKey(e.recId || e.eventKey, getScriptEntryKey(e)),
                                 expiryTag: validExp || '--',
                                 expToday: isExpiryToday(validExp)
                             }, false);
+                            obj.seen = isRecordSeen({ ...obj, seen: Boolean(e.seen) });
+                            return obj;
                         });
                     state.notifEvents = dedupEventsKeepEarliest(repaired);
                 }
             }
         } catch (_) {}
+        persistedLoaded = true;
     }
 
-    function savePersisted() {
+    function ensurePersistedLoaded() {
+        if (!persistedLoaded) {
+            loadPersisted();
+        }
+    }
+
+    function buildDurableSnapshotPayload() {
+        const lockedObj = Object.create(null);
+        for (const [idKey, val] of state.lockedRecordsMap.entries()) {
+            if (val && !isDeletedRecord(val)) {
+                lockedObj[idKey] = { ...val, pinned: true };
+            }
+        }
+        return {
+            seenIds: Array.from(state.seenIds).slice(-5000),
+            seenSeKeys: Array.from(state.seenSeKeys).slice(-5000),
+            unseenIds: Array.from(state.explicitUnseenIds).slice(-3000),
+            unseenSeKeys: Array.from(state.explicitUnseenSeKeys).slice(-3000),
+            seenTs: state.seenTs,
+            unseenTs: state.unseenTs,
+            pinnedIds: Array.from(state.pinnedIds).slice(-2000),
+            pinnedSeKeys: Array.from(state.pinnedSeKeys).slice(-2000),
+            lockedRecords: lockedObj,
+            lockedTs: state.lockedTs,
+            unlockedTs: state.unlockedTs,
+            deletedIds: Array.from(state.deletedIds).slice(-2000),
+            deletedSeKeys: Array.from(state.deletedSeKeys).slice(-2000),
+            updatedAt: Date.now()
+        };
+    }
+
+    function applyDurableSnapshot(snap) {
+        if (!snap || typeof snap !== 'object') return false;
+        let changed = false;
+
+        if (Array.isArray(snap.deletedIds)) {
+            snap.deletedIds.filter(Boolean).map(String).forEach(k => {
+                if (!state.deletedIds.has(k)) { state.deletedIds.add(k); changed = true; }
+            });
+        }
+        if (Array.isArray(snap.deletedSeKeys)) {
+            snap.deletedSeKeys.filter(Boolean).map(String).forEach(k => {
+                if (!state.deletedSeKeys.has(k)) { state.deletedSeKeys.add(k); changed = true; }
+            });
+        }
+
+        const rSeenTs = (snap.seenTs && typeof snap.seenTs === 'object') ? snap.seenTs : {};
+        const rUnseenTs = (snap.unseenTs && typeof snap.unseenTs === 'object') ? snap.unseenTs : {};
+        const fallbackSnapTs = Number(snap.updatedAt) || 1;
+
+        const acceptSeen = (k, isSeKey) => {
+            const seenT = Number(rSeenTs[k]) || fallbackSnapTs;
+            const localUnseenT = Number(state.unseenTs[k]) || 0;
+            if (seenT >= localUnseenT) {
+                if (seenT > (state.seenTs[k] || 0)) state.seenTs[k] = seenT;
+                const set = isSeKey ? state.seenSeKeys : state.seenIds;
+                const opp = isSeKey ? state.explicitUnseenSeKeys : state.explicitUnseenIds;
+                if (!set.has(k)) { set.add(k); changed = true; }
+                if (opp.has(k)) { opp.delete(k); changed = true; }
+            }
+        };
+        const acceptUnseen = (k, isSeKey) => {
+            const unseenT = Number(rUnseenTs[k]) || fallbackSnapTs;
+            const localSeenT = Number(state.seenTs[k]) || 0;
+            if (unseenT > localSeenT) {
+                if (unseenT > (state.unseenTs[k] || 0)) state.unseenTs[k] = unseenT;
+                const set = isSeKey ? state.explicitUnseenSeKeys : state.explicitUnseenIds;
+                const opp = isSeKey ? state.seenSeKeys : state.seenIds;
+                if (!set.has(k)) { set.add(k); changed = true; }
+                if (opp.has(k)) { opp.delete(k); changed = true; }
+            }
+        };
+
+        if (Array.isArray(snap.seenIds)) snap.seenIds.filter(Boolean).map(String).forEach(k => acceptSeen(k, false));
+        if (Array.isArray(snap.seenSeKeys)) snap.seenSeKeys.filter(Boolean).map(String).forEach(k => acceptSeen(k, true));
+        if (Array.isArray(snap.unseenIds)) snap.unseenIds.filter(Boolean).map(String).forEach(k => acceptUnseen(k, false));
+        if (Array.isArray(snap.unseenSeKeys)) snap.unseenSeKeys.filter(Boolean).map(String).forEach(k => acceptUnseen(k, true));
+
+        const rLockedTs = (snap.lockedTs && typeof snap.lockedTs === 'object') ? snap.lockedTs : {};
+        const rUnlockedTs = (snap.unlockedTs && typeof snap.unlockedTs === 'object') ? snap.unlockedTs : {};
+
+        Object.entries(rUnlockedTs).forEach(([k, v]) => {
+            const ut = Number(v) || 0;
+            if (ut > (state.lockedTs[k] || 0) && ut > (state.unlockedTs[k] || 0)) {
+                state.unlockedTs[k] = ut;
+                delete state.lockedTs[k];
+                if (state.pinnedIds.delete(k)) changed = true;
+                if (state.pinnedSeKeys.delete(k)) changed = true;
+                if (state.lockedRecordsMap.delete(k)) changed = true;
+            }
+        });
+
+        if (Array.isArray(snap.pinnedIds)) {
+            snap.pinnedIds.filter(Boolean).map(String).forEach(k => {
+                const lt = Number(rLockedTs[k]) || fallbackSnapTs;
+                if (lt >= (state.unlockedTs[k] || 0)) {
+                    if (lt > (state.lockedTs[k] || 0)) state.lockedTs[k] = lt;
+                    if (!state.pinnedIds.has(k)) { state.pinnedIds.add(k); changed = true; }
+                }
+            });
+        }
+        if (Array.isArray(snap.pinnedSeKeys)) {
+            snap.pinnedSeKeys.filter(Boolean).map(String).forEach(k => {
+                const lt = Number(rLockedTs[k]) || fallbackSnapTs;
+                if (lt >= (state.unlockedTs[k] || 0)) {
+                    if (lt > (state.lockedTs[k] || 0)) state.lockedTs[k] = lt;
+                    if (!state.pinnedSeKeys.has(k)) { state.pinnedSeKeys.add(k); changed = true; }
+                }
+            });
+        }
+        if (snap.lockedRecords && typeof snap.lockedRecords === 'object') {
+            Object.entries(snap.lockedRecords).forEach(([k, v]) => {
+                if (!v || typeof v !== 'object') return;
+                const lt = Number(rLockedTs[k] || v.lockedAtMs) || fallbackSnapTs;
+                if (lt < (state.unlockedTs[k] || 0)) return;
+                const norm = normalizeRecord({ ...v, pinned: true });
+                if (norm && !isDeletedRecord(norm)) {
+                    norm.pinned = true;
+                    norm.lockedAtMs = Number(v.lockedAtMs) || norm.lockedAtMs || lt;
+                    if (!state.lockedRecordsMap.has(k)) changed = true;
+                    state.lockedRecordsMap.set(k, norm);
+                    const { ids, seKey } = getCanonicalSignalKeys(norm);
+                    ids.forEach(t => state.pinnedIds.add(t));
+                    if (seKey) state.pinnedSeKeys.add(seKey);
+                }
+            });
+        }
+
+        for (const r of [...state.entries, ...state.archive]) {
+            if (!r) continue;
+            r.seen = isRecordSeen(r);
+            r.pinned = isPinnedRecord(r);
+            if (r.pinned) syncAioPinnedStorageForRecord(r, true);
+        }
+        for (const ev of state.notifEvents) {
+            if (!ev) continue;
+            ev.seen = isRecordSeen(ev);
+        }
+
+        if (changed) {
+            enforceContractOverTransitions();
+        }
+        return changed;
+    }
+
+    function openDurableIdb() {
+        return new Promise(resolve => {
+            try {
+                if (typeof indexedDB === 'undefined') { resolve(null); return; }
+                const req = indexedDB.open(DURABLE_IDB_NAME, 1);
+                req.onupgradeneeded = () => {
+                    try {
+                        const db = req.result;
+                        if (!db.objectStoreNames.contains(DURABLE_IDB_STORE)) {
+                            db.createObjectStore(DURABLE_IDB_STORE);
+                        }
+                    } catch (_) {}
+                };
+                req.onsuccess = () => resolve(req.result);
+                req.onerror = () => resolve(null);
+            } catch (_) {
+                resolve(null);
+            }
+        });
+    }
+
+    async function saveDurableIdb(payload) {
+        try {
+            const db = await openDurableIdb();
+            if (!db) return;
+            await new Promise(resolve => {
+                try {
+                    const tx = db.transaction(DURABLE_IDB_STORE, 'readwrite');
+                    tx.objectStore(DURABLE_IDB_STORE).put(payload, 'current');
+                    tx.oncomplete = () => resolve();
+                    tx.onerror = () => resolve();
+                } catch (_) { resolve(); }
+            });
+        } catch (_) {}
+    }
+
+    async function loadDurableIdb() {
+        try {
+            const db = await openDurableIdb();
+            if (!db) return null;
+            return await new Promise(resolve => {
+                try {
+                    const tx = db.transaction(DURABLE_IDB_STORE, 'readonly');
+                    const req = tx.objectStore(DURABLE_IDB_STORE).get('current');
+                    req.onsuccess = () => resolve(req.result || null);
+                    req.onerror = () => resolve(null);
+                } catch (_) { resolve(null); }
+            });
+        } catch (_) {
+            return null;
+        }
+    }
+
+    function getCloudNotifDocRef() {
+        try {
+            if (typeof firebase === 'undefined' || !firebase.apps || firebase.apps.length === 0) return null;
+            const auth = typeof firebase.auth === 'function' ? firebase.auth() : null;
+            const user = auth && auth.currentUser;
+            if (!user || !user.uid) return null;
+            const db = typeof firebase.firestore === 'function' ? firebase.firestore() : null;
+            if (!db) return null;
+            return db.collection('users').doc(user.uid).collection('watchlist').doc(CLOUD_DOC_ID);
+        } catch (_) {
+            return null;
+        }
+    }
+
+    function scheduleDurableBackupSync() {
+        if (!persistedLoaded) return;
+        const snapshot = buildDurableSnapshotPayload();
+        saveDurableIdb(snapshot);
+        if (cloudSyncTimer) clearTimeout(cloudSyncTimer);
+        cloudSyncTimer = setTimeout(() => {
+            cloudSyncTimer = null;
+            const docRef = getCloudNotifDocRef();
+            if (!docRef) return;
+            try {
+                const payload = buildDurableSnapshotPayload();
+                docRef.set(payload, { merge: false }).catch(() => {});
+            } catch (_) {}
+        }, 450);
+    }
+
+    async function hydrateFromDurableStores() {
+        ensurePersistedLoaded();
+        let anyChanged = false;
+        try {
+            const idbSnap = await loadDurableIdb();
+            if (idbSnap && applyDurableSnapshot(idbSnap)) {
+                anyChanged = true;
+            }
+        } catch (_) {}
+        try {
+            const docRef = getCloudNotifDocRef();
+            if (docRef) {
+                const snap = await docRef.get();
+                if (snap && snap.exists) {
+                    const cloudData = snap.data();
+                    if (applyDurableSnapshot(cloudData)) {
+                        anyChanged = true;
+                    }
+                } else {
+                    const initialPayload = buildDurableSnapshotPayload();
+                    docRef.set(initialPayload, { merge: false }).catch(() => {});
+                }
+            }
+        } catch (_) {}
+        if (anyChanged) {
+            savePersisted(true);
+            renderTable();
+            refreshCrossTabViewsAfterSeen();
+        }
+    }
+
+    function savePersisted(skipDurableSchedule = false) {
+        if (!persistedLoaded) return;
         safeSetStorageJson(DELETED_KEY, {
             ids: Array.from(state.deletedIds).slice(-2000),
             seKeys: Array.from(state.deletedSeKeys).slice(-2000)
@@ -1310,6 +2005,9 @@
         });
         safeSetStorageJson(LIFETIME_KEY, state.lifetime);
         safeSetStorageJson(NOTIF_EVENTS_KEY, state.notifEvents.slice(0, MAX_EVENT_ROWS));
+        if (!skipDurableSchedule) {
+            scheduleDurableBackupSync();
+        }
     }
 
     function recordNotificationEvent(rec, eventTag = 'NEW', tsOverrideMs) {
@@ -1319,6 +2017,10 @@
         const existingIdx = state.notifEvents.findIndex(e =>
             e.eventKey === eventKey || (seKey && getScriptEntryKey(e) === seKey)
         );
+        const isOutcomeAlert = eventTag === 'TGT_1_HIT' || eventTag === 'TGT_2_HIT' || eventTag === 'SL_HIT' || eventTag === 'TARGET_HIT';
+        const computedSeen = isOutcomeAlert
+            ? (!isExplicitlyUnseen(rec))
+            : isRecordSeen(rec);
         const eventMs = Number(tsOverrideMs) > 0 ? Number(tsOverrideMs) : (rec.createdMs || Date.now());
         const ist = getIstNowParts(eventMs);
         const payload = {
@@ -1346,6 +2048,7 @@
             optTroughLtp: Number(rec.optTroughLtp) || 0,
             status: rec.status,
             resultText: statusDisplayText(rec.status),
+            seen: computedSeen,
             eventMs,
             dateLabel: ist.dateLabel,
             time12: ist.time12,
@@ -1356,6 +2059,9 @@
         if (existingIdx !== -1) {
             const prev = state.notifEvents[existingIdx];
             const keepPrevTime = (Number(prev.eventMs) || Infinity) <= eventMs;
+            const prevOrOutcomeSeen = isExplicitlyUnseen(prev)
+                ? false
+                : Boolean(prev.seen || computedSeen || isOutcomeAlert);
             const mergedEv = {
                 ...prev,
                 liveLtp: shouldAdoptIncomingLtp(prev, rec) ? rec.liveLtp : prev.liveLtp,
@@ -1367,6 +2073,7 @@
                 isLiveOcLtp: Boolean(rec.isLiveOcLtp || prev.isLiveOcLtp),
                 optPeakLtp: Math.max(Number(rec.optPeakLtp) || 0, Number(prev.optPeakLtp) || 0),
                 status: rec.optOutcomeConfirmed ? rec.status : prev.status,
+                seen: prevOrOutcomeSeen,
                 eventMs: keepPrevTime ? prev.eventMs : eventMs,
                 dateLabel: keepPrevTime ? prev.dateLabel : ist.dateLabel,
                 time12: keepPrevTime ? prev.time12 : ist.time12
@@ -1386,7 +2093,7 @@
         for (const rec of combined) {
             if (!rec || !rec.id) continue;
             if (!seen.has(rec.id)) {
-                recordNotificationEvent(rec, rec.status || 'NEW', rec.createdMs);
+                recordNotificationEvent(rec, rec.status && rec.status !== 'OPEN' ? rec.status : 'NEW', rec.createdMs);
                 seen.add(rec.id);
                 added = true;
             }
@@ -1473,16 +2180,22 @@
     }
 
     function upsertSignal(raw, opts = {}) {
+        ensurePersistedLoaded();
         const rec = normalizeRecord(raw);
         if (!rec || isDeletedRecord(rec)) return null;
 
-        // Check existing in entries or archive (exact id, same script+entry price, or same module/date/script/side/strike)
+        // Check existing in entries or archive (exact id, canonical id, same script+entry price, or same module/date/script/side/strike)
         const key = getDedupKey(rec);
         const seKey = getScriptEntryKey(rec);
-        const isMatch = r =>
-            r.id === rec.id ||
-            (seKey && getScriptEntryKey(r) === seKey) ||
-            (getDedupKey(r) === key && r.strike !== '--' && rec.strike !== '--' && Math.abs((Number(r.entry) || 0) - (Number(rec.entry) || 0)) <= 1.0);
+        const recCanonIds = new Set(getCanonicalSignalKeys(rec).ids);
+        const isMatch = r => {
+            if (!r) return false;
+            if (r.id === rec.id) return true;
+            const otherIds = getCanonicalSignalKeys(r).ids;
+            if (otherIds.some(t => recCanonIds.has(t))) return true;
+            if (seKey && getScriptEntryKey(r) === seKey) return true;
+            return (getDedupKey(r) === key && r.strike !== '--' && rec.strike !== '--' && Math.abs((Number(r.entry) || 0) - (Number(rec.entry) || 0)) <= 1.0);
+        };
 
         let foundIn = state.entries;
         let idx = state.entries.findIndex(isMatch);
@@ -1495,6 +2208,7 @@
         if (idx !== -1) {
             const existing = foundIn[idx];
             const prevStatus = existing.status;
+            const wasSeen = isRecordSeen(existing);
             const existingHasFreshLiveLtp = Boolean(
                 existing.isLiveOcLtp ||
                 (Number(existing.lastLtpAt) || 0) > 0 ||
@@ -1523,23 +2237,33 @@
             reconcileOptionResultFromPrices(existing, Boolean(rec.isLiveOcLtp));
             existing.pinned = Boolean(existing.pinned || isPinnedRecord(existing) || rec.pinned);
             if (existing.pinned) {
-                if (existing.id) state.pinnedIds.add(String(existing.id));
-                const ek = getScriptEntryKey(existing);
+                const { ids, seKey: ek } = getCanonicalSignalKeys(existing);
+                ids.forEach(t => state.pinnedIds.add(t));
                 if (ek) state.pinnedSeKeys.add(ek);
             }
-            // Sync live fields into matching notification event log entries
+            if (wasSeen && !isExplicitlyUnseen(existing)) {
+                existing.seen = true;
+            }
+            // T1 / T2 / SL Hit transitions MUST keep entry Seen (never turn Unseen)
             if (existing.status !== prevStatus && (existing.status === 'TGT_1_HIT' || existing.status === 'TGT_2_HIT' || existing.status === 'SL_HIT')) {
+                markRecordAutoSeen(existing);
                 recordNotificationEvent(existing, existing.status, Date.now());
                 if (state.hydrated && !opts.silent) {
                     playNewSuggestionBeep();
                 }
+            } else if (isSettledOrOutcomeStatus(existing) && !isExplicitlyUnseen(existing)) {
+                markRecordAutoSeen(existing);
             }
         } else {
             isBrandNew = true;
             applyOptionBatchQuoteToRecord(rec);
             reconcileOptionResultFromPrices(rec, Boolean(rec.isLiveOcLtp));
+            if (isSettledOrOutcomeStatus(rec) && !isExplicitlyUnseen(rec)) {
+                markRecordAutoSeen(rec);
+            }
             state.entries.unshift(rec);
-            recordNotificationEvent(rec, 'NEW', state.hydrated ? Date.now() : (rec.createdMs || Date.now()));
+            const evTag = isSettledOrOutcomeStatus(rec) ? rec.status : 'NEW';
+            recordNotificationEvent(rec, evTag, state.hydrated ? Date.now() : (rec.createdMs || Date.now()));
             if (state.hydrated && !opts.silent) {
                 playNewSuggestionBeep();
             }
@@ -2091,6 +2815,10 @@
             reconcileOptionResultFromPrices(rec, hasLiveOptQuote);
             if (rec.status !== prevStatus) {
                 statusChanged = true;
+                if (rec.status === 'TGT_1_HIT' || rec.status === 'TGT_2_HIT' || rec.status === 'SL_HIT') {
+                    markRecordAutoSeen(rec);
+                    recordNotificationEvent(rec, rec.status, nowMs);
+                }
             }
 
             const pnl = computeRowPnl(rec);
@@ -2218,9 +2946,42 @@
     }
 
     function getFilteredRows() {
-        const src = state.activeView === 'contract_over' ? state.archive : state.entries;
-        if (state.selectedModules.has('all')) return src;
-        return src.filter(r => state.selectedModules.has(r.moduleId));
+        if (state.activeView === 'contract_over') {
+            if (state.contractOverFilter && state.contractOverFilter !== 'all') {
+                return state.archive.filter(r => r.moduleId === state.contractOverFilter);
+            }
+            return state.archive;
+        }
+        if (state.selectedModules.has('all')) return state.entries;
+        return state.entries.filter(r => state.selectedModules.has(r.moduleId));
+    }
+
+    function setContractOverFilter(val = 'all') {
+        const valid = (val === 'aio' || val === 'candle_chart_basic' || val === 'ai_digital' || val === 'ai_charts') ? val : 'all';
+        state.contractOverFilter = valid;
+        renderTable();
+    }
+
+    function renderContractOverFilters() {
+        const bar = document.getElementById('notification-contract-over-filters');
+        if (!bar) return;
+        const show = state.activeView === 'contract_over';
+        bar.classList.toggle('hidden', !show);
+        if (!show) return;
+        const counts = {
+            all: state.archive.length,
+            aio: state.archive.filter(r => r.moduleId === 'aio').length,
+            candle_chart_basic: state.archive.filter(r => r.moduleId === 'candle_chart_basic').length,
+            ai_digital: state.archive.filter(r => r.moduleId === 'ai_digital').length,
+            ai_charts: state.archive.filter(r => r.moduleId === 'ai_charts').length
+        };
+        Object.keys(counts).forEach(k => {
+            const el = document.getElementById(`notif-co-cnt-${k}`);
+            if (el) el.textContent = String(counts[k]);
+        });
+        bar.querySelectorAll('button[data-co-filter]').forEach(btn => {
+            btn.classList.toggle('active', btn.dataset.coFilter === state.contractOverFilter);
+        });
     }
 
     function computeModuleStats() {
@@ -2347,6 +3108,7 @@
         for (const r of state.archive) if (!liveById.has(r.id)) liveById.set(r.id, r);
 
         const list = dedupEventsKeepEarliest(state.notifEvents);
+        syncHeaderSeenButtonState(document.getElementById('notif-events-toggle-all-seen-btn'), list);
         if (!list.length) {
             state.eventRowDomMap.clear();
             tbody.innerHTML = '<tr><td colspan="16" class="notif-empty-cell">No notifications generated yet.</td></tr>';
@@ -2666,6 +3428,7 @@
         if (!tbody) return;
 
         renderLifetimeMeter();
+        renderContractOverFilters();
         renderContractOverPlPanel();
         renderNotificationsEventsPanel();
         renderTipsCountPanel();
@@ -2692,10 +3455,13 @@
         }
 
         const rows = getFilteredRows();
+        syncHeaderSeenButtonState(document.getElementById('notif-toggle-all-seen-btn'), rows);
         if (!rows.length) {
             state.rowDomMap.clear();
             const msg = state.activeView === 'contract_over'
-                ? 'Contract Over archive is empty. Settled Tgt 2 Hit and SL Hit signals appear here permanently.'
+                ? (state.contractOverFilter !== 'all'
+                    ? `No Contract Over signals found for ${getModuleMeta(state.contractOverFilter).label}.`
+                    : 'Contract Over archive is empty. Settled Tgt 2 Hit and SL Hit signals appear here permanently.')
                 : 'No active signals yet. Live signals from All-in-One Terminal, Candle Chart Basic, AI DIGITAL, and AI CHARTS appear here automatically.';
             tbody.innerHTML = `<tr><td colspan="15" class="notif-empty-cell">${escapeHtml(msg)}</td></tr>`;
             if (tfoot) tfoot.innerHTML = '';
@@ -3224,6 +3990,34 @@
             });
         }
 
+        const coFilterBar = document.getElementById('notification-contract-over-filters');
+        if (coFilterBar && !coFilterBar.dataset.bound) {
+            coFilterBar.dataset.bound = '1';
+            coFilterBar.addEventListener('click', ev => {
+                const btn = ev.target.closest('button[data-co-filter]');
+                if (!btn) return;
+                setContractOverFilter(btn.dataset.coFilter || 'all');
+            });
+        }
+
+        const toggleAllSeenBtn = document.getElementById('notif-toggle-all-seen-btn');
+        if (toggleAllSeenBtn && !toggleAllSeenBtn.dataset.bound) {
+            toggleAllSeenBtn.dataset.bound = '1';
+            toggleAllSeenBtn.addEventListener('click', e => {
+                e.stopPropagation();
+                toggleVisibleSeen(getFilteredRows());
+            });
+        }
+
+        const evToggleAllSeenBtn = document.getElementById('notif-events-toggle-all-seen-btn');
+        if (evToggleAllSeenBtn && !evToggleAllSeenBtn.dataset.bound) {
+            evToggleAllSeenBtn.dataset.bound = '1';
+            evToggleAllSeenBtn.addEventListener('click', e => {
+                e.stopPropagation();
+                toggleVisibleSeen(dedupEventsKeepEarliest(state.notifEvents));
+            });
+        }
+
         const refreshBtn = document.getElementById('notif-refresh-btn');
         if (refreshBtn && !refreshBtn.dataset.bound) {
             refreshBtn.dataset.bound = '1';
@@ -3331,7 +4125,25 @@
         }
     }
 
+    function onAuthSessionChanged() {
+        ensurePersistedLoaded();
+        loadPersisted();
+        syncFromExistingLedgers();
+        seedNotificationEventsIfNeeded();
+        renderTable();
+        hydrateFromDurableStores();
+        refreshCrossTabViewsAfterSeen();
+    }
+
     function init() {
+        ensurePersistedLoaded();
+        bindUiEvents();
+        if (initStarted) {
+            renderTable();
+            return;
+        }
+        initStarted = true;
+
         // Unlock Web Audio on first user interaction so alert beeps play seamlessly
         const unlockAudio = () => {
             getBeepAudioCtx();
@@ -3341,12 +4153,11 @@
         document.addEventListener('pointerdown', unlockAudio, { passive: true, once: true });
         document.addEventListener('keydown', unlockAudio, { passive: true, once: true });
 
-        loadPersisted();
-        bindUiEvents();
         syncFromExistingLedgers();
         seedNotificationEventsIfNeeded();
         savePersisted();
         renderTable();
+        hydrateFromDurableStores();
         // Only play beep alerts for genuinely NEW suggestions arriving after initial load
         setTimeout(() => { state.hydrated = true; }, 3000);
 
@@ -3373,6 +4184,10 @@
                 if (k.startsWith('rf_ai_digital_') || k.startsWith('rf_aio_locked_signals_') || k.startsWith('rf_aio_master_signal_log')) {
                     syncFromExistingLedgers();
                     queueImmediateOptionLtpPoll();
+                } else if (k === SEEN_KEY || k === PINNED_KEY || k === LOCKED_RECORDS_KEY || k === DELETED_KEY) {
+                    loadPersisted();
+                    renderTable();
+                    refreshCrossTabViewsAfterSeen();
                 }
             });
         }
@@ -3396,6 +4211,7 @@
     };
 
     function openNotificationMsgAllTab() {
+        ensurePersistedLoaded();
         document.querySelectorAll('.nav-btn').forEach(b => b.classList.remove('active'));
         document.querySelectorAll('#main-app div[id$="-tab-content"], #main-app section[id$="-tab-content"]').forEach(el => el.classList.add('hidden'));
         const tabBtn = document.getElementById('tab-notification-msg');
@@ -3418,13 +4234,18 @@
     global.openNotificationMsgAllTab = openNotificationMsgAllTab;
 
     global.renderNotificationMsgTab = function () {
+        ensurePersistedLoaded();
         bindUiEvents();
         syncFromExistingLedgers();
         renderTable();
     };
 
+    // Hydrate persisted state synchronously BEFORE exposing RfNotifHub or scheduling init()
+    ensurePersistedLoaded();
+
     global.RfNotifHub = {
         init,
+        onAuthSessionChanged,
         upsertSignal,
         renderTable,
         syncFromExistingLedgers,
@@ -3436,9 +4257,15 @@
         isRecordLocked: isPinnedRecord,
         getLockedRecords: () => Array.from(state.lockedRecordsMap.values()),
         setRecordSeen,
+        setRecordSeenBulk,
+        toggleVisibleSeen,
+        syncHeaderSeenButtonState,
         isRecordSeen,
         isRecordUnseen,
         isDeletedRecord,
+        setContractOverFilter,
+        getContractOverFilter: () => state.contractOverFilter,
+        getFilteredRows,
         setRecordSelected: (id, checked = true) => {
             if (!id) return;
             if (checked) state.selectedIds.add(String(id));

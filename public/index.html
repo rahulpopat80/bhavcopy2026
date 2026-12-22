@@ -38,7 +38,7 @@
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
     <meta name="apple-mobile-web-app-title" content="RahulFinance">
     <!-- Stylesheet -->
-    <link rel="stylesheet" href="/style.css?v=20261222c">
+    <link rel="stylesheet" href="/style.css?v=20261222f">
     <!-- Import Map for @tanstack/table-core v9 ESM -->
     <script type="importmap">
     {
@@ -588,6 +588,16 @@
                         </button>
                     </div>
 
+                    <!-- 4-Module Filters inside Contract Over tab -->
+                    <div id="notification-contract-over-filters" class="notif-co-filter-bar hidden" role="group" aria-label="Contract Over Module Filters">
+                        <span class="notif-co-filter-label"><i class="fa-solid fa-filter" aria-hidden="true"></i> Filter:</span>
+                        <button type="button" class="notif-filter-btn notif-co-filter-btn active" data-co-filter="all">All <span id="notif-co-cnt-all">0</span></button>
+                        <button type="button" class="notif-filter-btn notif-co-filter-btn" data-co-filter="aio">All-in-One Terminal <span id="notif-co-cnt-aio">0</span></button>
+                        <button type="button" class="notif-filter-btn notif-co-filter-btn" data-co-filter="candle_chart_basic">Candle Chart Basic <span id="notif-co-cnt-candle_chart_basic">0</span></button>
+                        <button type="button" class="notif-filter-btn notif-co-filter-btn" data-co-filter="ai_digital">AI DIGITAL <span id="notif-co-cnt-ai_digital">0</span></button>
+                        <button type="button" class="notif-filter-btn notif-co-filter-btn" data-co-filter="ai_charts">AI CHARTS <span id="notif-co-cnt-ai_charts">0</span></button>
+                    </div>
+
                     <!-- 4-Module P/L Breakdown Panel (visible inside Contract Over tab) -->
                     <div id="notification-contract-over-pl-panel" class="notif-co-pl-grid hidden" aria-label="Contract Over Module Profit and Loss Breakdown"></div>
 
@@ -618,7 +628,7 @@
                                     <th>Module / Tab</th>
                                     <th>Script / Notification Msg</th>
                                     <th class="notif-th-lock">Lock</th>
-                                    <th class="notif-th-seen" title="Mark Seen / Unseen"><i class="fa-solid fa-eye" aria-hidden="true"></i></th>
+                                    <th class="notif-th-seen"><button type="button" id="notif-toggle-all-seen-btn" class="notif-th-seen-btn" title="Click to toggle all visible entries Seen / Unseen" aria-label="Toggle all visible entries Seen or Unseen"><i class="fa-solid fa-eye" aria-hidden="true"></i></button></th>
                                     <th>Entry</th>
                                     <th>Live LTP</th>
                                     <th>Targets (T1 / T2)</th>
@@ -665,7 +675,7 @@
                                     <th>DATE</th>
                                     <th>TIME (Min Ago)</th>
                                     <th>Module / Tab</th>
-                                    <th class="notif-th-seen" title="Mark Seen / Unseen"><i class="fa-solid fa-eye" aria-hidden="true"></i></th>
+                                    <th class="notif-th-seen"><button type="button" id="notif-events-toggle-all-seen-btn" class="notif-th-seen-btn" title="Click to toggle all notifications Seen / Unseen" aria-label="Toggle all notifications Seen or Unseen"><i class="fa-solid fa-eye" aria-hidden="true"></i></button></th>
                                     <th>Call/Putt</th>
                                     <th>Script</th>
                                     <th>Expiry Date</th>
@@ -930,7 +940,7 @@
                                 <thead>
                                     <tr>
                                         <th class="aio-col-pin" title="Lock row at top of Master Signal Log">Lock</th>
-                                        <th class="aio-col-seen" title="Mark Seen / Unseen"><i class="fa-solid fa-eye" aria-hidden="true"></i></th>
+                                        <th class="aio-col-seen"><button type="button" id="aio-toggle-all-seen-btn" class="notif-th-seen-btn" title="Click to toggle all Master Log entries Seen / Unseen" aria-label="Toggle all Master Log entries Seen or Unseen"><i class="fa-solid fa-eye" aria-hidden="true"></i></button></th>
                                         <th>તારીખ<br><span>Date</span></th>
                                         <th>સમય<br><span>Time</span></th>
                                         <th>સ્ક્રીપ્ટનું નામ<br><span>Script</span></th>
@@ -2795,6 +2805,8 @@
                     <table class="aid-list-tbl">
                         <thead>
                             <tr>
+                                <th class="aid-col-lock" title="Lock row at top">Lock</th>
+                                <th class="aid-col-seen"><button type="button" id="aid-toggle-all-seen-btn" class="notif-th-seen-btn" title="Click to toggle all AI Digital List entries Seen / Unseen" aria-label="Toggle all AI Digital List entries Seen or Unseen"><i class="fa-solid fa-eye" aria-hidden="true"></i></button></th>
                                 <th>તારીખ<br><span>(Date)</span></th>
                                 <th>સમય<br><span>(Time)</span></th>
                                 <th>સ્ક્રીપ્ટનું નામ<br><span>(Script)</span></th>
@@ -2810,7 +2822,7 @@
                             </tr>
                         </thead>
                         <tbody id="aid-list-tbody">
-                            <tr><td colspan="12" class="aid-list-empty">Loading AI DIGITAL signals history...</td></tr>
+                            <tr><td colspan="14" class="aid-list-empty">Loading AI DIGITAL signals history...</td></tr>
                         </tbody>
                     </table>
                 </div>
@@ -3963,17 +3975,17 @@
 
     <script src="/rf-i18n.js" defer></script>
     <script src="/rf-tradingview-charts.js?v=20261221a" defer></script>
-    <script src="/ai-charts-engine.js?v=20261222b" defer></script>
+    <script src="/ai-charts-engine.js?v=20261222d" defer></script>
     <script src="/ai-digital-engine.js?v=20261221u" defer></script>
-    <script src="/rf-ai-charts.js?v=20261222b" defer></script>
+    <script src="/rf-ai-charts.js?v=20261222f" defer></script>
     <script src="/aio-strategy-engine.js?v=20261221a" defer></script>
-    <script src="/rf-all-in-one.js?v=20261222b" defer></script>
-    <script src="/rf-notif-hub.js?v=20261222b" defer></script>
+    <script src="/rf-all-in-one.js?v=20261222f" defer></script>
+    <script src="/rf-notif-hub.js?v=20261222f" defer></script>
     <script src="/rf-net-health.js?v=20261214a" defer></script>
     <script src="/rf-terminal-ui.js?v=20261221j" defer></script>
     <script type="module" src="/rf-tanstack-grid.js"></script>
-    <script src="/rf-auth-admin.js?v=20261214h" defer></script>
+    <script src="/rf-auth-admin.js?v=20261222f" defer></script>
     <script src="/rf-push.js?v=20261221a" defer></script>
-    <script src="/app.js?v=20261221o" defer></script>
+    <script src="/app.js?v=20261222f" defer></script>
 </body>
 </html>

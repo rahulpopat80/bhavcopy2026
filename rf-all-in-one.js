@@ -1922,17 +1922,60 @@
         }
     }
 
+    function buildAioHubObj(sig) {
+        if (!sig) return null;
+        return {
+            id: `aio_${sig.id}`,
+            sigId: sig.id,
+            module: 'ALL-IN-ONE TERMINAL',
+            symbol: sig.symbolCode || sig.symbol,
+            symbolCode: sig.symbolCode || sig.symbol,
+            contractLabel: sig.scriptName || sig.contractLabel,
+            side: (sig.optType === 'PE' || sig.direction === 'SELL') ? 'PUT' : 'CALL',
+            optionType: sig.optType || (sig.direction === 'SELL' ? 'PE' : 'CE'),
+            expiryTag: sig.expiryTag,
+            strike: sig.optStrike || sig.strike,
+            lotSize: sig.lotSize,
+            entry: sig.entry,
+            liveLtp: sig.liveLtp,
+            target1: sig.tgt1,
+            target2: sig.tgt2,
+            sl: sig.sl1,
+            status: sig.status,
+            chancePct: sig.possibilityPct,
+            createdMs: sig.timestampMs || (Number(sig.signalTime) ? Number(sig.signalTime) * 1000 : Date.now())
+        };
+    }
+
+    function getVisibleMasterSignals() {
+        const eng = getEngine();
+        if (!eng) return { visible: [], effectivePinned: new Set(state.pinnedIds) };
+        const isDelFn = window.RfNotifHub?.isDeletedRecord;
+        const pool = typeof isDelFn === 'function'
+            ? state.masterSignals.filter(s => !isDelFn({ id: `aio_${s.id}`, sigId: s.id, symbol: s.symbolCode || s.symbol, entry: s.entry }))
+            : state.masterSignals;
+        const effectivePinned = new Set(state.pinnedIds);
+        const isLockedFn = window.RfNotifHub?.isRecordLocked;
+        if (typeof isLockedFn === 'function') {
+            for (const s of pool) {
+                if (s && isLockedFn(buildAioHubObj(s))) effectivePinned.add(s.id);
+            }
+        }
+        const visible = eng.filterMasterSignals(pool, state.logFilter, effectivePinned);
+        return { visible, effectivePinned };
+    }
+
     function renderMasterLog() {
         const tbody = document.getElementById('aio-master-log-tbody');
         const eng = getEngine();
         if (!tbody || !eng) return;
 
         updateTabCounts();
-        const isDelFn = global.RfNotifHub?.isDeletedRecord;
-        const pool = typeof isDelFn === 'function'
-            ? state.masterSignals.filter(s => !isDelFn({ id: `aio_${s.id}`, sigId: s.id, symbol: s.symbolCode || s.symbol, entry: s.entry }))
-            : state.masterSignals;
-        const visible = eng.filterMasterSignals(pool, state.logFilter, state.pinnedIds);
+        const { visible, effectivePinned } = getVisibleMasterSignals();
+        const headerSeenBtn = document.getElementById('aio-toggle-all-seen-btn');
+        if (headerSeenBtn && window.RfNotifHub?.syncHeaderSeenButtonState) {
+            window.RfNotifHub.syncHeaderSeenButtonState(headerSeenBtn, visible.map(buildAioHubObj));
+        }
 
         if (visible.length === 0) {
             tbody.innerHTML = '<tr><td colspan="15" class="aio-empty-row">No signals match the active filter.</td></tr>';
@@ -1940,9 +1983,9 @@
         }
 
         tbody.innerHTML = visible.map(sig => {
-            const pinned = state.pinnedIds.has(sig.id);
-            const hubId = `aio_${sig.id}`;
-            const isSeen = Boolean(global.RfNotifHub?.isRecordSeen?.({ id: hubId, sigId: sig.id, symbol: sig.symbolCode || sig.symbol, entry: sig.entry }));
+            const hubObj = buildAioHubObj(sig);
+            const pinned = effectivePinned.has(sig.id);
+            const isSeen = Boolean(window.RfNotifHub?.isRecordSeen?.(hubObj));
             const d = sig.decimals ?? 2;
             const stCls = statusBadgeClass(sig.status);
             const possCls = sig.possibilityPct < 75 ? ' is-mid' : '';
@@ -2006,10 +2049,16 @@
                 e.stopPropagation();
                 const id = btn.getAttribute('data-aio-pin-id');
                 if (!id) return;
-                const next = !state.pinnedIds.has(id);
+                const sig = state.masterSignals.find(s => s.id === id);
+                const hubObj = sig ? buildAioHubObj(sig) : { id: `aio_${id}`, sigId: id };
+                const curLocked = state.pinnedIds.has(id) || Boolean(window.RfNotifHub?.isRecordLocked?.(hubObj));
+                const next = !curLocked;
                 if (next) state.pinnedIds.add(id);
                 else state.pinnedIds.delete(id);
                 savePinnedIds();
+                if (sig && window.RfNotifHub?.setRecordLocked) {
+                    window.RfNotifHub.setRecordLocked(hubObj, next);
+                }
                 renderMasterLog();
             });
         });
@@ -2021,10 +2070,10 @@
                 e.stopPropagation();
                 const id = btn.getAttribute('data-aio-seen-id');
                 const sig = state.masterSignals.find(s => s.id === id);
-                if (!sig || !global.RfNotifHub?.setRecordSeen) return;
-                const hubObj = { id: `aio_${sig.id}`, sigId: sig.id, symbol: sig.symbolCode || sig.symbol, entry: sig.entry };
-                const curSeen = Boolean(global.RfNotifHub.isRecordSeen?.(hubObj));
-                global.RfNotifHub.setRecordSeen(hubObj, !curSeen);
+                if (!sig || !window.RfNotifHub?.setRecordSeen) return;
+                const hubObj = buildAioHubObj(sig);
+                const curSeen = Boolean(window.RfNotifHub.isRecordSeen?.(hubObj));
+                window.RfNotifHub.setRecordSeen(hubObj, !curSeen);
                 renderMasterLog();
             });
         });
@@ -2536,6 +2585,17 @@
             });
         });
         document.getElementById('aio-export-csv-btn')?.addEventListener('click', exportMasterLogCsv);
+        const aioToggleAllSeenBtn = document.getElementById('aio-toggle-all-seen-btn');
+        if (aioToggleAllSeenBtn && !aioToggleAllSeenBtn.dataset.bound) {
+            aioToggleAllSeenBtn.dataset.bound = '1';
+            aioToggleAllSeenBtn.addEventListener('click', e => {
+                e.stopPropagation();
+                if (!window.RfNotifHub?.toggleVisibleSeen) return;
+                const { visible } = getVisibleMasterSignals();
+                window.RfNotifHub.toggleVisibleSeen(visible.map(buildAioHubObj));
+                renderMasterLog();
+            });
+        }
     }
 
     // =========================================================================
@@ -2631,6 +2691,7 @@
         init,
         onTabShown,
         switchTab,
+        renderMasterLog,
         applyLiveMarketStream,
         exportCsv: exportMasterLogCsv,
         getActiveCandles: () => getActiveCandlesForTab(state.activeTab),

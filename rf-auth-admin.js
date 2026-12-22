@@ -432,6 +432,9 @@
         } else {
             window.__rfPendingStartDashboard = true;
         }
+        if (window.RfNotifHub && typeof window.RfNotifHub.onAuthSessionChanged === 'function') {
+            try { window.RfNotifHub.onAuthSessionChanged(currentSession ? { ...currentSession } : null); } catch (_) {}
+        }
 
         const wantAdminRoute = options.openAdminIfRequested !== false && window.location.pathname === '/admin';
         if (wantAdminRoute) {

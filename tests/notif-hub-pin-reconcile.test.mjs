@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import vm from 'node:vm';
 
-function createNotifHubSandbox(initialStorage = new Map()) {
+function createNotifHubSandbox(initialStorage = new Map(), opts = {}) {
     const code = fs.readFileSync(path.resolve('rf-notif-hub.js'), 'utf8');
     const createStubEl = () => ({
         classList: {
@@ -20,6 +20,7 @@ function createNotifHubSandbox(initialStorage = new Map()) {
         disabled: false,
         checked: false,
         indeterminate: false,
+        setAttribute() {},
         addEventListener() {},
         removeEventListener() {},
         querySelector() { return null; },
@@ -80,11 +81,12 @@ function createNotifHubSandbox(initialStorage = new Map()) {
     sandbox.window = sandbox;
     sandbox.globalThis = sandbox;
     vm.runInNewContext(code, sandbox);
-    // Run initial init timeout synchronously if queued
-    for (const t of timeouts) {
-        if (typeof t.fn === 'function' && t.ms <= 100) t.fn();
+    if (!opts.deferInit) {
+        for (const t of timeouts) {
+            if (typeof t.fn === 'function' && t.ms <= 100) t.fn();
+        }
     }
-    return { hub: sandbox.RfNotifHub, storage: initialStorage };
+    return { hub: sandbox.RfNotifHub, storage: initialStorage, runInit: () => timeouts.forEach(t => { if (typeof t.fn === 'function' && t.ms <= 100) t.fn(); }) };
 }
 
 test('Notification Hub Pin stays checked across updates, SL/TGT transitions, and page reloads until unchecked', () => {
@@ -255,16 +257,17 @@ test('AI Digital Engine reconciles unconfirmed spot Target Hit against live opti
     vm.runInNewContext(digitalCode, sandbox);
 
     const eng = sandbox.RfAiDigitalEngine;
+    const marketTimeMs = Date.UTC(2026, 11, 22, 5, 30, 0); // 11:00 AM IST (active NIFTY market hours)
     const plan = {
-        entry: '₹100.00',
-        sl: '₹82',
-        tgt1: '₹128.00',
-        tgt2: '₹156.00',
-        tgt1Pts: 28,
-        tgt2Pts: 56,
+        optEntry: 100.00,
+        optSl: 82,
+        optTgt1: 128.00,
+        optTgt2: 156.00,
+        optPts1: 28,
+        optPts2: 56,
         pointsTargeted: '1000',
         contractLabel: '22DEC2026 25550 CE',
-        optStrike: 25550,
+        atmStrike: 25550,
         optType: 'CE',
         optDecimals: 2,
         expiryTag: '22DEC2026',
@@ -273,21 +276,22 @@ test('AI Digital Engine reconciles unconfirmed spot Target Hit against live opti
     };
     // Spot signal passed its spot target, so signal.status is TARGET_HIT,
     // but live option LTP (108.5) has NOT reached option tgt1 (128.0).
-    const rec = eng.buildAiDigitalLedgerRecord({
+    const rec = eng.buildAiDigitalLedgerRecord('NIFTY', {
         symbol: 'NIFTY',
         category: 'index',
         direction: 'BUY',
         interval: '5m',
-        sigId: 'sig_opt_recon_1',
-        signalTimeSec: 1710000000,
+        id: 'sig_opt_recon_1',
+        signalTime: Math.floor(marketTimeMs / 1000),
         status: 'TARGET_HIT',
         entry: 25500,
         sl: 25440,
         tgt1: 25560,
         tgt2: 25620,
         possibilityPct: 100
-    }, plan);
+    }, plan, { nowMs: marketTimeMs });
 
+    assert.ok(rec);
     assert.equal(rec.status, 'ACTIVE');
     assert.equal(rec.resultText, 'OPEN');
     assert.equal(rec.optOutcomeConfirmed, false);
@@ -542,6 +546,7 @@ test('Seen / Unseen eye toggle defaults new signals to unseen and persists seen 
 
     const rec = hub.upsertSignal({
         id: 'seen_test_1',
+        sigId: 'sig_seen_shared_99',
         module: 'CANDLE CHART BASIC',
         symbol: 'RELIANCE',
         side: 'CALL',
@@ -560,6 +565,7 @@ test('Seen / Unseen eye toggle defaults new signals to unseen and persists seen 
     hub.setRecordSeen(rec, true);
     assert.equal(hub.isRecordUnseen(rec), false);
     assert.equal(hub.isRecordSeen(rec), true);
+    assert.equal(hub.isRecordSeen({ id: 'aio_sig_seen_shared_99', sigId: 'sig_seen_shared_99' }), true);
     assert.ok(sharedStorage.has('rf_notif_seen_v1'));
 
     const { hub: reloadedHub } = createNotifHubSandbox(sharedStorage);
@@ -567,6 +573,7 @@ test('Seen / Unseen eye toggle defaults new signals to unseen and persists seen 
     assert.ok(reloadedRec);
     assert.equal(reloadedHub.isRecordSeen(reloadedRec), true);
     assert.equal(reloadedHub.isRecordUnseen(reloadedRec), false);
+    assert.equal(reloadedHub.isRecordSeen({ id: 'aid_ai_digital_sig_seen_shared_99', sigId: 'sig_seen_shared_99' }), true);
 });
 
 test('Permanent Delete removes selected records from hub, locks, and module ledgers and blocks respawning', () => {
@@ -645,5 +652,272 @@ test('Permanent Delete removes selected records from hub, locks, and module ledg
     assert.equal(reloadedHub.isDeletedRecord('del_aid_1'), true);
     assert.equal(reloadedHub.getEntries().some(r => r.id === target.id || r.id === 'del_aid_1'), false);
 });
+
+test('Early upsertSignal before init timeout and Logout/Login (onAuthSessionChanged) never wipe Locked or Seen state', () => {
+    const sharedStorage = new Map();
+    const { hub } = createNotifHubSandbox(sharedStorage);
+
+    const sig = hub.upsertSignal({
+        id: 'aio_auth_persist_1',
+        sigId: 'auth_persist_1',
+        module: 'ALL-IN-ONE TERMINAL',
+        symbol: 'NIFTY50',
+        side: 'CALL',
+        strike: '25550',
+        expiryTag: '29DEC2026',
+        entry: 105,
+        liveLtp: 109,
+        target1: 130,
+        target2: 155,
+        sl: 85
+    });
+    assert.ok(sig);
+    hub.setRecordLocked(sig, true);
+    hub.setRecordSeen(sig, true);
+    assert.equal(hub.isRecordLocked(sig), true);
+    assert.equal(hub.isRecordSeen(sig), true);
+
+    // Boot a new runtime WITHOUT running deferred init() yet (deferInit: true) and immediately call upsertSignal
+    const { hub: earlyBootHub, runInit } = createNotifHubSandbox(sharedStorage, { deferInit: true });
+    earlyBootHub.upsertSignal({
+        id: 'early_other_sig',
+        module: 'AI DIGITAL',
+        symbol: 'BANKNIFTY',
+        side: 'PUT',
+        strike: '63100',
+        expiryTag: '29DEC2026',
+        entry: 200,
+        liveLtp: 204,
+        target1: 240,
+        target2: 280,
+        sl: 165
+    });
+    runInit();
+
+    const restored = earlyBootHub.getEntries().find(r => r.id === 'aio_auth_persist_1');
+    assert.ok(restored);
+    assert.equal(earlyBootHub.isRecordLocked(restored), true);
+    assert.equal(earlyBootHub.isRecordSeen(restored), true);
+    assert.equal(earlyBootHub.getEntries()[0].id, 'aio_auth_persist_1');
+
+    // Simulate Logout -> Re-Login calling onAuthSessionChanged()
+    earlyBootHub.onAuthSessionChanged({ uid: 'test_user_1' });
+    const afterRelogin = earlyBootHub.getEntries().find(r => r.id === 'aio_auth_persist_1');
+    assert.ok(afterRelogin);
+    assert.equal(earlyBootHub.isRecordLocked(afterRelogin), true);
+    assert.equal(earlyBootHub.isRecordSeen(afterRelogin), true);
+    assert.equal(earlyBootHub.isRecordSeen({ id: 'auth_persist_1', sigId: 'auth_persist_1', symbol: 'NIFTY50', entry: 105 }), true);
+});
+
+test('Target 1, Target 2, and SL Hit keep entry Seen and never create Unseen alerts; only new OPEN signals start Unseen', () => {
+    const sharedStorage = new Map();
+    const { hub } = createNotifHubSandbox(sharedStorage);
+
+    // 1. Fresh OPEN chart signal starts Unseen
+    const freshOpen = hub.upsertSignal({
+        id: 'open_new_1',
+        sigId: 'sig_open_new_1',
+        module: 'AI CHARTS',
+        symbol: 'RELIANCE',
+        side: 'CALL',
+        strike: '1500',
+        expiryTag: '29DEC2026',
+        entry: 30,
+        liveLtp: 31.5,
+        target1: 38,
+        target2: 46,
+        sl: 24
+    });
+    assert.equal(hub.isRecordUnseen(freshOpen), true);
+    assert.equal(hub.isRecordSeen(freshOpen), false);
+
+    // Mark it Seen, then hit Target 1 -> MUST remain Seen (both entry and any event log row)
+    hub.setRecordSeen(freshOpen, true);
+    assert.equal(hub.isRecordSeen(freshOpen), true);
+
+    hub.upsertSignal({
+        id: 'open_new_1',
+        sigId: 'sig_open_new_1',
+        module: 'AI CHARTS',
+        symbol: 'RELIANCE',
+        side: 'CALL',
+        strike: '1500',
+        expiryTag: '29DEC2026',
+        entry: 30,
+        liveLtp: 39.5,
+        target1: 38,
+        target2: 46,
+        sl: 24,
+        status: 'TGT_1_HIT',
+        optOutcomeConfirmed: true,
+        isLiveOcLtp: true,
+        optPeakLtp: 39.5
+    });
+    const afterT1 = hub.getEntries().find(r => r.id === 'open_new_1');
+    assert.ok(afterT1);
+    assert.equal(afterT1.status, 'TGT_1_HIT');
+    assert.equal(hub.isRecordSeen(afterT1), true);
+    assert.equal(hub.isRecordUnseen(afterT1), false);
+
+    // Hit Target 2 -> moves to Contract Over archive, MUST remain Seen & events remain Seen
+    hub.upsertSignal({
+        id: 'open_new_1',
+        sigId: 'sig_open_new_1',
+        module: 'AI CHARTS',
+        symbol: 'RELIANCE',
+        side: 'CALL',
+        strike: '1500',
+        expiryTag: '29DEC2026',
+        entry: 30,
+        liveLtp: 47.0,
+        target1: 38,
+        target2: 46,
+        sl: 24,
+        status: 'TGT_2_HIT',
+        optOutcomeConfirmed: true,
+        isLiveOcLtp: true,
+        optPeakLtp: 47.0
+    });
+    const archivedT2 = hub.getArchive().find(r => r.id === 'open_new_1');
+    assert.ok(archivedT2);
+    assert.equal(hub.isRecordSeen(archivedT2), true);
+    const matchingEvents = hub.getEvents().filter(e => e.recId === 'open_new_1');
+    assert.ok(matchingEvents.length > 0);
+    assert.equal(matchingEvents.every(e => hub.isRecordSeen(e)), true);
+
+    // 2. Even an untouched OPEN entry hitting SL_HIT MUST NOT become Unseen
+    hub.upsertSignal({
+        id: 'sl_entry_1',
+        module: 'AI DIGITAL',
+        symbol: 'TCS',
+        side: 'PUT',
+        strike: '3500',
+        expiryTag: '29DEC2026',
+        entry: 50,
+        liveLtp: 51,
+        target1: 62,
+        target2: 75,
+        sl: 38
+    });
+    assert.equal(hub.isRecordUnseen(hub.getEntries().find(r => r.id === 'sl_entry_1')), true);
+
+    hub.upsertSignal({
+        id: 'sl_entry_1',
+        module: 'AI DIGITAL',
+        symbol: 'TCS',
+        side: 'PUT',
+        strike: '3500',
+        expiryTag: '29DEC2026',
+        entry: 50,
+        liveLtp: 36,
+        target1: 62,
+        target2: 75,
+        sl: 38,
+        status: 'SL_HIT',
+        optOutcomeConfirmed: true,
+        isLiveOcLtp: true,
+        optTroughLtp: 36
+    });
+    const slArchived = hub.getArchive().find(r => r.id === 'sl_entry_1');
+    assert.ok(slArchived);
+    assert.equal(hub.isRecordSeen(slArchived), true);
+    assert.equal(hub.isRecordUnseen(slArchived), false);
+});
+
+test('Bulk Eye header toggle switches all visible rows Seen/Unseen and persists across reload', () => {
+    const sharedStorage = new Map();
+    const { hub } = createNotifHubSandbox(sharedStorage);
+
+    const a = hub.upsertSignal({
+        id: 'bulk_1',
+        module: 'AI CHARTS',
+        symbol: 'NIFTY50',
+        side: 'CALL',
+        strike: '25500',
+        expiryTag: '29DEC2026',
+        entry: 95,
+        liveLtp: 97,
+        target1: 115,
+        target2: 140,
+        sl: 78
+    });
+    const b = hub.upsertSignal({
+        id: 'bulk_2',
+        module: 'CANDLE CHART BASIC',
+        symbol: 'HDFCBANK',
+        side: 'PUT',
+        strike: '870',
+        expiryTag: '29DEC2026',
+        entry: 18,
+        liveLtp: 19,
+        target1: 24,
+        target2: 30,
+        sl: 13
+    });
+    assert.equal(hub.isRecordUnseen(a), true);
+    assert.equal(hub.isRecordUnseen(b), true);
+
+    // 1st click on Header Eye -> marks all Seen
+    const firstState = hub.toggleVisibleSeen(hub.getEntries());
+    assert.equal(firstState, true);
+    assert.equal(hub.getEntries().every(r => hub.isRecordSeen(r)), true);
+
+    // Verify reload preserves All Seen
+    const { hub: reloaded1 } = createNotifHubSandbox(sharedStorage);
+    assert.equal(reloaded1.getEntries().every(r => reloaded1.isRecordSeen(r)), true);
+
+    // 2nd click on Header Eye -> marks all Unseen and persists across reload
+    const secondState = reloaded1.toggleVisibleSeen(reloaded1.getEntries());
+    assert.equal(secondState, false);
+    assert.equal(reloaded1.getEntries().every(r => reloaded1.isRecordUnseen(r)), true);
+
+    const { hub: reloaded2 } = createNotifHubSandbox(sharedStorage);
+    assert.equal(reloaded2.getEntries().every(r => reloaded2.isRecordUnseen(r)), true);
+});
+
+test('Contract Over 4-module filters accurately isolate each module archive', () => {
+    const { hub } = createNotifHubSandbox(new Map());
+    const mods = [
+        { id: 'co_aio', module: 'ALL-IN-ONE TERMINAL', modKey: 'aio', sym: 'GOLDM', strike: '78000' },
+        { id: 'co_ccb', module: 'CANDLE CHART BASIC', modKey: 'candle_chart_basic', sym: 'HDFCBANK', strike: '870' },
+        { id: 'co_aid', module: 'AI DIGITAL', modKey: 'ai_digital', sym: 'NIFTY50', strike: '25550' },
+        { id: 'co_aic', module: 'AI CHARTS', modKey: 'ai_charts', sym: 'BANKNIFTY', strike: '63000' }
+    ];
+    mods.forEach((m, idx) => {
+        hub.upsertSignal({
+            id: m.id,
+            module: m.module,
+            symbol: m.sym,
+            side: 'CALL',
+            strike: m.strike,
+            expiryTag: '29DEC2026',
+            entry: 50 + idx * 10,
+            liveLtp: 100 + idx * 10,
+            target1: 70 + idx * 10,
+            target2: 90 + idx * 10,
+            sl: 35 + idx * 10,
+            status: 'TGT_2_HIT',
+            optOutcomeConfirmed: true,
+            isLiveOcLtp: true,
+            optPeakLtp: 100 + idx * 10
+        });
+    });
+
+    hub.setActiveView('contract_over');
+    hub.setContractOverFilter('all');
+    assert.equal(hub.getFilteredRows().length, 4);
+
+    for (const m of mods) {
+        hub.setContractOverFilter(m.modKey);
+        const rows = hub.getFilteredRows();
+        assert.equal(rows.length, 1);
+        assert.equal(rows[0].moduleId, m.modKey);
+        assert.equal(rows[0].id, m.id);
+    }
+
+    hub.setContractOverFilter('all');
+    assert.equal(hub.getFilteredRows().length, 4);
+});
+
 
 

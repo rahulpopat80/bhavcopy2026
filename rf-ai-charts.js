@@ -5456,10 +5456,14 @@
         }
 
         if (preparedRows.length === 0) {
+            const aidHeaderSeenBtn = document.getElementById('aid-toggle-all-seen-btn');
+            if (aidHeaderSeenBtn && window.RfNotifHub?.syncHeaderSeenButtonState) {
+                window.RfNotifHub.syncHeaderSeenButtonState(aidHeaderSeenBtn, []);
+            }
             const msg = catState?.inFlight
                 ? `Scanning live AI DIGITAL & AI CHARTS signals & Option Chain prices for ${activeAidCategory === 'stocks' ? 'NSE Equities / Stocks' : 'Indices & Bullions'}...`
                 : `No ${activeAidSourceFilter === 'ai_charts' ? 'AI CHARTS' : (activeAidSourceFilter === 'ai_digital' ? 'AI DIGITAL' : 'AI DIGITAL / AI CHARTS')} signals recorded yet for ${activeAidCategory === 'stocks' ? 'NSE Equities / Stocks' : 'Indices & Bullions'}. Click Refresh to scan live Option Chain signals.`;
-            tbody.innerHTML = `<tr><td colspan="12" class="aid-list-empty">${escapeHtml(msg)}</td></tr>`;
+            tbody.innerHTML = `<tr><td colspan="14" class="aid-list-empty">${escapeHtml(msg)}</td></tr>`;
             return;
         }
 
@@ -5471,6 +5475,47 @@
             const ts = parseEntryTimestamp(item);
             return Number.isFinite(ts) && ts > 0 && (nowMs - ts) < 24 * 60 * 60 * 1000;
         };
+        const buildAidHubObj = (item) => {
+            const srcRaw = String(item?.source || '').toLowerCase();
+            const rawId = String(item?.id || item?.sigId || '');
+            const modLabel = srcRaw.includes('candle')
+                ? 'CANDLE CHART BASIC'
+                : (srcRaw.includes('chart') ? 'AI CHARTS' : 'AI DIGITAL');
+            return {
+                id: `aid_${srcRaw || 'ai'}_${rawId}`,
+                sigId: String(item?.sigId || item?.id || ''),
+                module: modLabel,
+                symbol: item?.scriptCode || item?.symbol,
+                symbolCode: item?.scriptCode || item?.symbol,
+                contractLabel: item?.contractLabel || item?.pipeLabel || item?.symbol,
+                side: (item?.optType === 'PE' || String(item?.direction || '').toUpperCase() === 'SELL') ? 'PUT' : 'CALL',
+                optionType: item?.optType || item?.optionType || item?.direction,
+                expiryTag: item?.expiryTag,
+                strike: item?.optStrike || item?.strike,
+                lotSize: item?.lotSize,
+                entry: item?.entry,
+                liveLtp: item?.liveLtp,
+                target1: item?.tgt1 ?? item?.target1,
+                target2: item?.tgt2 ?? item?.target2,
+                sl: item?.sl ?? item?.sl1,
+                status: item?.status,
+                createdMs: Number(item?.timestamp || item?.createdAt) || Date.now()
+            };
+        };
+
+        // Keep locked rows pinned at the very top of AI DIGITAL LIST too
+        preparedRows.sort((a, b) => {
+            const aLocked = Boolean(window.RfNotifHub?.isRecordLocked?.(buildAidHubObj(a.item)));
+            const bLocked = Boolean(window.RfNotifHub?.isRecordLocked?.(buildAidHubObj(b.item)));
+            if (aLocked !== bLocked) return aLocked ? -1 : 1;
+            return 0;
+        });
+
+        const aidHeaderSeenBtn = document.getElementById('aid-toggle-all-seen-btn');
+        if (aidHeaderSeenBtn && window.RfNotifHub?.syncHeaderSeenButtonState) {
+            window.RfNotifHub.syncHeaderSeenButtonState(aidHeaderSeenBtn, preparedRows.map(p => buildAidHubObj(p.item)));
+        }
+        window.__rfAidVisibleHubObjects = preparedRows.map(p => buildAidHubObj(p.item));
 
         tbody.innerHTML = preparedRows.map(({ item, scriptCode, ltpRes, eNum, t1Num, t2Num, dispStatus, resText, resBadgeCls, poss }) => {
             const displaySym = getStandardDisplaySymbol(item.symbol);
@@ -5498,12 +5543,17 @@
                     ? `Live Option Chain LTP for ${item.contractLabel}`
                     : `Live Option Chain LTP for ${displaySym} (${rowOptType})`);
 
-            const isNew = isFresh24h(item);
+            const hubObj = buildAidHubObj(item);
+            const isLocked = Boolean(window.RfNotifHub?.isRecordLocked?.(hubObj));
+            const isSeen = Boolean(window.RfNotifHub?.isRecordSeen?.(hubObj));
+            const isFresh = isFresh24h(item);
             const isMaster = Boolean(item.isMasterCall);
             const rowClasses = [];
-            if (isNew) rowClasses.push('aid-row-new');
+            if (isLocked) rowClasses.push('is-pinned');
+            if (!isSeen) rowClasses.push('is-unseen');
+            if (!isSeen && isFresh) rowClasses.push('aid-row-new');
             if (isMaster) rowClasses.push('aid-row-master');
-            const newTag = isNew ? '<span class="aid-new-dot">NEW</span>' : '';
+            const newTag = (!isSeen && isFresh) ? '<span class="aid-new-dot">NEW</span>' : '';
             const srcTag = `<span class="aid-src-badge ${srcBadgeCls}">${srcBadgeText}</span>`;
             const masterTag = isMaster
                 ? `<span class="aid-master-badge" title="Master Call — Highest profit point potential with strong AI CHARTS all-indicator confluence">★ MASTER CALL</span>`
@@ -5529,9 +5579,20 @@
                 ? `${fmtAidPt(p1Val)} / ${fmtAidPt(p2Val)}`
                 : (Number.isFinite(p1Val) ? `${fmtAidPt(p1Val)} pts` : '--');
             const aidTgtPtsPos = (Number.isFinite(p1Val) && p1Val > 0) || (Number.isFinite(p2Val) && p2Val > 0);
+            const rawAidKey = String(item.id || item.sigId || '');
 
             return `
-            <tr class="${rowClasses.join(' ')}" title="Double-click to open chart with this suggestion box" data-aid-sym="${escapeHtml(scriptCode)}" data-aid-expiry="${escapeHtml(String(item.expiryTag || item.expiry || ''))}" data-aid-source="${escapeHtml(itemSource)}" data-aid-interval="${escapeHtml(itemInterval)}" data-aid-sig-id="${escapeHtml(sigIdAttr)}" data-aid-sec="${escapeHtml(sigSecAttr)}" data-aid-ts="${escapeHtml(String(parseEntryTimestamp(item)))}" data-aid-master="${isMaster ? '1' : '0'}" data-aid-strike="${escapeHtml(String(rowStrike))}" data-aid-opttype="${escapeHtml(rowOptType)}" data-aid-optdec="${escapeHtml(String(rowOptDec))}" data-aid-contract="${escapeHtml(String(item.contractLabel || ''))}" data-aid-entry="${escapeHtml(String(item.entry || ''))}" data-aid-dir="${escapeHtml(String(item.direction || 'BUY'))}">
+            <tr class="${rowClasses.join(' ')}" title="Double-click to open chart with this suggestion box" data-aid-sym="${escapeHtml(scriptCode)}" data-aid-expiry="${escapeHtml(String(item.expiryTag || item.expiry || ''))}" data-aid-source="${escapeHtml(itemSource)}" data-aid-interval="${escapeHtml(itemInterval)}" data-aid-sig-id="${escapeHtml(sigIdAttr)}" data-aid-raw-id="${escapeHtml(rawAidKey)}" data-aid-sec="${escapeHtml(sigSecAttr)}" data-aid-ts="${escapeHtml(String(parseEntryTimestamp(item)))}" data-aid-master="${isMaster ? '1' : '0'}" data-aid-strike="${escapeHtml(String(rowStrike))}" data-aid-opttype="${escapeHtml(rowOptType)}" data-aid-optdec="${escapeHtml(String(rowOptDec))}" data-aid-contract="${escapeHtml(String(item.contractLabel || ''))}" data-aid-entry="${escapeHtml(String(item.entry || ''))}" data-aid-dir="${escapeHtml(String(item.direction || 'BUY'))}">
+                <td class="aid-col-lock">
+                    <button type="button" class="aid-lock-btn ${isLocked ? 'is-locked' : 'is-unlocked'}" data-aid-lock-key="${escapeHtml(rawAidKey)}" title="${isLocked ? 'Locked at top (click to unlock)' : 'Lock row at top'}" aria-pressed="${isLocked ? 'true' : 'false'}" aria-label="Lock ${escapeHtml(displaySym)} to top">
+                        <i class="fa-solid ${isLocked ? 'fa-lock' : 'fa-lock-open'}" aria-hidden="true"></i>
+                    </button>
+                </td>
+                <td class="aid-col-seen">
+                    <button type="button" class="aid-seen-btn ${isSeen ? 'is-seen' : 'is-unseen'}" data-aid-seen-key="${escapeHtml(rawAidKey)}" title="${isSeen ? 'Seen (click to mark as new)' : 'Mark as seen'}" aria-pressed="${isSeen ? 'true' : 'false'}" aria-label="Mark ${escapeHtml(displaySym)} as seen">
+                        <i class="fa-solid ${isSeen ? 'fa-eye-slash' : 'fa-eye'}" aria-hidden="true"></i>
+                    </button>
+                </td>
                 <td>${escapeHtml(item.dateStr)}${newTag}</td>
                 <td>${escapeHtml(item.timeStr)}</td>
                 <td class="aid-script-cell"><span class="aid-script-wrap"><strong>${escapeHtml(displaySym)}</strong>${dirArrowHtml}${srcTag}${masterTag}</span></td>
@@ -5557,6 +5618,36 @@
             </tr>
         `;
         }).join('');
+
+        const findPreparedByKey = (key) => preparedRows.find(p => String(p.item?.id || p.item?.sigId || '') === key)?.item;
+
+        tbody.querySelectorAll('.aid-lock-btn').forEach(btn => {
+            btn.addEventListener('dblclick', e => e.stopPropagation());
+            btn.addEventListener('click', e => {
+                e.stopPropagation();
+                const key = btn.getAttribute('data-aid-lock-key') || '';
+                const item = findPreparedByKey(key);
+                if (!item || !window.RfNotifHub?.setRecordLocked) return;
+                const hubObj = buildAidHubObj(item);
+                const next = !window.RfNotifHub.isRecordLocked?.(hubObj);
+                window.RfNotifHub.setRecordLocked(hubObj, next);
+                renderAiDigitalListTable({ skipAutoScan: true, skipPaneSync: true });
+            });
+        });
+
+        tbody.querySelectorAll('.aid-seen-btn').forEach(btn => {
+            btn.addEventListener('dblclick', e => e.stopPropagation());
+            btn.addEventListener('click', e => {
+                e.stopPropagation();
+                const key = btn.getAttribute('data-aid-seen-key') || '';
+                const item = findPreparedByKey(key);
+                if (!item || !window.RfNotifHub?.setRecordSeen) return;
+                const hubObj = buildAidHubObj(item);
+                const curSeen = Boolean(window.RfNotifHub.isRecordSeen?.(hubObj));
+                window.RfNotifHub.setRecordSeen(hubObj, !curSeen);
+                renderAiDigitalListTable({ skipAutoScan: true, skipPaneSync: true });
+            });
+        });
 
         tbody.querySelectorAll('tr[data-aid-sym]').forEach(tr => {
             tr.addEventListener('dblclick', () => {
@@ -5706,6 +5797,13 @@
                 activeAidSourceFilter = (val === 'ai_digital' || val === 'ai_charts' || val === 'candle_chart_basic') ? val : 'all';
                 renderAiDigitalListTable({ skipAutoScan: true, skipPaneSync: true });
             });
+        });
+        document.getElementById('aid-toggle-all-seen-btn')?.addEventListener('click', e => {
+            e.stopPropagation();
+            const list = Array.isArray(window.__rfAidVisibleHubObjects) ? window.__rfAidVisibleHubObjects : [];
+            if (!list.length || !window.RfNotifHub?.toggleVisibleSeen) return;
+            window.RfNotifHub.toggleVisibleSeen(list);
+            renderAiDigitalListTable({ skipAutoScan: true, skipPaneSync: true });
         });
         document.getElementById('aid-list-refresh-btn')?.addEventListener('click', () => {
             requestAidNotificationPermissionOnce();

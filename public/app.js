@@ -259,6 +259,9 @@ window.onRfAuthSessionChanged = function() {
     if (window.RfTerminalUI && typeof window.RfTerminalUI.refreshOverviewWidgets === 'function') {
         window.RfTerminalUI.refreshOverviewWidgets();
     }
+    if (window.RfNotifHub && typeof window.RfNotifHub.onAuthSessionChanged === 'function') {
+        try { window.RfNotifHub.onAuthSessionChanged(); } catch (_) {}
+    }
 };
 
 // FIX: Defer all heavy startup work (Master parsing, Firestore downloads, market fetches, intervals, SW)
@@ -690,8 +693,8 @@ function initEvents() {
     if (clearStorageBtn) {
         clearStorageBtn.addEventListener('click', () => {
             if (confirm('Are you sure you want to clear all saved Master file data from browser storage?')) {
-                const preservePrefixes = ['rf_google_session', 'rf_device_', 'rf_u_', 'rf_access_control', 'rf_software_', 'rf_app_'];
-                const preserveExact = new Set(['appPassword', 'rf_theme', 'rf_default_tf', 'rf_candle_ind_cfg_v2', 'rf_chart_trendlines_v1']);
+                const preservePrefixes = ['rf_google_session', 'rf_device_', 'rf_u_', 'rf_access_control', 'rf_software_', 'rf_app_', 'rf_notif_', 'rf_aio_pinned_'];
+                const preserveExact = new Set(['appPassword', 'rf_theme', 'rf_default_tf', 'rf_candle_ind_cfg_v2', 'rf_chart_trendlines_v1', 'rf_aio_pinned_ids_v1']);
                 Object.keys(localStorage).forEach((k) => {
                     if (preserveExact.has(k) || preservePrefixes.some(p => k.startsWith(p))) return;
                     localStorage.removeItem(k);
@@ -5436,7 +5439,10 @@ async function loadWatchlistFromCloud() {
         if (activeScope.mode !== 'google' || activeScope.firestoreUid !== scope.firestoreUid) return;
 
         const cloudList = [];
-        snap.forEach(doc => cloudList.push({ id: doc.id, ...doc.data() }));
+        snap.forEach(doc => {
+            if (doc.id && doc.id.startsWith('__rf_')) return;
+            cloudList.push({ id: doc.id, ...doc.data() });
+        });
         if (cloudList.length > 0 || watchlistItems.length === 0) {
             watchlistItems = cloudList;
             localStorage.setItem(scope.watchlistStorageKey, JSON.stringify(watchlistItems));
