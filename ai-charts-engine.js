@@ -3325,14 +3325,34 @@
             const entries = Array.from(stampMap.values())
                 .filter(rec => rec && Number.isFinite(rec.barTimeSec) && rec.ce && rec.pe)
                 .sort((a, b) => a.barTimeSec - b.barTimeSec);
-            const trimmed = entries.length > 900 ? entries.slice(-900) : entries;
+            const trimmed = entries.length > 150 ? entries.slice(-150) : entries;
             if (trimmed.length < stampMap.size) {
                 const keepSet = new Set(trimmed.map(r => r.barTimeSec));
                 for (const k of stampMap.keys()) {
                     if (!keepSet.has(k)) stampMap.delete(k);
                 }
             }
-            localStorage.setItem(CANDLE_STAMP_STORAGE_PREFIX + cleanKey, JSON.stringify(trimmed));
+            const targetKey = CANDLE_STAMP_STORAGE_PREFIX + cleanKey;
+            const payload = JSON.stringify(trimmed);
+            try {
+                localStorage.setItem(targetKey, payload);
+            } catch (_) {
+                // Evict oldest candle stamp keys to keep total localStorage healthy
+                const stampKeys = [];
+                for (let i = 0; i < localStorage.length; i++) {
+                    const k = localStorage.key(i);
+                    if (k && k.startsWith(CANDLE_STAMP_STORAGE_PREFIX) && k !== targetKey) {
+                        stampKeys.push(k);
+                    }
+                }
+                for (let j = 0; j < stampKeys.length; j++) {
+                    try { localStorage.removeItem(stampKeys[j]); } catch (__e) {}
+                    try {
+                        localStorage.setItem(targetKey, payload);
+                        return;
+                    } catch (__retryErr) {}
+                }
+            }
         } catch (_) {}
     }
 

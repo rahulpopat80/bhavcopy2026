@@ -1928,15 +1928,21 @@
         if (!tbody || !eng) return;
 
         updateTabCounts();
-        const visible = eng.filterMasterSignals(state.masterSignals, state.logFilter, state.pinnedIds);
+        const isDelFn = global.RfNotifHub?.isDeletedRecord;
+        const pool = typeof isDelFn === 'function'
+            ? state.masterSignals.filter(s => !isDelFn({ id: `aio_${s.id}`, sigId: s.id, symbol: s.symbolCode || s.symbol, entry: s.entry }))
+            : state.masterSignals;
+        const visible = eng.filterMasterSignals(pool, state.logFilter, state.pinnedIds);
 
         if (visible.length === 0) {
-            tbody.innerHTML = '<tr><td colspan="14" class="aio-empty-row">No signals match the active filter.</td></tr>';
+            tbody.innerHTML = '<tr><td colspan="15" class="aio-empty-row">No signals match the active filter.</td></tr>';
             return;
         }
 
         tbody.innerHTML = visible.map(sig => {
             const pinned = state.pinnedIds.has(sig.id);
+            const hubId = `aio_${sig.id}`;
+            const isSeen = Boolean(global.RfNotifHub?.isRecordSeen?.({ id: hubId, sigId: sig.id, symbol: sig.symbolCode || sig.symbol, entry: sig.entry }));
             const d = sig.decimals ?? 2;
             const stCls = statusBadgeClass(sig.status);
             const possCls = sig.possibilityPct < 75 ? ' is-mid' : '';
@@ -1960,9 +1966,16 @@
             const tgtPtsCls = (Number.isFinite(p1) && p1 > 0) || (Number.isFinite(p2) && p2 > 0) ? 'aio-txt-green' : '';
 
             return `
-                <tr class="${pinned ? 'is-pinned' : ''}" title="Double-click to open chart" data-aio-sig-row="${escapeHtml(sig.id)}" data-aio-tab="${escapeHtml(sig.tabId)}" data-aio-sym="${escapeHtml(sig.symbolCode)}">
+                <tr class="${pinned ? 'is-pinned' : ''}${isSeen ? '' : ' is-unseen'}" title="Double-click to open chart" data-aio-sig-row="${escapeHtml(sig.id)}" data-aio-tab="${escapeHtml(sig.tabId)}" data-aio-sym="${escapeHtml(sig.symbolCode)}">
                     <td class="aio-col-pin">
-                        <input type="checkbox" class="aio-pin-cb" data-aio-pin-id="${escapeHtml(sig.id)}" ${pinned ? 'checked' : ''} aria-label="Pin ${escapeHtml(sig.scriptName)} to top" />
+                        <button type="button" class="aio-lock-btn ${pinned ? 'is-locked' : 'is-unlocked'}" data-aio-pin-id="${escapeHtml(sig.id)}" title="${pinned ? 'Locked at top (click to unlock)' : 'Lock row at top'}" aria-pressed="${pinned ? 'true' : 'false'}" aria-label="Lock ${escapeHtml(sig.scriptName)} to top">
+                            <i class="fa-solid ${pinned ? 'fa-lock' : 'fa-lock-open'}" aria-hidden="true"></i>
+                        </button>
+                    </td>
+                    <td class="aio-col-seen">
+                        <button type="button" class="aio-seen-btn ${isSeen ? 'is-seen' : 'is-unseen'}" data-aio-seen-id="${escapeHtml(sig.id)}" title="${isSeen ? 'Seen (click to mark as new)' : 'Mark as seen'}" aria-pressed="${isSeen ? 'true' : 'false'}" aria-label="Mark ${escapeHtml(sig.scriptName)} as seen">
+                            <i class="fa-solid ${isSeen ? 'fa-eye-slash' : 'fa-eye'}" aria-hidden="true"></i>
+                        </button>
                     </td>
                     <td>${escapeHtml(sig.dateStr)}</td>
                     <td>${escapeHtml(sig.timeStr)}</td>
@@ -1986,15 +1999,32 @@
             `;
         }).join('');
 
-        // Bind Pin checkboxes (stopPropagation so row dblclick doesn't switch tab)
-        tbody.querySelectorAll('.aio-pin-cb').forEach(cb => {
-            cb.addEventListener('click', (e) => e.stopPropagation());
-            cb.addEventListener('change', (e) => {
-                const id = cb.getAttribute('data-aio-pin-id');
+        // Bind Lock buttons (stopPropagation so row dblclick doesn't switch tab)
+        tbody.querySelectorAll('.aio-lock-btn').forEach(btn => {
+            btn.addEventListener('dblclick', (e) => e.stopPropagation());
+            btn.addEventListener('click', (e) => {
+                e.stopPropagation();
+                const id = btn.getAttribute('data-aio-pin-id');
                 if (!id) return;
-                if (e.target.checked) state.pinnedIds.add(id);
+                const next = !state.pinnedIds.has(id);
+                if (next) state.pinnedIds.add(id);
                 else state.pinnedIds.delete(id);
                 savePinnedIds();
+                renderMasterLog();
+            });
+        });
+
+        // Bind Seen buttons
+        tbody.querySelectorAll('.aio-seen-btn').forEach(btn => {
+            btn.addEventListener('dblclick', (e) => e.stopPropagation());
+            btn.addEventListener('click', (e) => {
+                e.stopPropagation();
+                const id = btn.getAttribute('data-aio-seen-id');
+                const sig = state.masterSignals.find(s => s.id === id);
+                if (!sig || !global.RfNotifHub?.setRecordSeen) return;
+                const hubObj = { id: `aio_${sig.id}`, sigId: sig.id, symbol: sig.symbolCode || sig.symbol, entry: sig.entry };
+                const curSeen = Boolean(global.RfNotifHub.isRecordSeen?.(hubObj));
+                global.RfNotifHub.setRecordSeen(hubObj, !curSeen);
                 renderMasterLog();
             });
         });

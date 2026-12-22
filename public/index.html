@@ -38,7 +38,7 @@
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
     <meta name="apple-mobile-web-app-title" content="RahulFinance">
     <!-- Stylesheet -->
-    <link rel="stylesheet" href="/style.css?v=20261221t">
+    <link rel="stylesheet" href="/style.css?v=20261222c">
     <!-- Import Map for @tanstack/table-core v9 ESM -->
     <script type="importmap">
     {
@@ -600,6 +600,7 @@
                                 <col class="col-mod">
                                 <col class="col-script">
                                 <col class="col-pin">
+                                <col class="col-seen">
                                 <col class="col-entry">
                                 <col class="col-ltp">
                                 <col class="col-tgts">
@@ -616,7 +617,8 @@
                                     <th>Time</th>
                                     <th>Module / Tab</th>
                                     <th>Script / Notification Msg</th>
-                                    <th>Pin</th>
+                                    <th class="notif-th-lock">Lock</th>
+                                    <th class="notif-th-seen" title="Mark Seen / Unseen"><i class="fa-solid fa-eye" aria-hidden="true"></i></th>
                                     <th>Entry</th>
                                     <th>Live LTP</th>
                                     <th>Targets (T1 / T2)</th>
@@ -631,7 +633,7 @@
                                 </tr>
                             </thead>
                             <tbody id="notification-msg-tbody">
-                                <tr><td colspan="14" class="notif-empty-cell">Loading System Signals Log...</td></tr>
+                                <tr><td colspan="15" class="notif-empty-cell">Loading System Signals Log...</td></tr>
                             </tbody>
                             <tfoot id="notification-msg-tfoot"></tfoot>
                         </table>
@@ -644,6 +646,7 @@
                                 <col class="ev-col-date">
                                 <col class="ev-col-time">
                                 <col class="ev-col-mod">
+                                <col class="ev-col-seen">
                                 <col class="ev-col-side">
                                 <col class="ev-col-sym">
                                 <col class="ev-col-exp">
@@ -662,6 +665,7 @@
                                     <th>DATE</th>
                                     <th>TIME (Min Ago)</th>
                                     <th>Module / Tab</th>
+                                    <th class="notif-th-seen" title="Mark Seen / Unseen"><i class="fa-solid fa-eye" aria-hidden="true"></i></th>
                                     <th>Call/Putt</th>
                                     <th>Script</th>
                                     <th>Expiry Date</th>
@@ -679,7 +683,7 @@
                                 </tr>
                             </thead>
                             <tbody id="notification-events-tbody">
-                                <tr><td colspan="15" class="notif-empty-cell">No notifications generated yet.</td></tr>
+                                <tr><td colspan="16" class="notif-empty-cell">No notifications generated yet.</td></tr>
                             </tbody>
                             <tfoot id="notification-events-tfoot"></tfoot>
                         </table>
@@ -687,6 +691,15 @@
 
                     <!-- TIPS COUNT Compact Per-Module Per-Script Table -->
                     <div id="notification-tips-count-panel" class="notif-tips-wrap hidden" aria-label="Per-Module Script Tips Count"></div>
+
+                    <!-- Sticky / Floating 1-Click Delete Bar when checkboxes are ticked -->
+                    <div id="notif-floating-del-bar" class="notif-floating-del-bar hidden" role="region" aria-label="Selected entries actions">
+                        <span id="notif-floating-sel-label"><strong>0</strong> selected</span>
+                        <button type="button" id="notif-floating-del-btn" class="notif-action-btn is-danger-solid">
+                            <i class="fa-solid fa-trash-can" aria-hidden="true"></i> Delete Selected (<span id="notif-floating-del-cnt">0</span>)
+                        </button>
+                        <button type="button" id="notif-floating-clear-btn" class="notif-action-btn" title="Clear selection">Clear</button>
+                    </div>
                 </section>
 
                 <!-- Flagship Workspace: Rahul All-in-One Trading Terminal (4 Integrated Modules) -->
@@ -916,7 +929,8 @@
                             <table class="aio-master-tbl" id="aio-master-log-table">
                                 <thead>
                                     <tr>
-                                        <th class="aio-col-pin" title="Pin row to top of Master Signal Log">Pin</th>
+                                        <th class="aio-col-pin" title="Lock row at top of Master Signal Log">Lock</th>
+                                        <th class="aio-col-seen" title="Mark Seen / Unseen"><i class="fa-solid fa-eye" aria-hidden="true"></i></th>
                                         <th>તારીખ<br><span>Date</span></th>
                                         <th>સમય<br><span>Time</span></th>
                                         <th>સ્ક્રીપ્ટનું નામ<br><span>Script</span></th>
@@ -933,7 +947,7 @@
                                     </tr>
                                 </thead>
                                 <tbody id="aio-master-log-tbody">
-                                    <tr><td colspan="14" class="aio-empty-row">Scanning 5-minute MCX, Index CE-PE &amp; NSE setups for 100% confluence...</td></tr>
+                                    <tr><td colspan="15" class="aio-empty-row">Scanning 5-minute MCX, Index CE-PE &amp; NSE setups for 100% confluence...</td></tr>
                                 </tbody>
                             </table>
                         </div>
@@ -3949,12 +3963,12 @@
 
     <script src="/rf-i18n.js" defer></script>
     <script src="/rf-tradingview-charts.js?v=20261221a" defer></script>
-    <script src="/ai-charts-engine.js?v=20261221c" defer></script>
+    <script src="/ai-charts-engine.js?v=20261222b" defer></script>
     <script src="/ai-digital-engine.js?v=20261221u" defer></script>
-    <script src="/rf-ai-charts.js?v=20261221u" defer></script>
+    <script src="/rf-ai-charts.js?v=20261222b" defer></script>
     <script src="/aio-strategy-engine.js?v=20261221a" defer></script>
-    <script src="/rf-all-in-one.js?v=20261221s" defer></script>
-    <script src="/rf-notif-hub.js?v=20261221u" defer></script>
+    <script src="/rf-all-in-one.js?v=20261222b" defer></script>
+    <script src="/rf-notif-hub.js?v=20261222b" defer></script>
     <script src="/rf-net-health.js?v=20261214a" defer></script>
     <script src="/rf-terminal-ui.js?v=20261221j" defer></script>
     <script type="module" src="/rf-tanstack-grid.js"></script>

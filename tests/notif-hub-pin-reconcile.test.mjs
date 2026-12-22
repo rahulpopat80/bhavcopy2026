@@ -461,3 +461,189 @@ test('AI Digital Engine resolveLedgerItemLiveLtp rejects mismatched expiry or di
     assert.equal(resValid.ltp, 83.75);
 });
 
+test('Hard-coded Lock keeps locked entry at row 0 across restarts, empty ledgers, status changes, and newer signals until unlocked', () => {
+    const sharedStorage = new Map();
+    const { hub } = createNotifHubSandbox(sharedStorage);
+
+    const lockedRec = hub.upsertSignal({
+        id: 'hard_lock_1',
+        module: 'AI CHARTS',
+        symbol: 'NIFTY50',
+        side: 'CALL',
+        strike: '25600',
+        expiryTag: '29DEC2026',
+        entry: 110,
+        liveLtp: 115,
+        target1: 140,
+        target2: 170,
+        sl: 85,
+        createdMs: Date.now() - 3600000
+    });
+    assert.ok(lockedRec);
+
+    hub.setRecordLocked(lockedRec, true);
+    assert.equal(hub.isRecordLocked(lockedRec), true);
+    assert.equal(hub.getLockedRecords().some(r => r.id === 'hard_lock_1'), true);
+    assert.ok(sharedStorage.has('rf_notif_locked_records_v1'));
+
+    // Simulate system restart / wiped primary hub storage & ledgers (only rf_notif_locked_records_v1 remains)
+    sharedStorage.delete('rf_notif_hub_v1');
+    sharedStorage.delete('rf_ai_digital_master_ledger_v2');
+    sharedStorage.delete('rf_aio_master_signal_log_v1');
+
+    const { hub: restartedHub } = createNotifHubSandbox(sharedStorage);
+    assert.equal(restartedHub.getEntries()[0]?.id, 'hard_lock_1');
+    assert.equal(restartedHub.isRecordLocked(restartedHub.getEntries()[0]), true);
+
+    // Even when brand-new signals arrive or locked entry hits SL/T2, locked entry remains at index 0
+    restartedHub.upsertSignal({
+        id: 'newer_signal_after_lock',
+        module: 'AI DIGITAL',
+        symbol: 'BANKNIFTY',
+        side: 'PUT',
+        strike: '63000',
+        expiryTag: '29DEC2026',
+        entry: 210,
+        liveLtp: 215,
+        target1: 250,
+        target2: 290,
+        sl: 180,
+        createdMs: Date.now() + 60000
+    });
+    restartedHub.upsertSignal({
+        id: 'hard_lock_1',
+        module: 'AI CHARTS',
+        symbol: 'NIFTY50',
+        side: 'CALL',
+        strike: '25600',
+        expiryTag: '29DEC2026',
+        entry: 110,
+        liveLtp: 175,
+        target1: 140,
+        target2: 170,
+        sl: 85,
+        status: 'TGT_2_HIT',
+        optOutcomeConfirmed: true,
+        isLiveOcLtp: true,
+        optPeakLtp: 175
+    });
+    assert.equal(restartedHub.getEntries()[0]?.id, 'hard_lock_1');
+    assert.equal(restartedHub.isRecordLocked(restartedHub.getEntries()[0]), true);
+
+    // Explicitly unlock -> removes from rf_notif_locked_records_v1 and allows normal sorting/archiving
+    restartedHub.setRecordLocked(restartedHub.getEntries()[0], false);
+    assert.equal(restartedHub.isRecordLocked('hard_lock_1'), false);
+    assert.equal(restartedHub.getLockedRecords().length, 0);
+});
+
+test('Seen / Unseen eye toggle defaults new signals to unseen and persists seen state across reloads', () => {
+    const sharedStorage = new Map();
+    const { hub } = createNotifHubSandbox(sharedStorage);
+
+    const rec = hub.upsertSignal({
+        id: 'seen_test_1',
+        module: 'CANDLE CHART BASIC',
+        symbol: 'RELIANCE',
+        side: 'CALL',
+        strike: '1500',
+        expiryTag: '29DEC2026',
+        entry: 32,
+        liveLtp: 34,
+        target1: 40,
+        target2: 48,
+        sl: 25
+    });
+    assert.ok(rec);
+    assert.equal(hub.isRecordUnseen(rec), true);
+    assert.equal(hub.isRecordSeen(rec), false);
+
+    hub.setRecordSeen(rec, true);
+    assert.equal(hub.isRecordUnseen(rec), false);
+    assert.equal(hub.isRecordSeen(rec), true);
+    assert.ok(sharedStorage.has('rf_notif_seen_v1'));
+
+    const { hub: reloadedHub } = createNotifHubSandbox(sharedStorage);
+    const reloadedRec = reloadedHub.getEntries().find(r => r.id === 'seen_test_1');
+    assert.ok(reloadedRec);
+    assert.equal(reloadedHub.isRecordSeen(reloadedRec), true);
+    assert.equal(reloadedHub.isRecordUnseen(reloadedRec), false);
+});
+
+test('Permanent Delete removes selected records from hub, locks, and module ledgers and blocks respawning', () => {
+    const sharedStorage = new Map();
+    sharedStorage.set('rf_ai_digital_master_ledger_v2', JSON.stringify([
+        {
+            id: 'del_aid_1',
+            symbol: 'TCS',
+            direction: 'BUY',
+            optType: 'CE',
+            optStrike: 3500,
+            expiryTag: '29DEC2026',
+            contractLabel: '29DEC2026 3500 CE',
+            entry: '₹45.00',
+            liveLtp: 47.00,
+            tgt1: '₹55.00',
+            tgt2: '₹65.00',
+            sl: '₹35',
+            status: 'ACTIVE',
+            timestampMs: Date.now()
+        }
+    ]));
+    sharedStorage.set('rf_aio_master_signal_log_v1', JSON.stringify([
+        {
+            id: 'del_aio_1',
+            symbol: 'INFY',
+            direction: 'SELL',
+            optType: 'PE',
+            optStrike: 1600,
+            expiryTag: '29DEC2026',
+            entry: 28,
+            liveLtp: 29,
+            target1: 35,
+            target2: 42,
+            sl: 21,
+            createdMs: Date.now()
+        }
+    ]));
+
+    const { hub } = createNotifHubSandbox(sharedStorage);
+    const target = hub.getEntries().find(r => r.id === 'del_aid_1' || r.symbolBase === 'TCS');
+    assert.ok(target);
+    hub.setRecordLocked(target, true);
+    assert.equal(hub.isRecordLocked(target), true);
+
+    hub.setRecordSelected(target.id, true);
+    const deletedCount = hub.permanentlyDeleteSelected();
+    assert.ok(deletedCount >= 1);
+
+    assert.equal(hub.isDeletedRecord(target), true);
+    assert.equal(hub.isRecordLocked(target), false);
+    assert.equal(hub.getEntries().some(r => r.id === target.id), false);
+    assert.equal(hub.getArchive().some(r => r.id === target.id), false);
+
+    const aidAfter = JSON.parse(sharedStorage.get('rf_ai_digital_master_ledger_v2') || '[]');
+    assert.equal(aidAfter.some(r => r.id === 'del_aid_1'), false);
+
+    // Respawn attempts via upsertSignal or reload must be blocked permanently
+    const respawned = hub.upsertSignal({
+        id: 'del_aid_1',
+        module: 'AI DIGITAL',
+        symbol: 'TCS',
+        side: 'CALL',
+        strike: '3500',
+        expiryTag: '29DEC2026',
+        entry: 45,
+        liveLtp: 48,
+        target1: 55,
+        target2: 65,
+        sl: 35
+    });
+    assert.equal(respawned, null);
+    assert.equal(hub.getEntries().some(r => r.id === target.id || r.id === 'del_aid_1'), false);
+
+    const { hub: reloadedHub } = createNotifHubSandbox(sharedStorage);
+    assert.equal(reloadedHub.isDeletedRecord('del_aid_1'), true);
+    assert.equal(reloadedHub.getEntries().some(r => r.id === target.id || r.id === 'del_aid_1'), false);
+});
+
+

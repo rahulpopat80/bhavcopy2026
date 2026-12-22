@@ -2213,10 +2213,22 @@
             }
         }
 
-        const strikeFormatted = Math.round(atmStrike).toLocaleString('en-IN');
-        const expiryIso = String(ocData?.expiry || '').trim();
+        const rawStrike = Math.round(atmStrike);
+        const strikeFormatted = rawStrike.toLocaleString('en-IN');
+        const resolvedExpiryIso = resolveCurrentMonthOptionExpiry(ocData, chartSymbol, ocSymbol) || String(ocData?.expiry || '').trim();
+        const expiryIso = resolvedExpiryIso;
         const expiryTag = formatOptionExpiryTag(expiryIso);
+        const lotSize = getLotSizeForSymbol(optBaseName || chartSymbol, Number(ocData?.lotSize) || 0);
+        const expiringToday = isExpiringTodayIst(expiryIso);
         const contractLabel = `${optBaseName} ${strikeFormatted} ${optType}`;
+        const unifiedContractLabel = formatUnifiedScriptName({
+            symbol: optBaseName,
+            expiryTag,
+            strike: rawStrike,
+            optType,
+            lotSize,
+            pipeMode: false
+        });
 
         let isLiveOc = false;
         let liveAtmLtp = null;
@@ -2262,10 +2274,6 @@
                 const baseAtm = rawAtm >= 5 ? rawAtm : (oppAtm >= 5 ? oppAtm : (rawAtm > 0 ? rawAtm : oppAtm));
                 const exactLtp = exactRow ? (isCall ? Number(exactRow.ceLtp) : Number(exactRow.peLtp)) : 0;
 
-                // When the signal candle is at current live spot (<= 0.6 strike step), use exact broker LTP directly;
-                // on expiry day when one side decayed < ₹5 near spot, preserve live ATM parity fallback;
-                // otherwise evaluate the exact Option Chain curve AT that signal candle's spotEntry & atmStrike
-                // so Entry Price ALWAYS matches that candle's Hover HUD OHLC (never pulling another spot's baseAtm).
                 if (exactLtp >= 5 && Math.abs(ocSpot - spotEntry) <= strikeStep * 0.6) {
                     liveAtmLtp = exactLtp;
                     isLiveOc = true;
@@ -2294,7 +2302,6 @@
         } else if (Number.isFinite(liveAtmLtp) && liveAtmLtp > 0) {
             optEntry = liveAtmLtp;
         } else {
-            // Brief fallback prior to initial /api/option-chain response
             const symUp = String(chartSymbol || '').toUpperCase();
             let pct = 0.015;
             if (symUp === '^NSEI' || symUp === '^BSESN') pct = 0.0075;
@@ -2329,9 +2336,6 @@
                 : Math.abs(rawSpotEntry - Number(sig.sl2 ?? sig.sl))
         );
 
-        // Live Option Delta & Gamma convexity derived from strike moneyness, move potential, and conviction:
-        // Slightly ITM strikes carry higher delta (~0.55–0.61), exact ATM ~0.52, slightly OTM ~0.45–0.50;
-        // stronger candle/volume/indicator move potential accelerates ITM gamma expansion from Tgt 1 -> Tgt 2.
         const stepSafe = Math.max(1, strikeStep);
         const signedItmSteps = isCall ? ((spotEntry - atmStrike) / stepSafe) : ((atmStrike - spotEntry) / stepSafe);
         const baseDelta = clampNum(0.52 + clampNum(signedItmSteps * 0.14, -0.08, 0.09), 0.44, 0.61);
@@ -2362,27 +2366,34 @@
         const rawSl1 = Math.min(maxSl1, Math.max(rawSl2 + Math.max(optDecimals === 0 ? 2 : 0.5, (optEntry - rawSl2) * 0.35), optEntry - rawLoss1));
 
         const rOptEntry = roundPrice(optEntry, optDecimals);
+        const rOptEntry010 = roundEntryPrice010(rOptEntry);
         const rOptTgt1 = roundPrice(optEntry + optGain1, optDecimals);
         const rOptTgt2 = roundPrice(Math.max(rOptTgt1 + (optDecimals === 0 ? 5 : 1), optEntry + optGain2), optDecimals);
         const rOptSl2 = roundPrice(Math.min(rOptEntry - (optDecimals === 0 ? 4 : 1), rawSl2), optDecimals);
         const rOptSl1 = roundPrice(Math.min(rOptEntry - (optDecimals === 0 ? 2 : 0.5), Math.max(rOptSl2 + (optDecimals === 0 ? 2 : 0.5), rawSl1)), optDecimals);
+        const rOptSlSingle = Math.max(1, Math.min(Math.floor(rOptEntry010) - 1 > 0 ? Math.floor(rOptEntry010) - 1 : 1, roundStopLossInt(rOptSl1)));
 
         const optPts1 = Math.max(1, Math.round(rOptTgt1 - rOptEntry));
         const optPts2 = Math.max(optPts1, Math.round(rOptTgt2 - rOptEntry));
 
         return {
             optType,
-            atmStrike,
+            atmStrike: rawStrike,
             strikeStep,
             optBaseName,
             contractLabel,
+            unifiedContractLabel,
+            lotSize,
             expiry: expiryIso,
             expiryTag,
+            expiringToday,
             isLiveOc,
             optDecimals,
             optEntry: rOptEntry,
+            optEntryRounded010: rOptEntry010,
             optTgt1: rOptTgt1,
             optTgt2: rOptTgt2,
+            optSl: rOptSlSingle,
             optSl1: rOptSl1,
             optSl2: rOptSl2,
             optPts1,
@@ -3314,14 +3325,34 @@
             const entries = Array.from(stampMap.values())
                 .filter(rec => rec && Number.isFinite(rec.barTimeSec) && rec.ce && rec.pe)
                 .sort((a, b) => a.barTimeSec - b.barTimeSec);
-            const trimmed = entries.length > 900 ? entries.slice(-900) : entries;
+            const trimmed = entries.length > 150 ? entries.slice(-150) : entries;
             if (trimmed.length < stampMap.size) {
                 const keepSet = new Set(trimmed.map(r => r.barTimeSec));
                 for (const k of stampMap.keys()) {
                     if (!keepSet.has(k)) stampMap.delete(k);
                 }
             }
-            localStorage.setItem(CANDLE_STAMP_STORAGE_PREFIX + cleanKey, JSON.stringify(trimmed));
+            const targetKey = CANDLE_STAMP_STORAGE_PREFIX + cleanKey;
+            const payload = JSON.stringify(trimmed);
+            try {
+                localStorage.setItem(targetKey, payload);
+            } catch (_) {
+                // Evict oldest candle stamp keys to keep total localStorage healthy
+                const stampKeys = [];
+                for (let i = 0; i < localStorage.length; i++) {
+                    const k = localStorage.key(i);
+                    if (k && k.startsWith(CANDLE_STAMP_STORAGE_PREFIX) && k !== targetKey) {
+                        stampKeys.push(k);
+                    }
+                }
+                for (let j = 0; j < stampKeys.length; j++) {
+                    try { localStorage.removeItem(stampKeys[j]); } catch (__e) {}
+                    try {
+                        localStorage.setItem(targetKey, payload);
+                        return;
+                    } catch (__retryErr) {}
+                }
+            }
         } catch (_) {}
     }
 
@@ -3514,10 +3545,415 @@
         return { stampedOhlc: cloneStampedCandleOhlc(freshLive), didStamp: true };
     }
 
+    // =========================================================================
+    // Unified Expiry, Lot Size, Rounding, Segment SuperTrend & CCB Strategy Helpers
+    // =========================================================================
+    const SEGMENT_LOT_SIZES = Object.freeze({
+        NIFTY: 75, NIFTY50: 75, '^NSEI': 75,
+        BANKNIFTY: 30, 'BANK NIFTY': 30, '^NSEBANK': 30,
+        FINNIFTY: 65, MIDCPNIFTY: 120,
+        SENSEX: 20, '^BSESN': 20, BANKEX: 30,
+        GOLD: 100, GOLD_INR: 100, GOLDM: 10, GOLDM_INR: 10,
+        SILVER: 30, SILVER_INR: 30, SILVERM: 5, SILVERM_INR: 5,
+        RELIANCE: 500, TCS: 175, INFY: 400, HDFCBANK: 550, ICICIBANK: 700,
+        SBIN: 750, LT: 150, ITC: 1725, HCLTECH: 400, MARUTI: 100,
+        AXISBANK: 625, BAJFINANCE: 125, BHARTIARTL: 475, KOTAKBANK: 400,
+        TATAMOTORS: 550, TMPV: 550, TATASTEEL: 5500, WIPRO: 3000,
+        SUNPHARMA: 350, M_M: 350, 'M&M': 350, HINDUNILVR: 300,
+        ADANIENT: 300, BEL: 2850, INDUSINDBK: 500, ETERNAL: 2000,
+        IRFC: 5000, SUZLON: 10000
+    });
+
+    function getLotSizeForSymbol(symbol, fallbackLot = 0) {
+        const fb = Number(fallbackLot);
+        if (Number.isFinite(fb) && fb > 0) return Math.round(fb);
+        const s = String(symbol || '').toUpperCase().replace(/\.NS$|\.BO$/i, '').replace(/\s+/g, '');
+        if (SEGMENT_LOT_SIZES[s]) return SEGMENT_LOT_SIZES[s];
+        if (s.includes('BANKNIFTY')) return 30;
+        if (s.includes('SENSEX')) return 20;
+        if (s.includes('NIFTY')) return 75;
+        if (s.includes('GOLDM')) return 10;
+        if (s.includes('GOLD')) return 100;
+        if (s.includes('SILVERM')) return 5;
+        if (s.includes('SILVER')) return 30;
+        return 100;
+    }
+
+    function roundEntryPrice010(val) {
+        const n = Number(val);
+        if (!Number.isFinite(n) || n <= 0) return 0;
+        return Math.round(n * 10) / 10;
+    }
+
+    function roundStopLossInt(val) {
+        const n = Number(val);
+        if (!Number.isFinite(n) || n <= 0) return 0;
+        return Math.round(n);
+    }
+
+    function getIstDateParts(nowMs = Date.now()) {
+        const d = new Date(nowMs + 19800000);
+        return {
+            year: d.getUTCFullYear(),
+            month: d.getUTCMonth() + 1,
+            day: d.getUTCDate(),
+            dayOfWeek: d.getUTCDay(),
+            minutesOfDay: d.getUTCHours() * 60 + d.getUTCMinutes(),
+            iso: `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}-${String(d.getUTCDate()).padStart(2, '0')}`
+        };
+    }
+
+    function parseIsoExpiry(raw) {
+        const s = String(raw || '').replace(/[★*]/g, '').trim();
+        if (!s) return '';
+        let m = s.match(/^(\d{4})-(\d{2})-(\d{2})/);
+        if (m) return `${m[1]}-${m[2]}-${m[3]}`;
+        m = s.match(/^(\d{2})([A-Za-z]{3})(\d{4})$/);
+        if (m) {
+            const months = ['JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN', 'JUL', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC'];
+            const mi = months.indexOf(m[2].toUpperCase());
+            if (mi >= 0) return `${m[3]}-${String(mi + 1).padStart(2, '0')}-${m[1]}`;
+        }
+        return '';
+    }
+
+    function getLastWeekdayIso(year, month1, targetDow) {
+        const d = new Date(Date.UTC(year, month1, 0));
+        while (d.getUTCDay() !== targetDow) d.setUTCDate(d.getUTCDate() - 1);
+        return d.toISOString().slice(0, 10);
+    }
+
+    function isExpiryActiveForNow(iso, isMcx, nowMs = Date.now()) {
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(String(iso || ''))) return false;
+        const ist = getIstDateParts(nowMs);
+        if (iso > ist.iso) return true;
+        if (iso < ist.iso) return false;
+        return ist.minutesOfDay <= (isMcx ? 1410 : 930);
+    }
+
+    function isExpiringTodayIst(expiryRaw, nowMs = Date.now()) {
+        const iso = parseIsoExpiry(expiryRaw);
+        if (!iso) return false;
+        return iso === getIstDateParts(nowMs).iso;
+    }
+
+    function resolveCurrentMonthOptionExpiry(ocData, chartSymbol = '', ocSymbol = '', nowMs = Date.now()) {
+        const sym = String(ocSymbol || chartSymbol || '').toUpperCase().replace(/\.NS$|\.BO$/i, '').replace(/\s+/g, '');
+        const isMcx = sym.includes('GOLD') || sym.includes('SILVER');
+        const isSensex = sym.includes('SENSEX') || sym.includes('BSESN');
+        const isBankNifty = sym.includes('BANKNIFTY') || sym.includes('NSEBANK');
+        const isNifty = !isBankNifty && !isSensex && (sym.includes('NIFTY') || sym.includes('NSEI'));
+        const isUsdChain = Boolean(ocData && String(ocData.currency || '').toUpperCase() === 'USD');
+        const ist = getIstDateParts(nowMs);
+        const curYm = `${ist.year}-${String(ist.month).padStart(2, '0')}`;
+
+        const pool = [];
+        if (ocData && !isUsdChain) {
+            if (Array.isArray(ocData.expiries)) {
+                for (const ex of ocData.expiries) {
+                    const iso = parseIsoExpiry(ex);
+                    if (iso && isExpiryActiveForNow(iso, isMcx, nowMs)) pool.push(iso);
+                }
+            }
+            const topIso = parseIsoExpiry(ocData.expiry);
+            if (topIso && isExpiryActiveForNow(topIso, isMcx, nowMs)) pool.push(topIso);
+        }
+        const uniqueSorted = Array.from(new Set(pool)).sort();
+        if (uniqueSorted.length > 0) {
+            if (isMcx) {
+                const sameMonth = uniqueSorted.find(d => d.startsWith(curYm));
+                if (sameMonth) return sameMonth;
+                const nearest = uniqueSorted[0];
+                const daysAway = (Date.parse(nearest + 'T00:00:00Z') - Date.parse(ist.iso + 'T00:00:00Z')) / 86400000;
+                if (daysAway <= 45) return nearest;
+            } else {
+                // Weekly NIFTY/SENSEX or monthly BANKNIFTY/stocks: always pick earliest active expiry!
+                return uniqueSorted[0];
+            }
+        }
+
+        // Authentic schedule fallback (never far-month like 30JUN2027 / 05JAN2027 when current month is active)
+        if (isMcx) {
+            const mcxDay = sym.includes('SILVER') ? 28 : 29;
+            const lastDayOfMonth = new Date(Date.UTC(ist.year, ist.month, 0)).getUTCDate();
+            const dNum = Math.min(mcxDay, lastDayOfMonth);
+            const curIso = `${curYm}-${String(dNum).padStart(2, '0')}`;
+            if (isExpiryActiveForNow(curIso, true, nowMs)) return curIso;
+            const nm = ist.month === 12 ? 1 : ist.month + 1;
+            const ny = ist.month === 12 ? ist.year + 1 : ist.year;
+            return `${ny}-${String(nm).padStart(2, '0')}-${String(Math.min(mcxDay, new Date(Date.UTC(ny, nm, 0)).getUTCDate())).padStart(2, '0')}`;
+        }
+        if (isNifty || isSensex) {
+            const targetDow = isSensex ? 4 : 2;
+            const d = new Date(Date.UTC(ist.year, ist.month - 1, ist.day));
+            let addDays = (targetDow - ist.dayOfWeek + 7) % 7;
+            if (addDays === 0 && ist.minutesOfDay > 930) addDays = 7;
+            d.setUTCDate(d.getUTCDate() + addDays);
+            return d.toISOString().slice(0, 10);
+        }
+        const thisMonthLastTue = getLastWeekdayIso(ist.year, ist.month, 2);
+        if (isExpiryActiveForNow(thisMonthLastTue, false, nowMs)) return thisMonthLastTue;
+        const nm = ist.month === 12 ? 1 : ist.month + 1;
+        const ny = ist.month === 12 ? ist.year + 1 : ist.year;
+        return getLastWeekdayIso(ny, nm, 2);
+    }
+
+    function getSuperTrendParamsForSegment(symbol = '') {
+        const s = String(symbol || '').toUpperCase().replace(/\s+/g, '');
+        if (s.includes('BANKNIFTY') || s.includes('NSEBANK') || s.includes('SENSEX') || s.includes('BSESN')) {
+            return { period: 10, mult: 2, segment: 'BANKNIFTY_SENSEX' };
+        }
+        if (s.includes('NIFTY') || s.includes('NSEI')) {
+            return { period: 7, mult: 2, segment: 'NIFTY50' };
+        }
+        if (s.includes('GOLD') || s.includes('SILVER')) {
+            return { period: 7, mult: 2, segment: 'MCX_BULLION' };
+        }
+        return { period: 10, mult: 2, segment: 'NSE_STOCK' };
+    }
+
+    function computeADX(candles, period = 14) {
+        const n = Array.isArray(candles) ? candles.length : 0;
+        const adx = new Array(n).fill(null);
+        const plusDi = new Array(n).fill(null);
+        const minusDi = new Array(n).fill(null);
+        const p = Math.max(2, Math.floor(Number(period) || 14));
+        if (n <= p * 2) return { adx, plusDi, minusDi };
+        const tr = new Array(n).fill(0);
+        const pDm = new Array(n).fill(0);
+        const mDm = new Array(n).fill(0);
+        for (let i = 1; i < n; i++) {
+            const c = candles[i];
+            const prev = candles[i - 1];
+            tr[i] = Math.max(c.high - c.low, Math.abs(c.high - prev.close), Math.abs(c.low - prev.close));
+            const up = c.high - prev.high;
+            const dn = prev.low - c.low;
+            pDm[i] = (up > dn && up > 0) ? up : 0;
+            mDm[i] = (dn > up && dn > 0) ? dn : 0;
+        }
+        let sTr = 0, sP = 0, sM = 0;
+        for (let i = 1; i <= p; i++) { sTr += tr[i]; sP += pDm[i]; sM += mDm[i]; }
+        const dxArr = new Array(n).fill(null);
+        for (let i = p; i < n; i++) {
+            if (i > p) {
+                sTr = sTr - sTr / p + tr[i];
+                sP = sP - sP / p + pDm[i];
+                sM = sM - sM / p + mDm[i];
+            }
+            const pdi = sTr > 0 ? (100 * sP / sTr) : 0;
+            const mdi = sTr > 0 ? (100 * sM / sTr) : 0;
+            plusDi[i] = pdi;
+            minusDi[i] = mdi;
+            dxArr[i] = (pdi + mdi) > 0 ? (100 * Math.abs(pdi - mdi) / (pdi + mdi)) : 0;
+        }
+        let dxSum = 0;
+        let start = p;
+        for (let i = start; i < start + p && i < n; i++) dxSum += dxArr[i] || 0;
+        const firstAdxIdx = start + p - 1;
+        if (firstAdxIdx < n) {
+            adx[firstAdxIdx] = dxSum / p;
+            for (let i = firstAdxIdx + 1; i < n; i++) {
+                adx[i] = ((adx[i - 1] * (p - 1)) + (dxArr[i] || 0)) / p;
+            }
+        }
+        return { adx, plusDi, minusDi };
+    }
+
+    function formatUnifiedScriptName({
+        direction = '',
+        symbol = '',
+        expiryTag = '',
+        strike = '',
+        optType = '',
+        lotSize = 0,
+        pipeMode = false,
+        isExpiringToday = false
+    } = {}) {
+        const cleanSym = String(symbol || '').toUpperCase().replace(/\.NS$|\.BO$/i, '').replace(/\s+/g, '') || 'NIFTY50';
+        const displaySym = cleanSym === 'NIFTY' ? 'NIFTY50' : cleanSym;
+        const exp = String(expiryTag || '').toUpperCase().replace(/[★*]/g, '').trim();
+        const st = String(strike || '').replace(/,/g, '').trim();
+        const sideRaw = String(optType || '').toUpperCase();
+        const isCall = sideRaw === 'CE' || sideRaw === 'CALL' || String(direction || '').toUpperCase() === 'BUY';
+        const cpWord = isCall ? 'CALL' : 'PUT';
+        const cpCode = isCall ? 'CE' : 'PE';
+        const lot = getLotSizeForSymbol(displaySym, lotSize);
+        if (pipeMode) {
+            const parts = [cpWord, displaySym];
+            if (exp) parts.push(exp);
+            if (st) parts.push(st);
+            parts.push(`Lot = ${lot}`);
+            if (isExpiringToday) parts.push('Exp. Today');
+            return parts.join(' | ');
+        }
+        const core = [displaySym, exp, st, cpCode].filter(Boolean).join(' ');
+        return `${core} (Lot = ${lot})`;
+    }
+
+    function validateOptionEntryWithinCandle(entry, ohlc) {
+        const e = Number(entry);
+        if (!Number.isFinite(e) || e <= 0) return false;
+        if (!ohlc) return true;
+        const lo = Number(ohlc.low);
+        const hi = Number(ohlc.high);
+        if (!Number.isFinite(lo) || !Number.isFinite(hi) || hi <= 0) return true;
+        const tol = Math.max(0.05, (hi - lo) * 0.02);
+        return e >= (lo - tol) && e <= (hi + tol);
+    }
+
+    function generateCandleChartBasicSignals(candles, options = {}) {
+        const emptyRes = { signals: [], markers: [], superTrend: null, vwap: [], adx: null, segmentParams: getSuperTrendParamsForSegment(options.symbol || '^NSEI') };
+        if (!Array.isArray(candles) || candles.length < 32) return emptyRes;
+
+        const symbol = String(options.symbol || '^NSEI').toUpperCase();
+        const interval = String(options.interval || '5m').toLowerCase();
+        const seg = getSuperTrendParamsForSegment(symbol);
+        const stPeriod = Number(options.stPeriod) || seg.period;
+        const stMult = Number(options.stMult) || seg.mult;
+        const adxThreshold = Number(options.adxThreshold) || 22;
+        const decimals = Number.isFinite(Number(options.decimals)) ? Number(options.decimals) : getPrecisionForSymbol(symbol);
+        const isCommodity = seg.segment === 'MCX_BULLION';
+        const excludeLastBar = options.excludeLastBar !== false;
+        const maxIdx = excludeLastBar ? candles.length - 2 : candles.length - 1;
+
+        const st = computeSupertrend(candles, stPeriod, stMult);
+        const vwap = computeSessionVWAP(candles);
+        const adxData = computeADX(candles, 14);
+        const atr14 = computeATR(candles, 14);
+
+        const signals = [];
+        const markers = [];
+        let lastSigIdx = -99;
+
+        for (let i = 20; i <= maxIdx; i++) {
+            const c = candles[i];
+            const prevStDir = st.dir[i - 1];
+            const curStDir = st.dir[i];
+            const stLine = st.line[i];
+            const vw = vwap[i];
+            const adxVal = adxData.adx[i];
+            const effAtr = Number(atr14[i]) || Math.max(0.5, c.high - c.low);
+            if (!Number.isFinite(stLine) || !Number.isFinite(vw) || !Number.isFinite(adxVal)) continue;
+
+            // Sideways filter: ADX(14) must be strictly > 22 (blocks sideways < 20)
+            if (adxVal <= adxThreshold) continue;
+
+            const isBullFlip = prevStDir !== 1 && curStDir === 1;
+            const isBearFlip = prevStDir !== -1 && curStDir === -1;
+            if (!isBullFlip && !isBearFlip) continue;
+            if (i - lastSigIdx < 4) continue;
+
+            // First green/red candle close confirmation with VWAP filter
+            const isCall = isBullFlip && c.close > c.open && c.close > stLine && c.close > vw;
+            const isPut = isBearFlip && c.close < c.open && c.close < stLine && c.close < vw;
+            if (!isCall && !isPut) continue;
+
+            const entry = roundPrice(c.close, decimals);
+            let slRaw = isCall ? Math.min(c.low, stLine) : Math.max(c.high, stLine);
+            let sl = isCall ? Math.min(entry - (isCommodity ? 150 : 1), slRaw) : Math.max(entry + (isCommodity ? 150 : 1), slRaw);
+            sl = roundStopLossInt(sl);
+            if (isCall && sl >= entry) sl = Math.max(1, Math.floor(entry - 1));
+            if (isPut && sl <= entry) sl = Math.ceil(entry + 1);
+            const slPts = roundPrice(Math.abs(entry - sl), decimals);
+            if (slPts <= 0) continue;
+
+            const baseRisk = Math.max(slPts, effAtr * 0.65);
+            let tgt1Pts = roundPrice(baseRisk * 2, decimals);
+            let tgt2Pts = roundPrice(baseRisk * 3, decimals);
+            if (isCommodity) {
+                tgt1Pts = roundPrice(clampNum(tgt1Pts, 500, 780), decimals);
+                tgt2Pts = roundPrice(clampNum(Math.max(tgt2Pts, tgt1Pts + 120), 650, 1000), decimals);
+            } else if (seg.segment === 'BANKNIFTY_SENSEX') {
+                const minT1 = symbol.includes('BSESN') || symbol.includes('SENSEX') ? 120 : 110;
+                const maxT2 = symbol.includes('BSESN') || symbol.includes('SENSEX') ? 240 : 210;
+                tgt1Pts = roundPrice(clampNum(tgt1Pts, minT1, Math.round(maxT2 * 0.72)), decimals);
+                tgt2Pts = roundPrice(clampNum(Math.max(tgt2Pts, tgt1Pts * 1.35), tgt1Pts + 25, maxT2), decimals);
+            } else if (seg.segment === 'NIFTY50') {
+                tgt1Pts = roundPrice(clampNum(tgt1Pts, 76, 94), decimals);
+                tgt2Pts = roundPrice(clampNum(Math.max(tgt2Pts, tgt1Pts * 1.32), tgt1Pts + 16, 120), decimals);
+            }
+
+            const tgt1 = roundPrice(isCall ? (entry + tgt1Pts) : (entry - tgt1Pts), decimals);
+            const tgt2 = roundPrice(isCall ? (entry + tgt2Pts) : (entry - tgt2Pts), decimals);
+            const actualProfitPts = roundPrice(Math.abs(tgt1 - entry), decimals);
+            const actualProfitPts2 = roundPrice(Math.abs(tgt2 - entry), decimals);
+            const minSpotPts = seg.segment === 'NSE_STOCK' ? 4 : 30;
+            if (!Number.isFinite(actualProfitPts) || actualProfitPts < minSpotPts) continue;
+
+            const direction = isCall ? 'BUY' : 'SELL';
+            const evalRes = evaluateSignalOutcome(
+                { direction, signalTime: c.time, symbol, entry, tgt1, tgt2, sl, sl1: sl, sl2: sl, status: 'ACTIVE' },
+                candles,
+                i
+            );
+            const score = Math.max(70, Math.min(95, Math.round(70 + (adxVal - 22) * 1.4)));
+            const tier = classifyStrengthTier(direction, score);
+            const sigId = `CCB_${symbol}_${c.time}_${direction}`;
+
+            markers.push({
+                time: c.time,
+                position: isCall ? 'belowBar' : 'aboveBar',
+                color: isCall ? '#22c55e' : '#ef4444',
+                shape: isCall ? 'arrowUp' : 'arrowDown',
+                size: 3,
+                text: isCall ? 'CE BUY' : 'PE BUY'
+            });
+
+            signals.push(Object.freeze({
+                id: sigId,
+                source: 'candle_chart_basic',
+                symbol,
+                interval,
+                time: c.time,
+                signalTime: c.time,
+                direction,
+                type: tier.strengthTier,
+                strengthTier: tier.strengthTier,
+                strengthCode: tier.strengthCode,
+                tierLevel: tier.tierLevel,
+                strengthScore: score,
+                entry,
+                tgt1,
+                tgt2,
+                target: tgt1,
+                sl,
+                sl1: sl,
+                sl2: sl,
+                profitPts: actualProfitPts,
+                profitPts2: actualProfitPts2,
+                riskPts: slPts,
+                riskPts1: slPts,
+                adxValue: Math.round(adxVal * 10) / 10,
+                stPeriod,
+                stMult,
+                status: evalRes.status,
+                targetHitLevel: evalRes.targetHitLevel || 0,
+                statusLabel: evalRes.statusLabel || evalRes.resultText || evalRes.status,
+                outcomeTime: evalRes.outcomeTime,
+                outcomePrice: evalRes.outcomePrice,
+                outcomeBarIdx: evalRes.outcomeBarIdx ?? null
+            }));
+            lastSigIdx = i;
+        }
+
+        return { signals, markers, superTrend: st, vwap, adx: adxData, segmentParams: seg };
+    }
+
     const api = {
         DEFAULT_OPTIONAL_INDICATORS,
         ALL_OPTIONAL_IND_KEYS,
         GRID_DEFAULT_SYMBOLS,
+        SEGMENT_LOT_SIZES,
+        getLotSizeForSymbol,
+        roundEntryPrice010,
+        roundStopLossInt,
+        isExpiringTodayIst,
+        resolveCurrentMonthOptionExpiry,
+        getSuperTrendParamsForSegment,
+        computeADX,
+        formatUnifiedScriptName,
+        validateOptionEntryWithinCandle,
+        generateCandleChartBasicSignals,
         normalizeOptionalIndicators,
         resolvePaneIndicators,
         extractSavedCandleIndicatorSelection,

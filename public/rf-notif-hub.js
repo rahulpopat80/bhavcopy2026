@@ -6,6 +6,8 @@
     const NOTIF_EVENTS_KEY = 'rf_notif_events_log_v1';
     const DELETED_KEY = 'rf_notif_deleted_keys_v1';
     const PINNED_KEY = 'rf_notif_pinned_keys_v1';
+    const LOCKED_RECORDS_KEY = 'rf_notif_locked_records_v1';
+    const SEEN_KEY = 'rf_notif_seen_v1';
     const LIFETIME_SCHEMA_VERSION = 2;
     const MAX_ACTIVE_ROWS = 400;
     const MAX_ARCHIVE_ROWS = 800;
@@ -66,7 +68,10 @@
         deletedIds: new Set(),
         deletedSeKeys: new Set(),
         pinnedIds: new Set(),
-        pinnedSeKeys: new Set()
+        pinnedSeKeys: new Set(),
+        lockedRecordsMap: new Map(),
+        seenIds: new Set(),
+        seenSeKeys: new Set()
     };
 
     let __rfBeepAudioCtx = null;
@@ -516,56 +521,177 @@
         return `${base}::${entryNum.toFixed(1)}`;
     }
 
+    function pruneLegacyStorageForQuota() {
+        try {
+            if (typeof localStorage === 'undefined') return 0;
+            const stampKeys = [];
+            for (let i = 0; i < localStorage.length; i++) {
+                const k = localStorage.key(i);
+                if (k && k.startsWith('rf_candle_opt_stamp_')) {
+                    stampKeys.push({ key: k, size: (localStorage.getItem(k) || '').length });
+                }
+            }
+            stampKeys.sort((a, b) => b.size - a.size);
+            let removed = 0;
+            for (const item of stampKeys.slice(0, Math.max(4, Math.ceil(stampKeys.length * 0.6)))) {
+                try {
+                    localStorage.removeItem(item.key);
+                    removed += 1;
+                } catch (_) {}
+            }
+            return removed;
+        } catch (_) {
+            return 0;
+        }
+    }
+
+    function pruneStaleCandleStampsOnBoot() {
+        try {
+            if (typeof localStorage === 'undefined') return;
+            let totalStampChars = 0;
+            const stampKeys = [];
+            for (let i = 0; i < localStorage.length; i++) {
+                const k = localStorage.key(i);
+                if (k && k.startsWith('rf_candle_opt_stamp_')) {
+                    const v = localStorage.getItem(k) || '';
+                    totalStampChars += v.length;
+                    stampKeys.push({ key: k, size: v.length });
+                }
+            }
+            if (totalStampChars > 1800000 || stampKeys.length > 12) {
+                stampKeys.sort((a, b) => b.size - a.size);
+                for (let i = 0; i < stampKeys.length; i++) {
+                    if (totalStampChars <= 900000 && (stampKeys.length - i) <= 8) break;
+                    try {
+                        localStorage.removeItem(stampKeys[i].key);
+                        totalStampChars -= stampKeys[i].size;
+                    } catch (_) {}
+                }
+            }
+        } catch (_) {}
+    }
+
+    function safeSetStorageJson(key, value) {
+        if (typeof localStorage === 'undefined') return false;
+        const raw = JSON.stringify(value);
+        try {
+            localStorage.setItem(key, raw);
+            return true;
+        } catch (_) {
+            pruneLegacyStorageForQuota();
+            try {
+                localStorage.setItem(key, raw);
+                return true;
+            } catch (__err) {
+                return false;
+            }
+        }
+    }
+
     function isPinnedKey(id, seKey) {
         const sId = id ? String(id) : '';
-        if (sId && state.pinnedIds.has(sId)) return true;
+        if (sId && (state.pinnedIds.has(sId) || state.lockedRecordsMap.has(sId))) return true;
         if (seKey && state.pinnedSeKeys.has(seKey)) return true;
         return false;
     }
 
     function isPinnedRecord(rec) {
         if (!rec) return false;
-        return isPinnedKey(rec.id || rec.recId, getScriptEntryKey(rec));
+        if (isDeletedRecord(rec)) return false;
+        return Boolean(rec.pinned) || isPinnedKey(rec.id || rec.recId, getScriptEntryKey(rec));
+    }
+
+    function syncLockedRecordsMap() {
+        for (const r of state.entries) {
+            if (!r || isDeletedRecord(r)) continue;
+            if (r.pinned && r.id) {
+                state.pinnedIds.add(String(r.id));
+                const sk = getScriptEntryKey(r);
+                if (sk) state.pinnedSeKeys.add(sk);
+                state.lockedRecordsMap.set(String(r.id), {
+                    ...r,
+                    pinned: true,
+                    lockedAtMs: Number(r.lockedAtMs) || Date.now()
+                });
+            }
+        }
+        for (const [idKey, lockedRec] of state.lockedRecordsMap.entries()) {
+            if (!lockedRec || isDeletedRecord(lockedRec)) {
+                state.lockedRecordsMap.delete(idKey);
+                continue;
+            }
+            if (!state.pinnedIds.has(idKey)) {
+                const sk = getScriptEntryKey(lockedRec);
+                if (!sk || !state.pinnedSeKeys.has(sk)) {
+                    state.lockedRecordsMap.delete(idKey);
+                }
+            }
+        }
     }
 
     function savePinnedKeys() {
-        try {
-            localStorage.setItem(PINNED_KEY, JSON.stringify({
-                ids: Array.from(state.pinnedIds).slice(-1000),
-                seKeys: Array.from(state.pinnedSeKeys).slice(-1000)
-            }));
-        } catch (_) {}
+        syncLockedRecordsMap();
+        safeSetStorageJson(PINNED_KEY, {
+            ids: Array.from(state.pinnedIds).slice(-1000),
+            seKeys: Array.from(state.pinnedSeKeys).slice(-1000)
+        });
+        const lockedObj = Object.create(null);
+        for (const [idKey, val] of state.lockedRecordsMap.entries()) {
+            if (val && !isDeletedRecord(val)) {
+                lockedObj[idKey] = { ...val, pinned: true };
+            }
+        }
+        safeSetStorageJson(LOCKED_RECORDS_KEY, lockedObj);
     }
 
     function setRecordPinned(rec, checked) {
         if (!rec) return;
         const isPin = Boolean(checked);
-        const recId = String(rec.id || '');
+        const recId = String(rec.id || rec.recId || '');
         const seKey = getScriptEntryKey(rec);
         const mk = getDedupKey(rec);
 
         const matchesSameSignal = r =>
             Boolean(r) && (
-                (recId && r.id === recId) ||
+                (recId && (r.id === recId || r.recId === recId)) ||
                 (seKey && getScriptEntryKey(r) === seKey) ||
                 (mk && r.strike !== '--' && rec.strike !== '--' && getDedupKey(r) === mk && Math.abs((Number(r.entry) || 0) - (Number(rec.entry) || 0)) <= 1.0)
             );
 
         if (isPin) {
-            if (recId) state.pinnedIds.add(recId);
+            const nowMs = Date.now();
+            if (recId) {
+                state.pinnedIds.add(recId);
+                state.lockedRecordsMap.set(recId, { ...rec, pinned: true, lockedAtMs: rec.lockedAtMs || nowMs });
+            }
             if (seKey) state.pinnedSeKeys.add(seKey);
         } else {
-            if (recId) state.pinnedIds.delete(recId);
+            if (recId) {
+                state.pinnedIds.delete(recId);
+                state.lockedRecordsMap.delete(recId);
+            }
             if (seKey) state.pinnedSeKeys.delete(seKey);
+            for (const [lk, lv] of state.lockedRecordsMap.entries()) {
+                if (matchesSameSignal(lv)) state.lockedRecordsMap.delete(lk);
+            }
         }
 
         for (const r of state.entries) {
             if (matchesSameSignal(r)) {
                 r.pinned = isPin;
+                r.lockedAtMs = isPin ? (r.lockedAtMs || Date.now()) : 0;
                 if (isPin) {
-                    if (r.id) state.pinnedIds.add(String(r.id));
+                    if (r.id) {
+                        state.pinnedIds.add(String(r.id));
+                        state.lockedRecordsMap.set(String(r.id), { ...r, pinned: true, lockedAtMs: r.lockedAtMs });
+                    }
+                    const sk = getScriptEntryKey(r);
+                    if (sk) state.pinnedSeKeys.add(sk);
                 } else {
-                    if (r.id) state.pinnedIds.delete(String(r.id));
+                    if (r.id) {
+                        state.pinnedIds.delete(String(r.id));
+                        state.lockedRecordsMap.delete(String(r.id));
+                    }
                     const sk = getScriptEntryKey(r);
                     if (sk) state.pinnedSeKeys.delete(sk);
                 }
@@ -574,10 +700,17 @@
         for (const r of state.archive) {
             if (matchesSameSignal(r)) {
                 r.pinned = isPin;
+                r.lockedAtMs = isPin ? (r.lockedAtMs || Date.now()) : 0;
                 if (isPin) {
-                    if (r.id) state.pinnedIds.add(String(r.id));
+                    if (r.id) {
+                        state.pinnedIds.add(String(r.id));
+                        state.lockedRecordsMap.set(String(r.id), { ...r, pinned: true, lockedAtMs: r.lockedAtMs });
+                    }
                 } else {
-                    if (r.id) state.pinnedIds.delete(String(r.id));
+                    if (r.id) {
+                        state.pinnedIds.delete(String(r.id));
+                        state.lockedRecordsMap.delete(String(r.id));
+                    }
                     const sk = getScriptEntryKey(r);
                     if (sk) state.pinnedSeKeys.delete(sk);
                 }
@@ -588,6 +721,102 @@
         savePinnedKeys();
         savePersisted();
         renderTable();
+    }
+
+    function isSeenKey(id, seKey) {
+        const sId = id ? String(id) : '';
+        if (sId && state.seenIds.has(sId)) return true;
+        if (seKey && state.seenSeKeys.has(seKey)) return true;
+        return false;
+    }
+
+    function isRecordSeen(rec) {
+        if (!rec) return false;
+        if (rec.seen === true) return true;
+        return isSeenKey(rec.id || rec.recId || rec.eventKey, getScriptEntryKey(rec));
+    }
+
+    function isRecordUnseen(rec) {
+        if (!rec) return false;
+        return !isRecordSeen(rec);
+    }
+
+    function saveSeenKeys() {
+        safeSetStorageJson(SEEN_KEY, {
+            ids: Array.from(state.seenIds).slice(-2000),
+            seKeys: Array.from(state.seenSeKeys).slice(-2000)
+        });
+    }
+
+    function applySeenDomToRow(idVal, seenVal) {
+        if (typeof document === 'undefined' || !idVal) return;
+        const applyToRow = tr => {
+            if (!tr) return;
+            tr.classList.toggle('is-unseen', !seenVal);
+            const btn = tr.querySelector('.notif-seen-btn');
+            if (btn) {
+                btn.classList.toggle('is-seen', seenVal);
+                btn.classList.toggle('is-unseen', !seenVal);
+                btn.title = seenVal ? 'Seen (click to mark as new)' : 'Mark as seen';
+                btn.setAttribute('aria-pressed', seenVal ? 'true' : 'false');
+                const ico = btn.querySelector('i');
+                if (ico) {
+                    ico.classList.toggle('fa-eye-slash', seenVal);
+                    ico.classList.toggle('fa-eye', !seenVal);
+                }
+                const mobTag = btn.querySelector('.notif-chk-mob-tag.is-seen');
+                if (mobTag) mobTag.textContent = seenVal ? 'Seen' : 'New';
+            }
+        };
+        try {
+            document.querySelectorAll('tr[data-rec-id]').forEach(tr => {
+                if (tr.dataset.recId === idVal) applyToRow(tr);
+            });
+            document.querySelectorAll('tr[data-event-key]').forEach(tr => {
+                if (tr.dataset.eventKey === idVal) applyToRow(tr);
+            });
+        } catch (_) {}
+    }
+
+    function setRecordSeen(rec, seen = true) {
+        if (!rec) return;
+        const isSeen = Boolean(seen);
+        const recId = String(rec.id || rec.recId || '');
+        const evKey = String(rec.eventKey || '');
+        const seKey = getScriptEntryKey(rec);
+        const idsToTouch = [recId, evKey].filter(Boolean);
+
+        idsToTouch.forEach(k => {
+            if (isSeen) state.seenIds.add(k);
+            else state.seenIds.delete(k);
+        });
+        if (seKey) {
+            if (isSeen) state.seenSeKeys.add(seKey);
+            else state.seenSeKeys.delete(seKey);
+        }
+
+        const matchesSame = r => Boolean(r) && (
+            (recId && (r.id === recId || r.recId === recId)) ||
+            (evKey && r.eventKey === evKey) ||
+            (seKey && getScriptEntryKey(r) === seKey)
+        );
+        for (const r of state.entries) {
+            if (matchesSame(r)) r.seen = isSeen;
+        }
+        for (const r of state.archive) {
+            if (matchesSame(r)) r.seen = isSeen;
+        }
+        for (const ev of state.notifEvents) {
+            if (matchesSame(ev)) ev.seen = isSeen;
+        }
+        if (recId && state.lockedRecordsMap.has(recId)) {
+            const locked = state.lockedRecordsMap.get(recId);
+            if (locked) locked.seen = isSeen;
+        }
+
+        idsToTouch.forEach(k => applySeenDomToRow(k, isSeen));
+        saveSeenKeys();
+        savePersisted();
     }
 
     function normalizeResultStatus(rawStatus, rawResultText) {
@@ -768,6 +997,8 @@
             resultText: statusDisplayText(status),
             chancePct: Number.isFinite(Number(raw.chancePct ?? raw.possibilityPct)) ? Math.round(Number(raw.chancePct ?? raw.possibilityPct)) : 70,
             pinned: Boolean(raw.pinned) || isPinnedKey(id, `${parsed.base}::${entry.toFixed(1)}`),
+            lockedAtMs: Number(raw.lockedAtMs) || 0,
+            seen: Boolean(raw.seen) || isSeenKey(id, `${parsed.base}::${entry.toFixed(1)}`),
             optOutcomeConfirmed: Boolean(raw.optOutcomeConfirmed),
             isLiveOcLtp: Boolean(raw.isLiveOcLtp),
             lastLtpAt: Number(raw.lastLtpAt) > 0 ? Number(raw.lastLtpAt) : 0,
@@ -897,8 +1128,13 @@
 
     function isDeletedRecord(rec) {
         if (!rec) return false;
+        if (typeof rec === 'string') {
+            return state.deletedIds.has(rec) || state.deletedSeKeys.has(rec);
+        }
         const id = String(rec.id || rec.recId || '');
         if (id && state.deletedIds.has(id)) return true;
+        const sigId = String(rec.sigId || '');
+        if (sigId && state.deletedIds.has(sigId)) return true;
         const se = getScriptEntryKey(rec);
         if (se && state.deletedSeKeys.has(se)) return true;
         return false;
@@ -927,12 +1163,21 @@
     }
 
     function loadPersisted() {
+        pruneStaleCandleStampsOnBoot();
         try {
             const rawDel = localStorage.getItem(DELETED_KEY);
             if (rawDel) {
                 const parsedDel = JSON.parse(rawDel);
                 if (Array.isArray(parsedDel.ids)) state.deletedIds = new Set(parsedDel.ids.filter(Boolean).map(String));
                 if (Array.isArray(parsedDel.seKeys)) state.deletedSeKeys = new Set(parsedDel.seKeys.filter(Boolean).map(String));
+            }
+        } catch (_) {}
+        try {
+            const rawSeen = localStorage.getItem(SEEN_KEY);
+            if (rawSeen) {
+                const parsedSeen = JSON.parse(rawSeen);
+                if (Array.isArray(parsedSeen.ids)) state.seenIds = new Set(parsedSeen.ids.filter(Boolean).map(String));
+                if (Array.isArray(parsedSeen.seKeys)) state.seenSeKeys = new Set(parsedSeen.seKeys.filter(Boolean).map(String));
             }
         } catch (_) {}
         let hasPinnedStore = false;
@@ -943,6 +1188,27 @@
                 const parsedPin = JSON.parse(rawPin);
                 if (Array.isArray(parsedPin.ids)) state.pinnedIds = new Set(parsedPin.ids.filter(Boolean).map(String));
                 if (Array.isArray(parsedPin.seKeys)) state.pinnedSeKeys = new Set(parsedPin.seKeys.filter(Boolean).map(String));
+            }
+        } catch (_) {}
+        try {
+            const rawLocked = localStorage.getItem(LOCKED_RECORDS_KEY);
+            if (rawLocked) {
+                const parsedLocked = JSON.parse(rawLocked);
+                if (parsedLocked && typeof parsedLocked === 'object') {
+                    Object.entries(parsedLocked).forEach(([k, v]) => {
+                        if (!v || typeof v !== 'object') return;
+                        const norm = normalizeRecord({ ...v, pinned: true });
+                        if (norm && !isDeletedRecord(norm)) {
+                            norm.pinned = true;
+                            norm.lockedAtMs = Number(v.lockedAtMs) || norm.lockedAtMs || Date.now();
+                            state.lockedRecordsMap.set(String(k || norm.id), norm);
+                            if (norm.id) state.pinnedIds.add(String(norm.id));
+                            const sk = getScriptEntryKey(norm);
+                            if (sk) state.pinnedSeKeys.add(sk);
+                            hasPinnedStore = true;
+                        }
+                    });
+                }
             }
         } catch (_) {}
         try {
@@ -966,6 +1232,17 @@
                 }
             }
         } catch (_) {}
+
+        // Hard-coded guarantee: always rehydrate every locked record straight into active entries
+        if (state.lockedRecordsMap.size > 0) {
+            const presentIds = new Set(state.entries.map(r => r.id));
+            for (const lockedRec of state.lockedRecordsMap.values()) {
+                if (lockedRec && !isDeletedRecord(lockedRec) && !presentIds.has(lockedRec.id)) {
+                    state.entries.unshift({ ...lockedRec, pinned: true });
+                    presentIds.add(lockedRec.id);
+                }
+            }
+        }
 
         enforceContractOverTransitions();
 
@@ -1009,6 +1286,7 @@
                             const validExp = expRaw.match(/^\d{2}[A-Z]{3}\d{4}$/) ? expRaw : (isoToExpiryTag(expRaw) || resolveActiveExpiryTag(e.symbolBase || e.symbol, e.eventMs));
                             return reconcileOptionResultFromPrices({
                                 ...e,
+                                seen: Boolean(e.seen) || isSeenKey(e.recId || e.eventKey, getScriptEntryKey(e)),
                                 expiryTag: validExp || '--',
                                 expToday: isExpiryToday(validExp)
                             }, false);
@@ -1020,25 +1298,18 @@
     }
 
     function savePersisted() {
-        try {
-            localStorage.setItem(DELETED_KEY, JSON.stringify({
-                ids: Array.from(state.deletedIds).slice(-2000),
-                seKeys: Array.from(state.deletedSeKeys).slice(-2000)
-            }));
-        } catch (_) {}
+        safeSetStorageJson(DELETED_KEY, {
+            ids: Array.from(state.deletedIds).slice(-2000),
+            seKeys: Array.from(state.deletedSeKeys).slice(-2000)
+        });
+        saveSeenKeys();
         savePinnedKeys();
-        try {
-            localStorage.setItem(STORE_KEY, JSON.stringify({
-                entries: state.entries.slice(0, MAX_ACTIVE_ROWS),
-                archive: state.archive.slice(0, MAX_ARCHIVE_ROWS)
-            }));
-        } catch (_) {}
-        try {
-            localStorage.setItem(LIFETIME_KEY, JSON.stringify(state.lifetime));
-        } catch (_) {}
-        try {
-            localStorage.setItem(NOTIF_EVENTS_KEY, JSON.stringify(state.notifEvents.slice(0, MAX_EVENT_ROWS)));
-        } catch (_) {}
+        safeSetStorageJson(STORE_KEY, {
+            entries: state.entries.slice(0, MAX_ACTIVE_ROWS),
+            archive: state.archive.slice(0, MAX_ARCHIVE_ROWS)
+        });
+        safeSetStorageJson(LIFETIME_KEY, state.lifetime);
+        safeSetStorageJson(NOTIF_EVENTS_KEY, state.notifEvents.slice(0, MAX_EVENT_ROWS));
     }
 
     function recordNotificationEvent(rec, eventTag = 'NEW', tsOverrideMs) {
@@ -1149,11 +1420,20 @@
     }
 
     function enforceContractOverTransitions() {
-        const combined = dedupKeepEarliest([...state.entries, ...state.archive], 'createdMs');
+        const lockedSeed = [];
+        for (const [lk, lv] of state.lockedRecordsMap.entries()) {
+            if (lv && !isDeletedRecord(lv)) lockedSeed.push({ ...lv, pinned: true });
+            else state.lockedRecordsMap.delete(lk);
+        }
+        const combined = dedupKeepEarliest([...state.entries, ...state.archive, ...lockedSeed], 'createdMs');
         const stay = [];
         const moved = [];
         for (const rec of combined) {
-            if (isPinnedRecord(rec)) rec.pinned = true;
+            if (isDeletedRecord(rec)) continue;
+            if (isPinnedRecord(rec)) {
+                rec.pinned = true;
+                rec.lockedAtMs = rec.lockedAtMs || Date.now();
+            }
             reconcileOptionResultFromPrices(rec, false);
             if (!rec.pinned && (rec.status === 'TGT_2_HIT' || rec.status === 'SL_HIT')) {
                 registerLifetimeOutcome(rec);
@@ -1167,9 +1447,12 @@
         }
         sortEntriesInPlace(stay);
         sortEntriesInPlace(moved);
-        state.entries = stay.slice(0, MAX_ACTIVE_ROWS);
+        const lockedStay = stay.filter(r => r.pinned);
+        const unlockedStay = stay.filter(r => !r.pinned).slice(0, Math.max(0, MAX_ACTIVE_ROWS - lockedStay.length));
+        state.entries = [...lockedStay, ...unlockedStay];
         state.archive = moved.slice(0, MAX_ARCHIVE_ROWS);
         state.notifEvents = dedupEventsKeepEarliest(state.notifEvents);
+        syncLockedRecordsMap();
     }
 
     function sortEntriesInPlace(arr) {
@@ -1177,6 +1460,11 @@
             const aPin = Boolean(a.pinned);
             const bPin = Boolean(b.pinned);
             if (aPin !== bPin) return aPin ? -1 : 1;
+            if (aPin && bPin) {
+                const aLock = Number(a.lockedAtMs) || 0;
+                const bLock = Number(b.lockedAtMs) || 0;
+                if (aLock !== bLock) return bLock - aLock;
+            }
             const aOpen = a.status === 'OPEN' || a.status === 'TGT_1_HIT';
             const bOpen = b.status === 'OPEN' || b.status === 'TGT_1_HIT';
             if (aOpen !== bOpen) return aOpen ? -1 : 1;
@@ -2046,8 +2334,8 @@
         const tbody = document.getElementById('notification-events-tbody');
         const tfoot = document.getElementById('notification-events-tfoot');
         if (!panel || !tbody) return;
-        state.eventRowDomMap.clear();
         if (state.activeView !== 'notifications') {
+            state.eventRowDomMap.clear();
             panel.classList.add('hidden');
             return;
         }
@@ -2060,7 +2348,8 @@
 
         const list = dedupEventsKeepEarliest(state.notifEvents);
         if (!list.length) {
-            tbody.innerHTML = '<tr><td colspan="15" class="notif-empty-cell">No notifications generated yet.</td></tr>';
+            state.eventRowDomMap.clear();
+            tbody.innerHTML = '<tr><td colspan="16" class="notif-empty-cell">No notifications generated yet.</td></tr>';
             if (tfoot) tfoot.innerHTML = '';
             syncSelectionControls();
             return;
@@ -2069,7 +2358,11 @@
         const nowMs = Date.now();
         let totalProfit = 0;
         let totalLoss = 0;
-        const frag = document.createDocumentFragment();
+        const prevEvMap = state.eventRowDomMap;
+        const nextEvMap = new Map();
+        const canPatchDom = typeof tbody.insertBefore === 'function';
+        const desiredTrs = [];
+
         for (const ev of list) {
             const liveRec = liveById.get(ev.recId) || ev;
             const mod = getModuleMeta(ev.moduleId);
@@ -2102,15 +2395,59 @@
             const timeStr = `${ev.time12} ${formatMinAgoSuffix(ev.eventMs, nowMs)}`;
             const tgtPtsInfo = computeTgtPointsInfo(merged);
             const isSel = state.selectedEventKeys.has(ev.eventKey);
+            const isSeen = isRecordSeen(ev) || (liveRec && isRecordSeen(liveRec));
+
+            const cached = canPatchDom ? prevEvMap.get(ev.eventKey) : null;
+            if (cached && cached.tr && cached.tr.parentNode === tbody) {
+                cached.ev = ev;
+                cached.merged = merged;
+                cached.tr.className = `notif-row notif-event-row${isSeen ? '' : ' is-unseen'}${isSel ? ' is-selected' : ''}`;
+                if (cached.selChk && cached.selChk.checked !== isSel) cached.selChk.checked = isSel;
+                if (cached.seenBtn) {
+                    cached.seenBtn.classList.toggle('is-seen', isSeen);
+                    cached.seenBtn.classList.toggle('is-unseen', !isSeen);
+                    cached.seenBtn.title = isSeen ? 'Seen (click to mark as new)' : 'Mark as seen';
+                    cached.seenBtn.setAttribute('aria-pressed', isSeen ? 'true' : 'false');
+                    const ico = cached.seenBtn.querySelector('i');
+                    if (ico) {
+                        ico.classList.toggle('fa-eye-slash', isSeen);
+                        ico.classList.toggle('fa-eye', !isSeen);
+                    }
+                    const mobTag = cached.seenBtn.querySelector('.notif-chk-mob-tag.is-seen');
+                    if (mobTag) mobTag.textContent = isSeen ? 'Seen' : 'New';
+                }
+                if (cached.timeEl && cached.timeEl.textContent !== timeStr) cached.timeEl.textContent = timeStr;
+                if (cached.ltpEl) applyLtpDomUpdate(cached.ltpEl, merged.liveLtp, merged, 0);
+                const pnlStr = fmtInr(pnl, 0);
+                if (cached.pnlEl && cached.pnlEl.textContent !== pnlStr) {
+                    cached.pnlEl.textContent = pnlStr;
+                    cached.pnlEl.classList.toggle('is-pos', pnl > 0);
+                    cached.pnlEl.classList.toggle('is-neg', pnl < 0);
+                }
+                if (cached.resEl) {
+                    if (cached.resEl.textContent !== merged.resultText) cached.resEl.textContent = merged.resultText;
+                    cached.resEl.className = `notif-res-badge ${resCls}`;
+                }
+                desiredTrs.push(cached.tr);
+                nextEvMap.set(ev.eventKey, cached);
+                continue;
+            }
 
             const tr = document.createElement('tr');
-            tr.className = `notif-row notif-event-row${isSel ? ' is-selected' : ''}`;
+            tr.className = `notif-row notif-event-row${isSeen ? '' : ' is-unseen'}${isSel ? ' is-selected' : ''}`;
             tr.dataset.eventKey = ev.eventKey;
+            if (ev.recId) tr.dataset.recId = ev.recId;
             tr.title = 'Double-click to open chart with this suggestion box';
             tr.innerHTML = `
                 <td class="notif-td-date" data-label="Date">${escapeHtml(ev.dateLabel)}</td>
                 <td class="notif-td-time" data-role="time" data-label="Time">${escapeHtml(timeStr)}</td>
                 <td class="notif-td-mod" data-label="Module"><span class="notif-mod-badge" style="--mod-color:${mod.color}">${escapeHtml(mod.label)}</span></td>
+                <td class="notif-td-seen" data-label="Seen">
+                    <button type="button" class="notif-seen-btn ${isSeen ? 'is-seen' : 'is-unseen'}" title="${isSeen ? 'Seen (click to mark as new)' : 'Mark as seen'}" aria-pressed="${isSeen ? 'true' : 'false'}" aria-label="Mark notification ${escapeHtml(merged.symbolBase)} as seen">
+                        <i class="fa-solid ${isSeen ? 'fa-eye-slash' : 'fa-eye'}" aria-hidden="true"></i>
+                        <span class="notif-chk-mob-tag is-seen">${isSeen ? 'Seen' : 'New'}</span>
+                    </button>
+                </td>
                 <td class="notif-td-side" data-label="Type"><span class="np-side ${sideCls}">${escapeHtml(merged.side)}</span></td>
                 <td class="notif-td-sym" data-label="Script"><span class="np-sym">${escapeHtml(merged.symbolBase)}</span></td>
                 <td class="notif-td-exp" data-label="Expiry"><span class="np-exp">${escapeHtml(merged.expiryTag)}</span>${expTodayHtml}</td>
@@ -2124,31 +2461,68 @@
                 <td class="notif-td-res" data-label="Result"><span class="notif-res-badge ${resCls}" data-role="res">${escapeHtml(merged.resultText)}</span></td>
                 <td class="notif-td-sel" data-label="Delete"><label class="notif-inline-chk-lbl" title="Select to delete"><span class="notif-chk-mob-tag is-del">Del</span><input type="checkbox" class="notif-sel-chk" ${isSel ? 'checked' : ''} aria-label="Select notification ${escapeHtml(merged.symbolBase)}"></label></td>
             `;
-            const selTd = tr.querySelector('.notif-td-sel');
-            const selChk = tr.querySelector('.notif-sel-chk');
-            if (selTd) {
-                selTd.addEventListener('click', e => e.stopPropagation());
-                selTd.addEventListener('dblclick', e => e.stopPropagation());
-            }
-            if (selChk) {
-                selChk.addEventListener('change', e => {
-                    if (e.target.checked) state.selectedEventKeys.add(ev.eventKey);
-                    else state.selectedEventKeys.delete(ev.eventKey);
-                    tr.classList.toggle('is-selected', e.target.checked);
-                    syncSelectionControls();
-                });
-            }
-            tr.addEventListener('dblclick', () => openRowChartFullscreen(merged));
-            frag.appendChild(tr);
-            state.eventRowDomMap.set(ev.eventKey, {
+            const entryObj = {
+                tr,
+                ev,
+                merged,
+                seenBtn: tr.querySelector('.notif-seen-btn'),
+                selChk: tr.querySelector('.notif-sel-chk'),
                 ltpEl: tr.querySelector('[data-role="ltp"]'),
                 pnlEl: tr.querySelector('[data-role="pnl"]'),
                 resEl: tr.querySelector('[data-role="res"]'),
                 timeEl: tr.querySelector('[data-role="time"]')
-            });
+            };
+            const seenTd = tr.querySelector('.notif-td-seen');
+            if (seenTd) {
+                seenTd.addEventListener('click', e => e.stopPropagation());
+                seenTd.addEventListener('dblclick', e => e.stopPropagation());
+            }
+            if (entryObj.seenBtn) {
+                entryObj.seenBtn.addEventListener('click', e => {
+                    e.stopPropagation();
+                    const cur = entryObj.ev;
+                    setRecordSeen(cur, !isRecordSeen(cur));
+                });
+            }
+            const selTd = tr.querySelector('.notif-td-sel');
+            if (selTd) {
+                selTd.addEventListener('click', e => e.stopPropagation());
+                selTd.addEventListener('dblclick', e => e.stopPropagation());
+            }
+            if (entryObj.selChk) {
+                entryObj.selChk.addEventListener('change', e => {
+                    const cur = entryObj.ev;
+                    if (e.target.checked) state.selectedEventKeys.add(cur.eventKey);
+                    else state.selectedEventKeys.delete(cur.eventKey);
+                    tr.classList.toggle('is-selected', e.target.checked);
+                    syncSelectionControls();
+                });
+            }
+            tr.addEventListener('dblclick', () => openRowChartFullscreen(entryObj.merged));
+            desiredTrs.push(tr);
+            nextEvMap.set(ev.eventKey, entryObj);
         }
-        tbody.innerHTML = '';
-        tbody.appendChild(frag);
+
+        if (canPatchDom) {
+            const desiredSet = new Set(desiredTrs);
+            Array.from(tbody.children || []).forEach(child => {
+                if (!desiredSet.has(child)) child.remove();
+            });
+            let cursor = tbody.firstElementChild;
+            for (const tr of desiredTrs) {
+                if (tr === cursor) {
+                    cursor = cursor.nextElementSibling;
+                } else {
+                    tbody.insertBefore(tr, cursor);
+                }
+            }
+        } else {
+            const frag = document.createDocumentFragment();
+            desiredTrs.forEach(tr => frag.appendChild(tr));
+            tbody.innerHTML = '';
+            tbody.appendChild(frag);
+        }
+        state.eventRowDomMap = nextEvMap;
         syncSelectionControls();
 
         if (tfoot) {
@@ -2158,7 +2532,7 @@
             const cls = net > 0 ? 'is-pos' : (net < 0 ? 'is-neg' : '');
             tfoot.innerHTML = `
                 <tr class="notif-total-row">
-                    <td colspan="12" class="notif-total-label">
+                    <td colspan="13" class="notif-total-label">
                         Total Suggestions: <strong>${list.length}</strong>
                         <span class="notif-tot-sep">·</span>
                         <span id="notif-events-total-profit" class="is-pos">Profit: ₹${p.toLocaleString('en-IN')}</span>
@@ -2286,11 +2660,10 @@
         }
     }
 
-    function renderTable() {
+    function renderTable(opts = {}) {
         const tbody = document.getElementById('notification-msg-tbody');
         const tfoot = document.getElementById('notification-msg-tfoot');
         if (!tbody) return;
-        state.rowDomMap.clear();
 
         renderLifetimeMeter();
         renderContractOverPlPanel();
@@ -2313,34 +2686,35 @@
         });
 
         if (state.activeView === 'tips_count' || state.activeView === 'notifications') {
+            state.rowDomMap.clear();
             syncSelectionControls();
             return;
         }
 
         const rows = getFilteredRows();
         if (!rows.length) {
+            state.rowDomMap.clear();
             const msg = state.activeView === 'contract_over'
                 ? 'Contract Over archive is empty. Settled Tgt 2 Hit and SL Hit signals appear here permanently.'
                 : 'No active signals yet. Live signals from All-in-One Terminal, Candle Chart Basic, AI DIGITAL, and AI CHARTS appear here automatically.';
-            tbody.innerHTML = `<tr><td colspan="14" class="notif-empty-cell">${escapeHtml(msg)}</td></tr>`;
+            tbody.innerHTML = `<tr><td colspan="15" class="notif-empty-cell">${escapeHtml(msg)}</td></tr>`;
             if (tfoot) tfoot.innerHTML = '';
             syncSelectionControls();
             return;
         }
 
         const nowMs = Date.now();
-        let totalPnl = 0;
-        const frag = document.createDocumentFragment();
+        const prevDomMap = state.rowDomMap;
+        const nextDomMap = new Map();
+        const canPatchDom = typeof tbody.insertBefore === 'function' && !opts.force;
+        const desiredTrs = [];
 
         for (const rec of rows) {
             const mod = getModuleMeta(rec.moduleId);
             const pnl = computeRowPnl(rec);
-            totalPnl += pnl;
             const isSel = state.selectedIds.has(rec.id);
-            const tr = document.createElement('tr');
-            tr.className = `notif-row${rec.pinned ? ' is-pinned' : ''}${isSel ? ' is-selected' : ''}`;
-            tr.dataset.notifId = rec.id;
-
+            const isSeen = isRecordSeen(rec);
+            const isPin = Boolean(rec.pinned);
             const sideCls = rec.side === 'PUT' ? 'is-put' : 'is-call';
             const resCls = rec.status === 'TGT_2_HIT' || rec.status === 'TGT_1_HIT'
                 ? 'is-res-tgt'
@@ -2348,6 +2722,93 @@
             const expTodayHtml = rec.expToday ? `<span class="notif-exp-today">Exp. Today</span>` : '';
             const ageStr = `${rec.time12} ${formatAgeSuffix(rec.createdMs, nowMs)}`;
             const tgtPtsInfo = computeTgtPointsInfo(rec);
+            const contractSig = `${rec.moduleId}|${rec.side}|${rec.symbolBase}|${rec.expiryTag}|${rec.strike}|${rec.lotSize}|${rec.expToday ? 1 : 0}`;
+
+            const cached = canPatchDom ? prevDomMap.get(rec.id) : null;
+            if (cached && cached.tr && cached.tr.parentNode === tbody) {
+                cached.rec = rec;
+                cached.tr.className = `notif-row${isPin ? ' is-pinned' : ''}${isSeen ? '' : ' is-unseen'}${isSel ? ' is-selected' : ''}`;
+                if (cached.selChk && cached.selChk.checked !== isSel) cached.selChk.checked = isSel;
+                if (cached.lockBtn) {
+                    cached.lockBtn.classList.toggle('is-locked', isPin);
+                    cached.lockBtn.classList.toggle('is-unlocked', !isPin);
+                    cached.lockBtn.title = isPin ? 'Locked at top (click to unlock)' : 'Lock entry at top';
+                    cached.lockBtn.setAttribute('aria-pressed', isPin ? 'true' : 'false');
+                    const lockIco = cached.lockBtn.querySelector('i');
+                    if (lockIco) {
+                        lockIco.classList.toggle('fa-lock', isPin);
+                        lockIco.classList.toggle('fa-lock-open', !isPin);
+                    }
+                }
+                if (cached.seenBtn) {
+                    cached.seenBtn.classList.toggle('is-seen', isSeen);
+                    cached.seenBtn.classList.toggle('is-unseen', !isSeen);
+                    cached.seenBtn.title = isSeen ? 'Seen (click to mark as new)' : 'Mark as seen';
+                    cached.seenBtn.setAttribute('aria-pressed', isSeen ? 'true' : 'false');
+                    const ico = cached.seenBtn.querySelector('i');
+                    if (ico) {
+                        ico.classList.toggle('fa-eye-slash', isSeen);
+                        ico.classList.toggle('fa-eye', !isSeen);
+                    }
+                    const mobTag = cached.seenBtn.querySelector('.notif-chk-mob-tag.is-seen');
+                    if (mobTag) mobTag.textContent = isSeen ? 'Seen' : 'New';
+                }
+                if (cached.contractSig !== contractSig) {
+                    cached.contractSig = contractSig;
+                    if (cached.modEl) {
+                        cached.modEl.innerHTML = `<span class="notif-mod-badge" style="--mod-color:${mod.color}">${escapeHtml(mod.label)}</span>`;
+                    }
+                    if (cached.scriptEl) {
+                        cached.scriptEl.innerHTML = `
+                            <div class="notif-pipe-grid">
+                                <span class="np-side ${sideCls}">${escapeHtml(rec.side)}</span>
+                                <span class="np-sep">|</span>
+                                <span class="np-sym">${escapeHtml(rec.symbolBase)}</span>
+                                <span class="np-sep">|</span>
+                                <span class="np-exp">${escapeHtml(rec.expiryTag)}</span>
+                                <span class="np-sep">|</span>
+                                <span class="np-strike">${escapeHtml(rec.strike)}</span>
+                                <span class="np-sep">|</span>
+                                <span class="np-lot">Lot = ${escapeHtml(String(rec.lotSize))}</span>
+                                ${expTodayHtml}
+                            </div>
+                        `;
+                    }
+                }
+                if (cached.timeEl && cached.timeEl.textContent !== ageStr) cached.timeEl.textContent = ageStr;
+                const entryStr = `₹${fmtNum(rec.entry, 2)}`;
+                if (cached.entryEl && cached.entryEl.textContent !== entryStr) cached.entryEl.textContent = entryStr;
+                if (cached.ltpEl) applyLtpDomUpdate(cached.ltpEl, rec.liveLtp, rec, 0);
+                const tgtsStr = `₹${fmtNum(rec.target1, 2)} / ₹${fmtNum(rec.target2, 2)}`;
+                if (cached.tgtsEl && cached.tgtsEl.textContent !== tgtsStr) cached.tgtsEl.textContent = tgtsStr;
+                const slStr = `₹${fmtNum(rec.sl, 0)}`;
+                if (cached.slEl && cached.slEl.textContent !== slStr) cached.slEl.textContent = slStr;
+                if (cached.tgtPtsEl) {
+                    if (cached.tgtPtsEl.textContent !== tgtPtsInfo.text) cached.tgtPtsEl.textContent = tgtPtsInfo.text;
+                    cached.tgtPtsEl.classList.toggle('is-pos', Boolean(tgtPtsInfo.pos));
+                    cached.tgtPtsEl.title = tgtPtsInfo.title;
+                }
+                const pnlStr = fmtInr(pnl, 0);
+                if (cached.pnlEl && cached.pnlEl.textContent !== pnlStr) {
+                    cached.pnlEl.textContent = pnlStr;
+                    cached.pnlEl.classList.toggle('is-pos', pnl > 0);
+                    cached.pnlEl.classList.toggle('is-neg', pnl < 0);
+                }
+                if (cached.resEl) {
+                    if (cached.resEl.textContent !== rec.resultText) cached.resEl.textContent = rec.resultText;
+                    cached.resEl.className = `notif-res-badge ${resCls}`;
+                }
+                const chStr = `${rec.chancePct}%`;
+                if (cached.chanceEl && cached.chanceEl.textContent !== chStr) cached.chanceEl.textContent = chStr;
+                desiredTrs.push(cached.tr);
+                nextDomMap.set(rec.id, cached);
+                continue;
+            }
+
+            const tr = document.createElement('tr');
+            tr.className = `notif-row${isPin ? ' is-pinned' : ''}${isSeen ? '' : ' is-unseen'}${isSel ? ' is-selected' : ''}`;
+            tr.dataset.recId = rec.id;
+            tr.dataset.notifId = rec.id;
 
             tr.innerHTML = `
                 <td class="notif-td-date" data-label="Date">${escapeHtml(rec.dateLabel)}</td>
@@ -2367,8 +2828,17 @@
                         ${expTodayHtml}
                     </div>
                 </td>
-                <td class="notif-td-pin" data-label="Pin">
-                    <label class="notif-inline-chk-lbl" title="Pin signal"><span class="notif-chk-mob-tag is-pin">Pin</span><input type="checkbox" class="notif-pin-chk" ${rec.pinned ? 'checked' : ''} aria-label="Pin signal ${escapeHtml(rec.symbolBase)}"></label>
+                <td class="notif-td-pin" data-label="Lock">
+                    <button type="button" class="notif-lock-btn ${isPin ? 'is-locked' : 'is-unlocked'}" title="${isPin ? 'Locked at top (click to unlock)' : 'Lock entry at top'}" aria-pressed="${isPin ? 'true' : 'false'}" aria-label="Lock ${escapeHtml(rec.symbolBase)}">
+                        <i class="fa-solid ${isPin ? 'fa-lock' : 'fa-lock-open'}" aria-hidden="true"></i>
+                        <span class="notif-chk-mob-tag is-pin">Lock</span>
+                    </button>
+                </td>
+                <td class="notif-td-seen" data-label="Seen">
+                    <button type="button" class="notif-seen-btn ${isSeen ? 'is-seen' : 'is-unseen'}" title="${isSeen ? 'Seen (click to mark as new)' : 'Mark as seen'}" aria-pressed="${isSeen ? 'true' : 'false'}" aria-label="Mark as seen ${escapeHtml(rec.symbolBase)}">
+                        <i class="fa-solid ${isSeen ? 'fa-eye-slash' : 'fa-eye'}" aria-hidden="true"></i>
+                        <span class="notif-chk-mob-tag is-seen">${isSeen ? 'Seen' : 'New'}</span>
+                    </button>
                 </td>
                 <td class="notif-td-num notif-td-entry" data-label="Entry">₹${fmtNum(rec.entry, 2)}</td>
                 <td class="notif-td-num notif-td-ltp ${getLtpTrendClass(rec)}" data-role="ltp" data-label="Live LTP">₹${fmtNum(rec.liveLtp, 2)}</td>
@@ -2381,48 +2851,93 @@
                 <td class="notif-td-sel" data-label="Delete"><label class="notif-inline-chk-lbl" title="Select to delete"><span class="notif-chk-mob-tag is-del">Del</span><input type="checkbox" class="notif-sel-chk" ${isSel ? 'checked' : ''} aria-label="Select ${escapeHtml(rec.symbolBase)}"></label></td>
             `;
 
+            const entryObj = {
+                tr,
+                rec,
+                contractSig,
+                modEl: tr.querySelector('.notif-td-mod'),
+                scriptEl: tr.querySelector('.notif-td-script'),
+                lockBtn: tr.querySelector('.notif-lock-btn'),
+                seenBtn: tr.querySelector('.notif-seen-btn'),
+                entryEl: tr.querySelector('.notif-td-entry'),
+                ltpEl: tr.querySelector('[data-role="ltp"]'),
+                tgtsEl: tr.querySelector('.notif-td-tgts'),
+                slEl: tr.querySelector('.notif-td-sl'),
+                tgtPtsEl: tr.querySelector('.notif-td-tgtpts'),
+                pnlEl: tr.querySelector('[data-role="pnl"]'),
+                timeEl: tr.querySelector('[data-role="time"]'),
+                resEl: tr.querySelector('[data-role="res"]'),
+                chanceEl: tr.querySelector('[data-role="chance"]'),
+                selChk: tr.querySelector('.notif-sel-chk')
+            };
+
             const pinTd = tr.querySelector('.notif-td-pin');
-            const pinChk = tr.querySelector('.notif-pin-chk');
             if (pinTd) {
                 pinTd.addEventListener('click', ev => ev.stopPropagation());
                 pinTd.addEventListener('dblclick', ev => ev.stopPropagation());
             }
-            if (pinChk) {
-                pinChk.addEventListener('click', ev => ev.stopPropagation());
-                pinChk.addEventListener('change', ev => {
-                    setRecordPinned(rec, Boolean(ev.target.checked));
+            if (entryObj.lockBtn) {
+                entryObj.lockBtn.addEventListener('click', ev => {
+                    ev.stopPropagation();
+                    const cur = entryObj.rec;
+                    setRecordPinned(cur, !Boolean(cur.pinned));
+                });
+            }
+
+            const seenTd = tr.querySelector('.notif-td-seen');
+            if (seenTd) {
+                seenTd.addEventListener('click', ev => ev.stopPropagation());
+                seenTd.addEventListener('dblclick', ev => ev.stopPropagation());
+            }
+            if (entryObj.seenBtn) {
+                entryObj.seenBtn.addEventListener('click', ev => {
+                    ev.stopPropagation();
+                    const cur = entryObj.rec;
+                    setRecordSeen(cur, !isRecordSeen(cur));
                 });
             }
 
             const selTd = tr.querySelector('.notif-td-sel');
-            const selChk = tr.querySelector('.notif-sel-chk');
             if (selTd) {
                 selTd.addEventListener('click', ev => ev.stopPropagation());
                 selTd.addEventListener('dblclick', ev => ev.stopPropagation());
             }
-            if (selChk) {
-                selChk.addEventListener('change', ev => {
-                    if (ev.target.checked) state.selectedIds.add(rec.id);
-                    else state.selectedIds.delete(rec.id);
+            if (entryObj.selChk) {
+                entryObj.selChk.addEventListener('change', ev => {
+                    const cur = entryObj.rec;
+                    if (ev.target.checked) state.selectedIds.add(cur.id);
+                    else state.selectedIds.delete(cur.id);
                     tr.classList.toggle('is-selected', ev.target.checked);
                     syncSelectionControls();
                 });
             }
 
             tr.title = 'Double-click to open chart with this suggestion box';
-            tr.addEventListener('dblclick', () => openRowChartFullscreen(rec));
-            frag.appendChild(tr);
-            state.rowDomMap.set(rec.id, {
-                ltpEl: tr.querySelector('[data-role="ltp"]'),
-                pnlEl: tr.querySelector('[data-role="pnl"]'),
-                timeEl: tr.querySelector('[data-role="time"]'),
-                resEl: tr.querySelector('[data-role="res"]'),
-                chanceEl: tr.querySelector('[data-role="chance"]')
-            });
+            tr.addEventListener('dblclick', () => openRowChartFullscreen(entryObj.rec));
+            desiredTrs.push(tr);
+            nextDomMap.set(rec.id, entryObj);
         }
 
-        tbody.innerHTML = '';
-        tbody.appendChild(frag);
+        if (canPatchDom) {
+            const desiredSet = new Set(desiredTrs);
+            Array.from(tbody.children || []).forEach(child => {
+                if (!desiredSet.has(child)) child.remove();
+            });
+            let cursor = tbody.firstElementChild;
+            for (const tr of desiredTrs) {
+                if (tr === cursor) {
+                    cursor = cursor.nextElementSibling;
+                } else {
+                    tbody.insertBefore(tr, cursor);
+                }
+            }
+        } else {
+            const frag = document.createDocumentFragment();
+            desiredTrs.forEach(tr => frag.appendChild(tr));
+            tbody.innerHTML = '';
+            tbody.appendChild(frag);
+        }
+        state.rowDomMap = nextDomMap;
         syncSelectionControls();
 
         if (tfoot) {
@@ -2430,7 +2945,7 @@
             const cls = tTotals.net > 0 ? 'is-pos' : (tTotals.net < 0 ? 'is-neg' : '');
             tfoot.innerHTML = `
                 <tr class="notif-total-row">
-                    <td colspan="10" class="notif-total-label">
+                    <td colspan="11" class="notif-total-label">
                         Total Suggestions: <strong>${tTotals.count}</strong>
                         <span class="notif-tot-sep">·</span>
                         <span id="notif-total-profit-val" class="is-pos">Profit: ₹${tTotals.profit.toLocaleString('en-IN')}</span>
@@ -2472,6 +2987,13 @@
             confirmWrap.classList.add('hidden');
         }
 
+        const floatBar = document.getElementById('notif-floating-del-bar');
+        const floatCnt = document.getElementById('notif-floating-del-cnt');
+        const floatLbl = document.getElementById('notif-floating-sel-label');
+        if (floatCnt) floatCnt.textContent = String(selected);
+        if (floatLbl) floatLbl.innerHTML = `<strong>${selected}</strong> ${selected === 1 ? 'entry' : 'entries'} selected`;
+        if (floatBar) floatBar.classList.toggle('hidden', selected === 0 || state.activeView === 'tips_count');
+
         const mainChk = document.getElementById('notif-select-all-chk');
         if (mainChk && state.activeView !== 'notifications' && state.activeView !== 'tips_count') {
             mainChk.checked = total > 0 && selected === total;
@@ -2504,6 +3026,7 @@
             const targetEvents = list.filter(ev => state.selectedEventKeys.has(ev.eventKey));
             for (const ev of targetEvents) {
                 if (ev.recId) idsToDelete.add(String(ev.recId));
+                if (ev.sigId) idsToDelete.add(String(ev.sigId));
                 const sk = getScriptEntryKey(ev);
                 if (sk) seKeysToDelete.add(sk);
             }
@@ -2511,26 +3034,43 @@
         } else if (state.activeView !== 'tips_count') {
             const rows = getFilteredRows();
             const targetRows = rows.filter(r => state.selectedIds.has(r.id));
-            for (const r of targetRows) {
+            // Also include any selectedIds directly queued via API even if filter changed
+            for (const r of [...rows, ...state.entries, ...state.archive]) {
+                if (!r || !state.selectedIds.has(r.id)) continue;
                 if (r.id) idsToDelete.add(String(r.id));
+                if (r.sigId) idsToDelete.add(String(r.sigId));
                 const sk = getScriptEntryKey(r);
                 if (sk) seKeysToDelete.add(sk);
             }
+            state.selectedIds.forEach(sid => { if (sid) idsToDelete.add(String(sid)); });
             state.selectedIds.clear();
         }
 
         if (idsToDelete.size === 0 && seKeysToDelete.size === 0) return 0;
 
-        idsToDelete.forEach(id => state.deletedIds.add(id));
-        seKeysToDelete.forEach(sk => state.deletedSeKeys.add(sk));
+        idsToDelete.forEach(id => {
+            state.deletedIds.add(id);
+            state.pinnedIds.delete(id);
+            state.lockedRecordsMap.delete(id);
+        });
+        seKeysToDelete.forEach(sk => {
+            state.deletedSeKeys.add(sk);
+            state.pinnedSeKeys.delete(sk);
+        });
 
         const matchesDelete = item => {
             if (!item) return false;
             const id = String(item.id || item.recId || '');
+            const sigId = String(item.sigId || '');
             if (id && idsToDelete.has(id)) return true;
+            if (sigId && idsToDelete.has(sigId)) return true;
             const sk = getScriptEntryKey(item);
             return Boolean(sk && seKeysToDelete.has(sk));
         };
+
+        for (const [lk, lv] of state.lockedRecordsMap.entries()) {
+            if (matchesDelete(lv)) state.lockedRecordsMap.delete(lk);
+        }
 
         const beforeTotal = state.entries.length + state.archive.length + state.notifEvents.length;
         state.entries = state.entries.filter(r => !matchesDelete(r));
@@ -2545,22 +3085,64 @@
             }
         });
 
-        // Also purge matching records from persisted AI DIGITAL master ledger so they never reappear
+        // Also purge matching records from persisted AI DIGITAL / AIO ledgers so they never reappear
         try {
-            const aidKey = 'rf_ai_digital_master_ledger_v2';
-            const rawAid = localStorage.getItem(aidKey);
-            if (rawAid) {
+            const aidKeys = [
+                'rf_ai_digital_master_ledger_v2',
+                'rf_ai_digital_master_ledger_v1',
+                'rf_ai_digital_ledger_v1'
+            ];
+            for (const aidKey of aidKeys) {
+                const rawAid = localStorage.getItem(aidKey);
+                if (!rawAid) continue;
                 const parsed = JSON.parse(rawAid);
                 if (Array.isArray(parsed)) {
                     const filtered = parsed.filter(item => {
                         if (!item) return false;
                         const sk = getScriptEntryKey({ symbol: item.scriptCode || item.symbol, entry: item.entry });
                         const srcRaw = String(item.source || '').toLowerCase();
-                        const aidId = `aid_${srcRaw || 'ai'}_${item.id || item.sigId || ''}`;
-                        return !idsToDelete.has(aidId) && !(sk && seKeysToDelete.has(sk));
+                        const itemId = String(item.id || item.sigId || '');
+                        const aidId = `aid_${srcRaw || 'ai'}_${itemId}`;
+                        return !idsToDelete.has(aidId) && !idsToDelete.has(itemId) && !(sk && seKeysToDelete.has(sk));
                     });
                     if (filtered.length !== parsed.length) {
-                        localStorage.setItem(aidKey, JSON.stringify(filtered));
+                        safeSetStorageJson(aidKey, filtered);
+                    }
+                }
+            }
+        } catch (_) {}
+
+        try {
+            for (let i = 0; i < localStorage.length; i++) {
+                const k = localStorage.key(i);
+                if (!k) continue;
+                if (k.startsWith('rf_aio_locked_signals_v6_') || k === 'rf_aio_master_signal_log_v1' || k === 'rf_aio_signal_log_v1') {
+                    const rawAio = localStorage.getItem(k);
+                    if (!rawAio) continue;
+                    const parsed = JSON.parse(rawAio);
+                    if (Array.isArray(parsed)) {
+                        const filtered = parsed.filter(item => {
+                            if (!item) return false;
+                            const rawId = String(item.id || '');
+                            const aioId = `aio_${rawId}`;
+                            const sk = getScriptEntryKey({ symbol: item.symbolCode || item.symbol, entry: item.entry });
+                            return !idsToDelete.has(rawId) && !idsToDelete.has(aioId) && !(sk && seKeysToDelete.has(sk));
+                        });
+                        if (filtered.length !== parsed.length) safeSetStorageJson(k, filtered);
+                    } else if (parsed && typeof parsed === 'object') {
+                        let changed = false;
+                        Object.keys(parsed).forEach(pk => {
+                            const item = parsed[pk];
+                            if (!item) return;
+                            const rawId = String(item.id || pk || '');
+                            const aioId = `aio_${rawId}`;
+                            const sk = getScriptEntryKey({ symbol: item.symbolCode || item.symbol, entry: item.entry });
+                            if (idsToDelete.has(rawId) || idsToDelete.has(aioId) || (sk && seKeysToDelete.has(sk))) {
+                                delete parsed[pk];
+                                changed = true;
+                            }
+                        });
+                        if (changed) safeSetStorageJson(k, parsed);
                     }
                 }
             }
@@ -2676,17 +3258,13 @@
 
         const delBtn = document.getElementById('notif-delete-selected-btn');
         const confirmWrap = document.getElementById('notif-delete-confirm-wrap');
-        const confirmText = document.getElementById('notif-delete-confirm-text');
         const confirmYes = document.getElementById('notif-delete-confirm-yes');
         const confirmNo = document.getElementById('notif-delete-confirm-no');
 
         if (delBtn && !delBtn.dataset.bound) {
             delBtn.dataset.bound = '1';
             delBtn.addEventListener('click', () => {
-                const { selected } = getActiveSelectableCount();
-                if (selected <= 0) return;
-                if (confirmText) confirmText.textContent = `Permanently delete ${selected} ${selected === 1 ? 'entry' : 'entries'}?`;
-                if (confirmWrap) confirmWrap.classList.remove('hidden');
+                permanentlyDeleteSelected();
             });
         }
         if (confirmYes && !confirmYes.dataset.bound) {
@@ -2699,6 +3277,23 @@
             confirmNo.dataset.bound = '1';
             confirmNo.addEventListener('click', () => {
                 if (confirmWrap) confirmWrap.classList.add('hidden');
+            });
+        }
+
+        const floatDelBtn = document.getElementById('notif-floating-del-btn');
+        if (floatDelBtn && !floatDelBtn.dataset.bound) {
+            floatDelBtn.dataset.bound = '1';
+            floatDelBtn.addEventListener('click', () => {
+                permanentlyDeleteSelected();
+            });
+        }
+        const floatClearBtn = document.getElementById('notif-floating-clear-btn');
+        if (floatClearBtn && !floatClearBtn.dataset.bound) {
+            floatClearBtn.dataset.bound = '1';
+            floatClearBtn.addEventListener('click', () => {
+                state.selectedIds.clear();
+                state.selectedEventKeys.clear();
+                renderTable();
             });
         }
 
@@ -2722,13 +3317,7 @@
         if (mobDelBtn && !mobDelBtn.dataset.bound) {
             mobDelBtn.dataset.bound = '1';
             mobDelBtn.addEventListener('click', () => {
-                const { selected } = getActiveSelectableCount();
-                if (selected <= 0) return;
-                if (confirmText) confirmText.textContent = `Permanently delete ${selected} ${selected === 1 ? 'entry' : 'entries'}?`;
-                if (confirmWrap) {
-                    confirmWrap.classList.remove('hidden');
-                    confirmWrap.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-                }
+                permanentlyDeleteSelected();
             });
         }
 
@@ -2843,6 +3432,29 @@
         scanCandleChartBasicSignals,
         setFullscreen,
         setRecordPinned,
+        setRecordLocked: setRecordPinned,
+        isRecordLocked: isPinnedRecord,
+        getLockedRecords: () => Array.from(state.lockedRecordsMap.values()),
+        setRecordSeen,
+        isRecordSeen,
+        isRecordUnseen,
+        isDeletedRecord,
+        setRecordSelected: (id, checked = true) => {
+            if (!id) return;
+            if (checked) state.selectedIds.add(String(id));
+            else state.selectedIds.delete(String(id));
+            syncSelectionControls();
+        },
+        setEventSelected: (eventKey, checked = true) => {
+            if (!eventKey) return;
+            if (checked) state.selectedEventKeys.add(String(eventKey));
+            else state.selectedEventKeys.delete(String(eventKey));
+            syncSelectionControls();
+        },
+        setActiveView: view => {
+            state.activeView = view || 'main';
+        },
+        permanentlyDeleteSelected,
         reconcileOptionResultFromPrices,
         ingestOptionBatchQuotes,
         applyOptionBatchQuoteToRecord,

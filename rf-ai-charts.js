@@ -4443,8 +4443,21 @@
         try {
             const now = Date.now();
             const maxAgeMs = 100 * 24 * 60 * 60 * 1000;
+            const isDelFn = typeof window !== 'undefined' && window.RfNotifHub && typeof window.RfNotifHub.isDeletedRecord === 'function'
+                ? window.RfNotifHub.isDeletedRecord
+                : null;
             const valid = (Array.isArray(items) ? items : [])
-                .filter(item => item && !String(item.id || '').startsWith('seed_aid_') && (now - parseEntryTimestamp(item) <= maxAgeMs));
+                .filter(item => {
+                    if (!item || String(item.id || '').startsWith('seed_aid_') || (now - parseEntryTimestamp(item) > maxAgeMs)) return false;
+                    if (isDelFn) {
+                        const srcRaw = String(item.source || '').toLowerCase();
+                        const aidId = `aid_${srcRaw || 'ai'}_${item.id || item.sigId || ''}`;
+                        if (isDelFn({ id: aidId, sigId: item.sigId || item.id, symbol: item.scriptCode || item.symbol, entry: item.entry })) {
+                            return false;
+                        }
+                    }
+                    return true;
+                });
             valid.sort((a, b) => parseEntryTimestamp(b) - parseEntryTimestamp(a));
             localStorage.setItem(AID_LIST_STORAGE_KEY, JSON.stringify(valid.slice(0, 3000)));
             if (typeof window.syncAidLedgerToNotifHub === 'function') {
