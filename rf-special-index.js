@@ -9,6 +9,8 @@
     const STORAGE_KEY = 'rf_special_index_signals_v1';
     const SCAN_INTERVAL_MS = 15000;
     const MAX_HISTORY = 80;
+    const MIN_CONFLUENCE_SCORE = 85;
+    const COOLDOWN_MS = 15 * 60 * 1000;
 
     const state = {
         scanning: false,
@@ -107,21 +109,78 @@
         return out;
     }
 
+    function canonicalIdxBase(raw) {
+        const s = String(raw || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+        if (s === 'NIFTY50' || s === 'NIFTY' || s === 'NSEI') return 'NIFTY';
+        if (s === 'BANKNIFTY' || s === 'NSEBANK') return 'BANKNIFTY';
+        if (s === 'SENSEX' || s === 'BSESN') return 'SENSEX';
+        return s;
+    }
+
+    function canEmitSpecialSignal(sig, nowMs = Date.now()) {
+        if (!sig) return false;
+        const score = Number(sig.confluenceScore ?? sig.chancePct ?? 0);
+        if (!Number.isFinite(score) || score < MIN_CONFLUENCE_SCORE) return false;
+        const sigBase = canonicalIdxBase(sig.symbolBase || sig.symbol || sig.indexId);
+        const sigStrike = String(sig.strike || '--').trim();
+        const sigTs = Number(sig.createdMs) || nowMs;
+
+        // 1. Check local Special Index history cooldown (15 min)
+        for (const h of state.history) {
+            if (!h) continue;
+            const hBase = canonicalIdxBase(h.symbolBase || h.symbol || h.indexId);
+            const hStrike = String(h.strike || '--').trim();
+            const sameIdx = sigBase && hBase && sigBase === hBase;
+            const sameStrike = sameIdx && sigStrike !== '--' && hStrike === sigStrike;
+            if ((sameIdx || sameStrike) && Math.abs(sigTs - (Number(h.createdMs) || 0)) < COOLDOWN_MS) {
+                return false;
+            }
+        }
+
+        // 2. Check Master Notification Hub for OPEN active trade lock or 15-min cooldown
+        try {
+            const hub = window.RfNotifHub;
+            if (hub && typeof hub.getEntries === 'function') {
+                const entries = hub.getEntries() || [];
+                for (const r of entries) {
+                    if (!r) continue;
+                    const rBase = canonicalIdxBase(r.symbolBase || r.symbol);
+                    if (!sigBase || rBase !== sigBase) continue;
+                    if (String(r.status || 'OPEN').toUpperCase() === 'OPEN') {
+                        return false;
+                    }
+                    if (Math.abs(sigTs - (Number(r.createdMs) || 0)) < COOLDOWN_MS) {
+                        return false;
+                    }
+                }
+                const archive = (typeof hub.getArchive === 'function' ? hub.getArchive() : []) || [];
+                for (const r of archive) {
+                    if (!r) continue;
+                    const rBase = canonicalIdxBase(r.symbolBase || r.symbol);
+                    if (!sigBase || rBase !== sigBase) continue;
+                    if (Math.abs(sigTs - (Number(r.createdMs) || 0)) < COOLDOWN_MS) {
+                        return false;
+                    }
+                }
+            }
+        } catch (_) {}
+
+        return true;
+    }
+
     function pushSignalToMasterAndAlerts(sig) {
         if (!sig) return false;
         const dedupKey = String(sig.id);
         if (state.emittedKeys.has(dedupKey)) return false;
+        if (!canEmitSpecialSignal(sig, Date.now())) return false;
 
-        state.emittedKeys.add(dedupKey);
-        state.history.unshift(sig);
-        if (state.history.length > MAX_HISTORY) state.history.length = MAX_HISTORY;
-        saveHistory();
-
+        const score = Math.round(Number(sig.confluenceScore ?? sig.chancePct ?? 0));
         // Sync seamlessly into Regular Master Table & Notification Tab with glowing gold ★ SPECIAL INDEX badge
         // Uses existing moduleId='ai_charts' so all 4 existing modules & columns stay 100% untouched.
+        let pushedRecord = null;
         try {
             if (window.RfNotifHub && typeof window.RfNotifHub.upsertSignal === 'function') {
-                window.RfNotifHub.upsertSignal({
+                pushedRecord = window.RfNotifHub.upsertSignal({
                     id: sig.id,
                     moduleId: 'ai_charts',
                     symbol: sig.symbol,
@@ -137,8 +196,9 @@
                     target1: sig.target1,
                     target2: sig.target2,
                     sl: sig.sl,
-                    chancePct: sig.confluenceScore,
-                    confluenceScore: sig.confluenceScore,
+                    chancePct: score,
+                    confluenceScore: score,
+                    signalStrengthPct: score,
                     status: 'OPEN',
                     interval: '5m',
                     signalTimeSec: sig.signalTimeSec,
@@ -149,6 +209,16 @@
                 });
             }
         } catch (_) {}
+
+        // If Notification Hub rejected it via active-trade lock, cooldown, or < 85% filter, do not log or relay
+        if (window.RfNotifHub && typeof window.RfNotifHub.upsertSignal === 'function' && !pushedRecord) {
+            return false;
+        }
+
+        state.emittedKeys.add(dedupKey);
+        state.history.unshift(sig);
+        if (state.history.length > MAX_HISTORY) state.history.length = MAX_HISTORY;
+        saveHistory();
 
         // Trigger existing Push / Telegram alert relay if configured
         try {
@@ -242,7 +312,7 @@
                         <i class="fa-solid fa-star"></i> ★ SPECIAL INDEX ${escapeHtml(r.direction)} (${escapeHtml(r.signal.optionType)}) ACTIVE — ${r.score}% CONFLUENCE
                    </div>`
                 : `<div class="spi-signal-wait">
-                        Strict Filter: Signal fires ONLY at <strong>≥ 90%</strong> with ADX &gt; 25 &amp; RSI Momentum
+                        Strict Filter: Signal fires ONLY at <strong>≥ 85%</strong> on confirmed 5m candle close with ADX &gt; 25 &amp; RSI Momentum
                    </div>`;
 
             return `
@@ -289,7 +359,7 @@
         if (!tbody) return;
 
         if (state.history.length === 0) {
-            tbody.innerHTML = `<tr><td colspan="10" class="spi-empty-row">No ≥ 90% Special Index signals triggered yet. The scanner monitors SENSEX, NIFTY 50 &amp; BANK NIFTY every 15s and automatically pushes qualifying setups to the Master Table &amp; Notification Tab.</td></tr>`;
+            tbody.innerHTML = `<tr><td colspan="10" class="spi-empty-row">No ≥ 85% Special Index signals triggered yet. The scanner monitors SENSEX, NIFTY 50 &amp; BANK NIFTY on confirmed 5m candle closes and pushes qualifying setups to the Master Table &amp; Notification Tab.</td></tr>`;
             return;
         }
 

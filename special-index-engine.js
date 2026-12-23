@@ -504,6 +504,18 @@
         };
     }
 
+    function selectConfirmedClosedCandles(rawCandles, nowMs, barIntervalSec = 300) {
+        if (!Array.isArray(rawCandles) || rawCandles.length < 2) return rawCandles || [];
+        const last = rawCandles[rawCandles.length - 1];
+        const lastStartMs = Number(last?.time) * 1000;
+        const lastCloseMs = lastStartMs + barIntervalSec * 1000;
+        // Drop the trailing candle ONLY when it is actively forming right now (prevent mid-candle tick noise)
+        if (Number.isFinite(lastStartMs) && nowMs >= lastStartMs && nowMs < lastCloseMs) {
+            return rawCandles.slice(0, -1);
+        }
+        return rawCandles;
+    }
+
     function analyzeIndexConfluence(input) {
         const meta = INDEX_BY_ID[String(input?.indexId || 'NIFTY').toUpperCase()] || SPECIAL_INDICES[1];
         const candles = normalizeCandles(input?.candles || []);
@@ -511,6 +523,13 @@
         const nowMs = Number(input?.nowMs) || Date.now();
         const expiryIso = optionChain?.expiry || input?.expiryIso || '';
         const session = evaluateIstSession(nowMs, expiryIso);
+        const closedCandles = selectConfirmedClosedCandles(candles, nowMs, 300);
+        const evalCandles = closedCandles.length >= 35 ? closedCandles : candles;
+        const confirmedClosedCandle = closedCandles.length !== candles.length || (() => {
+            if (!candles.length) return false;
+            const lastMs = Number(candles[candles.length - 1]?.time) * 1000;
+            return !Number.isFinite(lastMs) || nowMs >= lastMs + 300 * 1000 || nowMs < lastMs;
+        })();
 
         if (candles.length < 35) {
             const spot = Number(optionChain?.spotPrice || candles[candles.length - 1]?.close || 0);
@@ -531,21 +550,21 @@
             };
         }
 
-        const closes = candles.map(c => c.close);
-        const n = candles.length;
-        const last = candles[n - 1];
+        const closes = evalCandles.map(c => c.close);
+        const n = evalCandles.length;
+        const last = evalCandles[n - 1];
         const spot = Number(optionChain?.spotPrice) > 0 ? Number(optionChain.spotPrice) : last.close;
 
         const ema9Arr = computeEmaSeries(closes, 9);
         const ema21Arr = computeEmaSeries(closes, 21);
         const rsiArr = computeRsiSeries(closes, 14);
-        const atrArr = computeAtrSeries(candles, 14);
-        const { adx: adxArr, plusDi: pdiArr, minusDi: mdiArr } = computeAdxSeries(candles, 14);
+        const atrArr = computeAtrSeries(evalCandles, 14);
+        const { adx: adxArr, plusDi: pdiArr, minusDi: mdiArr } = computeAdxSeries(evalCandles, 14);
         const { histLine } = computeMacd(closes, 12, 26, 9);
-        const { dir: stDirArr, line: stLineArr } = computeSuperTrend(candles, 10, 2);
-        const cpr = computeDailyCprAndPdhPdl(candles);
-        const vwap = computeSessionVwap(candles);
-        const rvolInfo = computeRvol(candles, 20);
+        const { dir: stDirArr, line: stLineArr } = computeSuperTrend(evalCandles, 10, 2);
+        const cpr = computeDailyCprAndPdhPdl(evalCandles);
+        const vwap = computeSessionVwap(evalCandles);
+        const rvolInfo = computeRvol(evalCandles, 20);
 
         const ema9 = ema9Arr[n - 1] ?? spot;
         const ema21 = ema21Arr[n - 1] ?? spot;
@@ -615,7 +634,7 @@
         const direction = bullScore > bearScore ? 'CALL' : (bearScore > bullScore ? 'PUT' : 'NEUTRAL');
         const score = Math.max(bullScore, bearScore);
 
-        const swingSlice = candles.slice(Math.max(0, n - 6));
+        const swingSlice = evalCandles.slice(Math.max(0, n - 6));
         const recentSwingLow = Math.min(...swingSlice.map(c => c.low));
         const recentSwingHigh = Math.max(...swingSlice.map(c => c.high));
 
@@ -697,9 +716,12 @@
             recentSwingHigh
         });
 
-        // STRICT >= 90% CONFLUENCE GATE (+ strict ADX > 25 & RSI momentum zone)
-        const strictCallQualified = direction === 'CALL' && bullScore >= 90 && adxBull && rsiBull;
-        const strictPutQualified = direction === 'PUT' && bearScore >= 90 && adxBear && rsiBear;
+        // STRICT >= 85% CONFLUENCE GATE ON CONFIRMED 5M CANDLE CLOSE
+        // Requires CPR + VWAP + 9/21 EMA + SuperTrend + ADX > 25 + RVOL >= 1.8x + RSI momentum zone
+        const coreBullPass = cprBull && vwapBull && emaBull && stBull && adxBull && rvolPass && rsiBull;
+        const coreBearPass = cprBear && vwapBear && emaBear && stBear && adxBear && rvolPass && rsiBear;
+        const strictCallQualified = confirmedClosedCandle && direction === 'CALL' && bullScore >= 85 && coreBullPass;
+        const strictPutQualified = confirmedClosedCandle && direction === 'PUT' && bearScore >= 85 && coreBearPass;
         const signal = (strictCallQualified || strictPutQualified)
             ? {
                 id: `spidx_${meta.id}_${sideForLevels}_${levels.atmStrike}_${last.time}`,
@@ -731,6 +753,8 @@
                 atr14: round2(atr14),
                 interval: '5m',
                 signalTimeSec: last.time,
+                candleTimeSec: last.time,
+                confirmedClosedCandle: true,
                 createdMs: nowMs,
                 isSpecialIndex: true,
                 specialTag: '★ SPECIAL INDEX',
@@ -742,6 +766,8 @@
             indexId: meta.id,
             meta,
             ready: true,
+            confirmedClosedCandle,
+            candleTimeSec: last.time,
             spot: round2(spot),
             score,
             bullScore,
@@ -784,6 +810,7 @@
         computeRvol,
         evaluateIstSession,
         selectAtmStrike,
+        selectConfirmedClosedCandles,
         computePrecisionLevels,
         analyzeIndexConfluence
     };

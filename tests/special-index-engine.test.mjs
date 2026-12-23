@@ -142,3 +142,19 @@ test('IST session window highlights 9:25-11:30 AM and 1:30-3:00 PM as prime high
     assert.equal(afternoon.isHighMomentum, true);
     assert.equal(expiry.isExpiryDay, true);
 });
+
+test('Confirmed 5m candle-close filter drops actively forming live candle to avoid mid-candle tick spam', () => {
+    const candles = buildTrendingCandles('BULL');
+    const lastBar = candles[candles.length - 1];
+    // Simulate clock 90 seconds into the forming trailing 5m candle
+    const midCandleMs = (lastBar.time + 90) * 1000;
+    const closedOnly = Engine.selectConfirmedClosedCandles(candles, midCandleMs, 300);
+    assert.equal(closedOnly.length, candles.length - 1);
+    assert.equal(closedOnly[closedOnly.length - 1].time, candles[candles.length - 2].time);
+
+    // After the 5m candle closes, it is included as a confirmed closed bar
+    const afterCloseMs = (lastBar.time + 305) * 1000;
+    const afterClose = Engine.selectConfirmedClosedCandles(candles, afterCloseMs, 300);
+    assert.equal(afterClose.length, candles.length);
+});
+

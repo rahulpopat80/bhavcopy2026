@@ -987,18 +987,19 @@ test('Batched ledger sync avoids localStorage write storms and skips unchanged l
         id: `batch_${i}`,
         sigId: `sig_batch_${i}`,
         source: i % 2 === 0 ? 'ai_digital' : 'ai_charts',
-        symbol: 'NIFTY',
-        scriptCode: 'NIFTY',
-        contractLabel: `NIFTY 25500 CE #${i}`,
+        symbol: `SYM${i}`,
+        scriptCode: `SYM${i}`,
+        contractLabel: `SYM${i} 1000 CE`,
         direction: 'BUY',
         optType: 'CE',
-        optStrike: 25500 + i * 50,
+        optStrike: 1000 + i * 50,
         expiryTag: '29DEC2026',
         entry: 100 + i,
         liveLtp: 102 + i,
         tgt1: 120 + i,
         tgt2: 140 + i,
         sl: 85 + i,
+        possibilityPct: 88,
         status: 'OPEN',
         timestamp: Date.now() - i * 1000
     }));
@@ -1029,6 +1030,7 @@ test('Batched ledger sync avoids localStorage write storms and skips unchanged l
         target1: 290,
         target2: 330,
         sl: 220,
+        chancePct: 91,
         status: 'OPEN',
         timestampMs: Date.now()
     });
@@ -1036,5 +1038,172 @@ test('Batched ledger sync avoids localStorage write storms and skips unchanged l
     assert.equal(sandbox.RfNotifHub.getEntries().some(r => r.id === 'instant_tip_1'), true);
 });
 
+test('Anti-spam Active Trade Lock blocks 15+ duplicate ticks for same Strike/Index and locks single Entry/T1/T2/SL', () => {
+    const { hub } = createNotifHubSandbox(new Map());
+    const baseMs = Date.now() - 20 * 60 * 1000;
 
+    // Valid >= 85% Special Index setup
+    const first = hub.upsertSignal({
+        id: 'sensex_lock_1',
+        module: 'AI CHARTS',
+        symbol: 'SENSEX',
+        side: 'CALL',
+        strike: '83000',
+        expiryTag: '24DEC2026',
+        entry: 280.00,
+        liveLtp: 280.00,
+        target1: 350.00,
+        target2: 430.00,
+        sl: 245,
+        chancePct: 92,
+        confluenceScore: 92,
+        isSpecialIndex: true,
+        specialTag: '★ SPECIAL INDEX',
+        createdMs: baseMs
+    });
+    assert.ok(first);
+    assert.equal(first.chancePct, 92, 'Must preserve verified >= 85% confluence score instead of dropping to entry progress ratio');
 
+    // Simulate 15 duplicate tick entries at slightly different prices within 2 minutes
+    for (let i = 1; i <= 15; i++) {
+        hub.upsertSignal({
+            id: `sensex_spam_${i}`,
+            module: 'AI CHARTS',
+            symbol: 'SENSEX',
+            side: 'CALL',
+            strike: '83000',
+            expiryTag: '24DEC2026',
+            entry: 280.00 + i * 2.5,
+            liveLtp: 280.00 + i * 2.5,
+            target1: 360.00 + i * 2,
+            target2: 440.00 + i * 2,
+            sl: 250 + i,
+            chancePct: 90,
+            createdMs: baseMs + i * 8000
+        });
+    }
+
+    // Even a shifted strike on the same OPEN index within 15 min must be blocked
+    const shiftedBlocked = hub.upsertSignal({
+        id: 'sensex_shifted_83100',
+        module: 'AI CHARTS',
+        symbol: 'SENSEX',
+        side: 'CALL',
+        strike: '83100',
+        expiryTag: '24DEC2026',
+        entry: 230.00,
+        liveLtp: 230.00,
+        target1: 295.00,
+        target2: 375.00,
+        sl: 195,
+        chancePct: 91,
+        createdMs: baseMs + 180000
+    });
+    assert.equal(shiftedBlocked, null, 'Shifted strike on same OPEN index must be blocked');
+
+    const sensexRows = hub.getEntries().filter(r => r.symbolBase.includes('SENSEX'));
+    assert.equal(sensexRows.length, 1, 'Expected strictly 1 locked row for SENSEX 83000 CE');
+    assert.equal(sensexRows[0].entry, 280.00, 'Locked Entry Price must never shift on duplicate tick entries');
+    assert.equal(sensexRows[0].target1, 350.00, 'Locked Target 1 must stay fixed');
+    assert.equal(sensexRows[0].target2, 430.00, 'Locked Target 2 must stay fixed');
+    assert.equal(sensexRows[0].sl, 245, 'Locked Stop Loss must stay fixed');
+});
+
+test('Weak signals below 85% CHANCE % are strictly blocked and discarded; settled trade allows new >= 85% setup after 15m cooldown', () => {
+    const { hub } = createNotifHubSandbox(new Map());
+    const t0 = Date.now() - 30 * 60 * 1000;
+
+    for (const weakPct of [25, 48, 63, 74, 84]) {
+        const res = hub.upsertSignal({
+            id: `weak_${weakPct}`,
+            module: 'AI CHARTS',
+            symbol: 'NIFTY50',
+            side: 'CALL',
+            strike: '25500',
+            expiryTag: '29DEC2026',
+            entry: 150,
+            liveLtp: 150,
+            target1: 210,
+            target2: 280,
+            sl: 120,
+            chancePct: weakPct,
+            isSpecialIndex: weakPct === 63,
+            createdMs: t0
+        });
+        assert.equal(res, null, `Expected weak ${weakPct}% signal to be blocked`);
+    }
+    assert.equal(hub.getEntries().length, 0);
+
+    // Valid >= 85% trade enters cleanly
+    const valid1 = hub.upsertSignal({
+        id: 'nifty_valid_1',
+        module: 'AI CHARTS',
+        symbol: 'NIFTY50',
+        side: 'CALL',
+        strike: '25500',
+        expiryTag: '29DEC2026',
+        entry: 150,
+        liveLtp: 150,
+        target1: 210,
+        target2: 280,
+        sl: 120,
+        chancePct: 88,
+        createdMs: t0
+    });
+    assert.ok(valid1);
+
+    // Settle it via Target 2 Hit
+    hub.upsertSignal({
+        id: 'nifty_valid_1',
+        module: 'AI CHARTS',
+        symbol: 'NIFTY50',
+        side: 'CALL',
+        strike: '25500',
+        expiryTag: '29DEC2026',
+        entry: 150,
+        liveLtp: 285,
+        target1: 210,
+        target2: 280,
+        sl: 120,
+        status: 'TGT_2_HIT',
+        optOutcomeConfirmed: true,
+        isLiveOcLtp: true,
+        optPeakLtp: 285
+    });
+
+    // Within 15-minute cooldown -> MUST be blocked (including NIFTY alias vs NIFTY50)
+    const tooSoon = hub.upsertSignal({
+        id: 'nifty_too_soon',
+        module: 'AI DIGITAL',
+        symbol: 'NIFTY',
+        side: 'CALL',
+        strike: '25550',
+        expiryTag: '29DEC2026',
+        entry: 140,
+        liveLtp: 140,
+        target1: 200,
+        target2: 270,
+        sl: 110,
+        chancePct: 90,
+        createdMs: t0 + 5 * 60 * 1000
+    });
+    assert.equal(tooSoon, null, 'Re-entry within 15-min cooldown must be blocked');
+
+    // After 15-minute cooldown & previous trade settled -> ALLOWED cleanly
+    const afterCooldown = hub.upsertSignal({
+        id: 'nifty_after_cooldown',
+        module: 'AI CHARTS',
+        symbol: 'NIFTY',
+        side: 'CALL',
+        strike: '25600',
+        expiryTag: '29DEC2026',
+        entry: 145,
+        liveLtp: 145,
+        target1: 205,
+        target2: 275,
+        sl: 115,
+        chancePct: 91,
+        createdMs: t0 + 16 * 60 * 1000
+    });
+    assert.ok(afterCooldown, 'New >= 85% signal after settlement + 15m cooldown must be allowed');
+});

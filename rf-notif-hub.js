@@ -521,6 +521,57 @@
         return m[1] === nowParts[0] && m[2] === nowParts[1] && m[3] === nowParts[2];
     }
 
+    const SIGNAL_COOLDOWN_MS = 15 * 60 * 1000;
+    const MIN_SIGNAL_CHANCE_PCT = 85;
+
+    function normalizeCanonicalIndexBase(raw) {
+        const base = cleanBaseScript(raw);
+        if (base === 'NIFTY50' || base === 'NIFTY' || base === 'NSEI') return 'NIFTY';
+        if (base === 'BANKNIFTY' || base === 'NSEBANK') return 'BANKNIFTY';
+        if (base === 'SENSEX' || base === 'BSESN') return 'SENSEX';
+        return base;
+    }
+
+    function isSameActiveStrikeRecord(a, b) {
+        if (!a || !b) return false;
+        const baseA = normalizeCanonicalIndexBase(a.symbolBase || a.symbol || a.scriptName);
+        const baseB = normalizeCanonicalIndexBase(b.symbolBase || b.symbol || b.scriptName);
+        if (!baseA || !baseB || baseA !== baseB) return false;
+        const strikeA = String(a.strike || '--').trim();
+        const strikeB = String(b.strike || '--').trim();
+        const sideA = String(a.side || '').toUpperCase();
+        const sideB = String(b.side || '').toUpperCase();
+        return strikeA !== '--' && strikeA === strikeB && sideA && sideA === sideB;
+    }
+
+    function findActiveOrCooldownConflict(rec) {
+        if (!rec) return null;
+        const recBase = normalizeCanonicalIndexBase(rec.symbolBase || rec.symbol || rec.scriptName);
+        if (!recBase) return null;
+        const recMs = Number(rec.createdMs) || Date.now();
+
+        for (const r of state.entries) {
+            if (!r || isDeletedRecord(r)) continue;
+            const rBase = normalizeCanonicalIndexBase(r.symbolBase || r.symbol || r.scriptName);
+            if (rBase !== recBase) continue;
+            if (r.status === 'OPEN') {
+                return { kind: isSameActiveStrikeRecord(r, rec) ? 'ACTIVE_SAME_STRIKE' : 'ACTIVE_SAME_INDEX', existing: r };
+            }
+            if (Math.abs(recMs - (Number(r.createdMs) || 0)) < SIGNAL_COOLDOWN_MS) {
+                return { kind: 'COOLDOWN_SAME_INDEX', existing: r };
+            }
+        }
+        for (const r of state.archive) {
+            if (!r || isDeletedRecord(r)) continue;
+            const rBase = normalizeCanonicalIndexBase(r.symbolBase || r.symbol || r.scriptName);
+            if (rBase !== recBase) continue;
+            if (Math.abs(recMs - (Number(r.createdMs) || 0)) < SIGNAL_COOLDOWN_MS) {
+                return { kind: 'COOLDOWN_SAME_INDEX', existing: r };
+            }
+        }
+        return null;
+    }
+
     function getDedupKey(item) {
         const modId = normalizeModuleId(item.moduleId || item.module);
         const base = cleanBaseScript(item.symbolBase || item.symbol || item.scriptName);
@@ -1270,6 +1321,9 @@
             rec.chancePct = 100;
         } else if (rec.status === 'SL_HIT') {
             rec.chancePct = 0;
+        } else if (Number(rec.signalStrengthPct) >= MIN_SIGNAL_CHANCE_PCT) {
+            // Preserve verified >= 85% technical confluence score instead of overwriting with entry progress ratio
+            rec.chancePct = Math.min(99, Math.round(Number(rec.signalStrengthPct)));
         } else if (entry > 0 && ltp > 0) {
             rec.chancePct = computeOpenChancePct(rec);
         }
@@ -1331,7 +1385,9 @@
             sl,
             status,
             resultText: statusDisplayText(status),
-            chancePct: Number.isFinite(Number(raw.chancePct ?? raw.possibilityPct)) ? Math.round(Number(raw.chancePct ?? raw.possibilityPct)) : 70,
+            chancePct: Number.isFinite(Number(raw.chancePct ?? raw.possibilityPct ?? raw.confluenceScore ?? raw.strengthScore)) ? Math.round(Number(raw.chancePct ?? raw.possibilityPct ?? raw.confluenceScore ?? raw.strengthScore)) : 70,
+            signalStrengthPct: Number.isFinite(Number(raw.signalStrengthPct ?? raw.confluenceScore ?? raw.strengthScore ?? raw.chancePct ?? raw.possibilityPct)) ? Math.max(0, Math.min(100, Math.round(Number(raw.signalStrengthPct ?? raw.confluenceScore ?? raw.strengthScore ?? raw.chancePct ?? raw.possibilityPct)))) : 0,
+            confluenceScore: Number.isFinite(Number(raw.confluenceScore)) ? Math.round(Number(raw.confluenceScore)) : 0,
             pinned: Boolean(raw.pinned) || isPinnedKey(id, `${parsed.base}::${entry.toFixed(1)}`, raw.sigId),
             lockedAtMs: Number(raw.lockedAtMs) || 0,
             seen: initialSeen,
@@ -1413,7 +1469,13 @@
             if (tsField === 'createdMs') {
                 const mk = getDedupKey(item);
                 const prevSameMk = byModKey.get(mk);
-                if (prevSameMk && item.strike !== '--' && prevSameMk.strike !== '--' && Math.abs((Number(prevSameMk.entry) || 0) - (Number(item.entry) || 0)) <= 1.0) {
+                const isSameOpenStrikeSpam = Boolean(
+                    prevSameMk &&
+                    prevSameMk.status === 'OPEN' &&
+                    item.status === 'OPEN' &&
+                    isSameActiveStrikeRecord(prevSameMk, item)
+                );
+                if (prevSameMk && (isSameOpenStrikeSpam || (item.strike !== '--' && prevSameMk.strike !== '--' && Math.abs((Number(prevSameMk.entry) || 0) - (Number(item.entry) || 0)) <= 1.0))) {
                     prevSameMk.pinned = Boolean(prevSameMk.pinned || item.pinned || isPinnedRecord(prevSameMk) || isPinnedRecord(item));
                     const expUnseen = isExplicitlyUnseen(prevSameMk) || isExplicitlyUnseen(item);
                     prevSameMk.seen = !expUnseen && Boolean(prevSameMk.seen || item.seen || isRecordSeen(prevSameMk) || isRecordSeen(item));
@@ -2201,7 +2263,7 @@
         const rec = normalizeRecord(raw);
         if (!rec || isDeletedRecord(rec)) return null;
 
-        // Check existing in entries or archive (exact id, canonical id, same script+entry price, or same module/date/script/side/strike)
+        // Check existing in entries or archive (exact id, canonical id, same script+entry price, or active OPEN strike regardless of tick drift)
         const key = getDedupKey(rec);
         const seKey = getScriptEntryKey(rec);
         const recCanonIds = new Set(getCanonicalSignalKeys(rec).ids);
@@ -2211,6 +2273,7 @@
             const otherIds = getCanonicalSignalKeys(r).ids;
             if (otherIds.some(t => recCanonIds.has(t))) return true;
             if (seKey && getScriptEntryKey(r) === seKey) return true;
+            if (r.status === 'OPEN' && isSameActiveStrikeRecord(r, rec)) return true;
             return (getDedupKey(r) === key && r.strike !== '--' && rec.strike !== '--' && Math.abs((Number(r.entry) || 0) - (Number(rec.entry) || 0)) <= 1.0);
         };
 
@@ -2225,6 +2288,7 @@
         let mutated = false;
         if (idx !== -1) {
             const existing = foundIn[idx];
+            const isExactSameSignal = existing.id === rec.id || getCanonicalSignalKeys(existing).ids.some(t => recCanonIds.has(t));
             const prevStatus = existing.status;
             const prevLtp = Number(existing.liveLtp) || 0;
             const prevT1 = Number(existing.target1) || 0;
@@ -2253,9 +2317,10 @@
                 mutated = true;
             }
             applyOptionBatchQuoteToRecord(existing);
-            if (rec.target1 > 0 && rec.target1 !== prevT1) { existing.target1 = rec.target1; mutated = true; }
-            if (rec.target2 > 0 && rec.target2 !== prevT2) { existing.target2 = rec.target2; mutated = true; }
-            if (rec.sl > 0 && rec.sl !== prevSl) { existing.sl = rec.sl; mutated = true; }
+            // RULE 3: Lock single clean Entry, T1, T2, SL per setup — only update levels on exact same signal id (or if previously unset)
+            if (rec.target1 > 0 && rec.target1 !== prevT1 && (isExactSameSignal || prevT1 <= 0)) { existing.target1 = rec.target1; mutated = true; }
+            if (rec.target2 > 0 && rec.target2 !== prevT2 && (isExactSameSignal || prevT2 <= 0)) { existing.target2 = rec.target2; mutated = true; }
+            if (rec.sl > 0 && rec.sl !== prevSl && (isExactSameSignal || prevSl <= 0)) { existing.sl = rec.sl; mutated = true; }
             if (rec.isLiveOcLtp && !prevLiveFlag) { existing.isLiveOcLtp = true; mutated = true; }
             if (rec.optOutcomeConfirmed) {
                 if (!prevConfirmed || existing.status !== rec.status) mutated = true;
@@ -2288,6 +2353,27 @@
                 mutated = true;
             }
         } else {
+            // RULE 2: Strict Technical Strength Filter (CHANCE % >= 85% only for brand-new OPEN signals & all Special Index signals)
+            const hasExplicitScore = [raw.signalStrengthPct, raw.confluenceScore, raw.strengthScore, raw.chancePct, raw.possibilityPct]
+                .some(v => v !== undefined && v !== null && v !== '' && Number.isFinite(Number(v)));
+            const incomingScore = hasExplicitScore
+                ? Math.round(Number(raw.signalStrengthPct ?? raw.confluenceScore ?? raw.strengthScore ?? raw.chancePct ?? raw.possibilityPct))
+                : null;
+            if (rec.isSpecialIndex && (incomingScore === null || incomingScore < MIN_SIGNAL_CHANCE_PCT)) {
+                return null;
+            }
+            if (!opts.allowLowChance && rec.status === 'OPEN' && hasExplicitScore && incomingScore < MIN_SIGNAL_CHANCE_PCT) {
+                return null;
+            }
+
+            // RULE 1: Strict Active Trade Lock & 15-minute cooldown (no duplicate signals for same Index/Script or Strike)
+            if (!opts.bypassLock && !isSettledOrOutcomeStatus(rec)) {
+                const conflict = findActiveOrCooldownConflict(rec);
+                if (conflict) {
+                    return null;
+                }
+            }
+
             isBrandNew = true;
             mutated = true;
             applyOptionBatchQuoteToRecord(rec);
