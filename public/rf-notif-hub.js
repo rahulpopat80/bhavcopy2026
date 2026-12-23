@@ -2294,9 +2294,37 @@
             state.entries.unshift(rec);
             const evTag = isSettledOrOutcomeStatus(rec) ? rec.status : 'NEW';
             recordNotificationEvent(rec, evTag, state.hydrated ? Date.now() : (rec.createdMs || Date.now()));
+            syncUnreadTabBadge();
+            try {
+                if (typeof CustomEvent === 'function' && typeof global.dispatchEvent === 'function') {
+                    global.dispatchEvent(new CustomEvent('rf:new-signal', { detail: rec }));
+                }
+            } catch (_) {}
+            __lastUpsertMutated = mutated;
+            __lastUpsertIsBrandNew = isBrandNew;
+
+            if (!opts.skipReconcileAll && mutated) {
+                enforceContractOverTransitions();
+            }
+            if (!opts.skipSave && mutated) {
+                savePersisted();
+            }
+            if (isBrandNew && !opts.skipPoll) {
+                queueImmediateOptionLtpPoll();
+            }
+            let autoOpened = false;
             if (state.hydrated && !opts.silent) {
                 playNewSuggestionBeep();
+                updateLiveSignalAlertBar(rec);
+                if (!opts.skipAutoOpen) {
+                    autoOpened = true;
+                    openNotificationMsgAllTab();
+                }
             }
+            if (!opts.skipRender && mutated && !autoOpened) {
+                renderTable();
+            }
+            return rec;
         }
 
         __lastUpsertMutated = mutated;
@@ -3572,6 +3600,7 @@
             const el = document.getElementById(`notif-cnt-${k}`);
             if (el) el.textContent = String(countElMap[k]);
         });
+        syncUnreadTabBadge();
 
         if (state.activeView === 'tips_count' || state.activeView === 'notifications') {
             state.rowDomMap.clear();
@@ -4143,6 +4172,14 @@
             });
         }
 
+        const clearAllBtn = document.getElementById('notif-clear-all-btn');
+        if (clearAllBtn && !clearAllBtn.dataset.bound) {
+            clearAllBtn.dataset.bound = '1';
+            clearAllBtn.addEventListener('click', () => {
+                clearAllNotifications();
+            });
+        }
+
         const refreshBtn = document.getElementById('notif-refresh-btn');
         if (refreshBtn && !refreshBtn.dataset.bound) {
             refreshBtn.dataset.bound = '1';
@@ -4356,10 +4393,70 @@
         }
     };
 
+    function clearAllNotifications() {
+        const keptEntries = [];
+        let clearedCount = 0;
+        const markDeleted = item => {
+            if (!item) return;
+            const id = String(item.id || item.recId || '');
+            const sigId = String(item.sigId || '');
+            if (id) state.deletedIds.add(id);
+            if (sigId) state.deletedIds.add(sigId);
+            const sk = getScriptEntryKey(item);
+            if (sk) state.deletedSeKeys.add(sk);
+        };
+        for (const r of state.entries) {
+            if (!r) continue;
+            if (isPinnedRecord(r)) {
+                keptEntries.push(r);
+            } else {
+                markDeleted(r);
+                clearedCount++;
+            }
+        }
+        for (const ar of state.archive) {
+            if (!ar) continue;
+            if (!isPinnedRecord(ar)) {
+                markDeleted(ar);
+                clearedCount++;
+            }
+        }
+        if (state.notifEvents.length > 0) {
+            clearedCount += state.notifEvents.length;
+            state.notifEvents.forEach(ev => markDeleted(ev));
+        }
+        // Keep tombstone sets bounded so browser memory stays light
+        if (state.deletedIds.size > 2000) {
+            const arr = Array.from(state.deletedIds);
+            state.deletedIds = new Set(arr.slice(arr.length - 1500));
+        }
+        if (state.deletedSeKeys.size > 2000) {
+            const arr = Array.from(state.deletedSeKeys);
+            state.deletedSeKeys = new Set(arr.slice(arr.length - 1500));
+        }
+        state.entries = keptEntries;
+        state.archive = state.archive.filter(ar => ar && isPinnedRecord(ar));
+        state.notifEvents = [];
+        state.selectedIds.clear();
+        state.selectedEventKeys.clear();
+        if (state.rowDomMap && typeof state.rowDomMap.clear === 'function') {
+            state.rowDomMap.clear();
+        }
+        const bar = document.getElementById('rf-live-signal-bar');
+        if (bar) bar.classList.add('hidden');
+        if (__rfLsbTimer) { clearTimeout(__rfLsbTimer); __rfLsbTimer = null; }
+        savePersisted();
+        syncUnreadTabBadge();
+        renderTable();
+        return clearedCount;
+    }
+
     function openNotificationMsgAllTab() {
         ensurePersistedLoaded();
-        document.querySelectorAll('.nav-btn').forEach(b => b.classList.remove('active'));
-        document.querySelectorAll('#main-app div[id$="-tab-content"], #main-app section[id$="-tab-content"]').forEach(el => el.classList.add('hidden'));
+        if (typeof document !== 'undefined' && typeof document.querySelectorAll === 'function') {
+            document.querySelectorAll('.nav-btn').forEach(b => b.classList.remove('active'));
+            document.querySelectorAll('#main-app div[id$="-tab-content"], #main-app section[id$="-tab-content"]').forEach(el => el.classList.add('hidden'));
+        }
         const tabBtn = document.getElementById('tab-notification-msg');
         const tabPane = document.getElementById('notification-msg-tab-content');
         if (tabBtn) tabBtn.classList.add('active');
@@ -4367,7 +4464,7 @@
         state.activeView = 'main';
         state.selectedModules = new Set(['all']);
         const filterBar = document.getElementById('notification-module-filters');
-        if (filterBar) {
+        if (filterBar && typeof filterBar.querySelectorAll === 'function') {
             filterBar.querySelectorAll('button[data-notif-filter]').forEach(b => {
                 b.classList.toggle('active', b.dataset.notifFilter === 'all');
             });
@@ -4389,11 +4486,85 @@
     // Hydrate persisted state synchronously BEFORE exposing RfNotifHub or scheduling init()
     ensurePersistedLoaded();
 
+    let __rfLsbTimer = null;
+    function syncUnreadTabBadge() {
+        const badge = document.getElementById('notif-tab-unread-badge');
+        if (!badge) return;
+        const unseenCount = state.entries.reduce((acc, r) => acc + (r && isRecordUnseen(r) ? 1 : 0), 0);
+        if (unseenCount > 0) {
+            const label = unseenCount > 99 ? '99+' : String(unseenCount);
+            if (badge.textContent !== label) badge.textContent = label;
+            badge.classList.remove('hidden');
+        } else {
+            if (badge.textContent !== '0') badge.textContent = '0';
+            badge.classList.add('hidden');
+        }
+    }
+
+    function updateLiveSignalAlertBar(rec) {
+        if (!rec) return;
+        const bar = document.getElementById('rf-live-signal-bar');
+        if (!bar) return;
+        const rawModId = rec.moduleId || (typeof rec.module === 'string' && rec.module.toLowerCase().includes('digital') ? 'aid'
+            : typeof rec.module === 'string' && rec.module.toLowerCase().includes('basic') ? 'cc'
+            : typeof rec.module === 'string' && rec.module.toLowerCase().includes('all-in-one') ? 'aio'
+            : 'aic');
+        const mod = rec.moduleId ? getModuleMeta(rec.moduleId) : { label: String(rec.module || rec.source || getModuleMeta(rawModId).label) };
+        const modEl = document.getElementById('rf-lsb-mod');
+        const symEl = document.getElementById('rf-lsb-sym');
+        const sideEl = document.getElementById('rf-lsb-side');
+        const priceEl = document.getElementById('rf-lsb-price');
+        const timeEl = document.getElementById('rf-lsb-time');
+        const sideText = `${rec.side || ''} ${rec.optionType || ''} ${rec.action || ''}`.toUpperCase();
+        const isCall = /\b(CALL|CE|BUY\s*CE)\b/.test(sideText) && !/\b(PUT|PE)\b/.test(String(rec.optionType || rec.side || '').toUpperCase());
+        const priceVal = Number.isFinite(Number(rec.entry)) && Number(rec.entry) > 0
+            ? Number(rec.entry)
+            : (Number.isFinite(Number(rec.entryPrice)) && Number(rec.entryPrice) > 0
+                ? Number(rec.entryPrice)
+                : (Number.isFinite(Number(rec.price)) && Number(rec.price) > 0 ? Number(rec.price) : NaN));
+        if (modEl) modEl.textContent = mod.label;
+        if (symEl) symEl.textContent = `${rec.symbolBase || rec.symbol || '--'}${rec.strike && rec.strike !== '--' ? ' ' + rec.strike : ''}`;
+        if (sideEl) {
+            sideEl.textContent = isCall ? 'CALL (CE)' : 'PUT (PE)';
+            sideEl.classList.toggle('is-call', isCall);
+            sideEl.classList.toggle('is-put', !isCall);
+        }
+        if (priceEl) priceEl.textContent = Number.isFinite(priceVal) ? `@ ₹${fmtNum(priceVal, 2)}` : '@ ₹--';
+        if (timeEl) timeEl.textContent = rec.time12 || rec.time || getIstNowParts().time12;
+        bar.classList.toggle('is-call', isCall);
+        bar.classList.toggle('is-put', !isCall);
+        bar.classList.remove('hidden');
+        if (!bar.dataset.bound) {
+            bar.dataset.bound = '1';
+            bar.addEventListener('click', ev => {
+                if (ev.target && ev.target.closest && ev.target.closest('#rf-lsb-close')) return;
+                openNotificationMsgAllTab();
+            });
+            const closeBtn = document.getElementById('rf-lsb-close');
+            if (closeBtn) {
+                closeBtn.addEventListener('click', ev => {
+                    ev.stopPropagation();
+                    bar.classList.add('hidden');
+                    if (__rfLsbTimer) { clearTimeout(__rfLsbTimer); __rfLsbTimer = null; }
+                });
+            }
+        }
+        if (__rfLsbTimer) clearTimeout(__rfLsbTimer);
+        __rfLsbTimer = setTimeout(() => {
+            __rfLsbTimer = null;
+            bar.classList.add('hidden');
+        }, 9000);
+    }
+
     global.RfNotifHub = {
         init,
         onAuthSessionChanged,
         upsertSignal,
         renderTable,
+        syncUnreadTabBadge,
+        updateLiveSignalAlertBar,
+        clearAllNotifications,
+        openNotificationMsgAllTab,
         syncFromExistingLedgers,
         triggerAllModuleScans,
         scanCandleChartBasicSignals,

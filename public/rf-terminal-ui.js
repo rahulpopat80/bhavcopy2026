@@ -697,11 +697,94 @@
         document.getElementById('ov-go-samco-btn')?.addEventListener('click', () => document.getElementById('tab-samco-web')?.click());
     }
 
+    function initMobileChartTabSwitchers() {
+        const configs = [
+            { barId: 'aic-mobile-chart-tabs', stageId: 'aic-workspace-stage', paneSel: '.aic-chart-window', isCcMp: false },
+            { barId: 'aid-mobile-chart-tabs', stageId: 'aid-workspace-stage', paneSel: '.aic-chart-window', isCcMp: false },
+            { barId: 'cc-mobile-chart-tabs', stageId: 'cc-multipane-grid', paneSel: '.cc-mp-pane', isCcMp: true }
+        ];
+
+        const getPaneShortLabel = (pane, idx) => {
+            if (!pane) return `Segment ${idx + 1}`;
+            const symSel = pane.querySelector('.aic-pane-sym-select');
+            if (symSel && symSel.selectedOptions && symSel.selectedOptions[0]) {
+                const txt = (symSel.selectedOptions[0].textContent || '').trim();
+                if (txt) return txt.replace(/\s*\(.*?\)\s*/g, '').slice(0, 12);
+            }
+            if (pane.dataset && pane.dataset.mpSym) {
+                return String(pane.dataset.mpSym).replace(/^\^/, '').replace(/_INR$/i, '').slice(0, 12);
+            }
+            return `Segment ${idx + 1}`;
+        };
+
+        configs.forEach(({ barId, stageId, paneSel, isCcMp }) => {
+            const bar = document.getElementById(barId);
+            const stage = document.getElementById(stageId);
+            if (!bar || !stage) return;
+
+            let activeIdx = 0;
+
+            const syncPanes = () => {
+                const panes = Array.from(stage.querySelectorAll(paneSel));
+                if (isCcMp) {
+                    const isHidden = stage.classList.contains('hidden') || panes.length <= 1;
+                    bar.classList.toggle('is-cc-mp-hidden', isHidden);
+                } else {
+                    bar.classList.toggle('is-single-pane', panes.length <= 1);
+                }
+
+                if (panes.length > 0) {
+                    if (activeIdx >= panes.length) activeIdx = panes.length - 1;
+                    if (activeIdx < 0) activeIdx = 0;
+                    panes.forEach((p, idx) => {
+                        p.classList.toggle('is-mobile-active-chart', idx === activeIdx);
+                    });
+                }
+
+                const btns = Array.from(bar.querySelectorAll('.rf-mct-btn'));
+                btns.forEach((btn, idx) => {
+                    const exists = idx < panes.length;
+                    btn.classList.toggle('hidden', panes.length > 0 && !exists);
+                    btn.textContent = getPaneShortLabel(panes[idx], idx);
+                    const isActive = idx === activeIdx && exists;
+                    btn.classList.toggle('active', isActive);
+                    btn.setAttribute('aria-selected', isActive ? 'true' : 'false');
+                });
+            };
+
+            bar.addEventListener('click', (e) => {
+                const btn = e.target && e.target.closest ? e.target.closest('.rf-mct-btn') : null;
+                if (!btn || btn.classList.contains('hidden')) return;
+                const idx = parseInt(btn.dataset.chartIdx || '0', 10);
+                if (!Number.isFinite(idx)) return;
+                activeIdx = idx;
+                syncPanes();
+                requestAnimationFrame(() => {
+                    try { window.dispatchEvent(new Event('resize')); } catch (_) {}
+                });
+            });
+
+            stage.addEventListener('change', (e) => {
+                if (e.target && e.target.classList && e.target.classList.contains('aic-pane-sym-select')) {
+                    setTimeout(syncPanes, 0);
+                }
+            });
+
+            if (typeof MutationObserver === 'function') {
+                const mo = new MutationObserver(() => syncPanes());
+                mo.observe(stage, { childList: true, attributes: isCcMp, attributeFilter: isCcMp ? ['class'] : undefined });
+            }
+
+            syncPanes();
+        });
+    }
+
     document.addEventListener('DOMContentLoaded', () => {
         applyTheme(getSavedTheme());
         initSidebarNavigation();
         initOrderTicket();
         initCommandPaletteAndSettings();
+        initMobileChartTabSwitchers();
         updateActiveWorkspaceTitle();
         refreshLucideIcons();
     });
@@ -714,6 +797,7 @@
         updateOrderTicketSymbolContext,
         updateActiveWorkspaceTitle,
         refreshLucideIcons,
-        applyTheme
+        applyTheme,
+        initMobileChartTabSwitchers
     };
 })();

@@ -38,7 +38,7 @@
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
     <meta name="apple-mobile-web-app-title" content="RahulFinance">
     <!-- Stylesheet -->
-    <link rel="stylesheet" href="/style.css?v=20261222h">
+    <link rel="stylesheet" href="/style.css?v=20261222m">
     <!-- Import Map for @tanstack/table-core v9 ESM -->
     <script type="importmap">
     {
@@ -158,6 +158,7 @@
                     <button class="nav-btn active" id="tab-notification-msg" data-workspace-title="NOTIFICATION MSG — System Signals Log">
                         <i data-lucide="bell-ring" class="rf-icon"></i>
                         <span>NOTIFICATION MSG</span>
+                        <span id="notif-tab-unread-badge" class="notif-tab-unread-badge hidden" aria-label="Unread signals">0</span>
                     </button>
                     <button class="nav-btn" id="tab-all-in-one" data-workspace-title="Rahul All-in-One Trading Terminal">
                         <i data-lucide="terminal" class="rf-icon"></i>
@@ -550,6 +551,9 @@
                             </div>
                             <button type="button" id="notif-delete-selected-btn" class="notif-action-btn is-danger hidden" title="Permanently delete selected entries">
                                 <i class="fa-solid fa-trash-can"></i> Delete Selected (<span id="notif-delete-cnt">0</span>)
+                            </button>
+                            <button type="button" id="notif-clear-all-btn" class="notif-action-btn is-danger" title="Clear all old notifications">
+                                <i class="fa-solid fa-trash-can"></i> Clear All
                             </button>
                             <button type="button" id="notif-refresh-btn" class="notif-action-btn" title="Scan all 4 modules now">
                                 <i class="fa-solid fa-rotate"></i> Refresh
@@ -2507,6 +2511,12 @@
                     </div>
                 </div>
 
+                <div id="aic-mobile-chart-tabs" class="rf-mobile-chart-tabs" role="tablist" aria-label="AI Charts Switcher" data-target-stage="aic-workspace-stage">
+                    <button type="button" class="rf-mct-btn active" data-chart-idx="0" role="tab" aria-selected="true">Segment 1</button>
+                    <button type="button" class="rf-mct-btn" data-chart-idx="1" role="tab" aria-selected="false">Segment 2</button>
+                    <button type="button" class="rf-mct-btn" data-chart-idx="2" role="tab" aria-selected="false">Segment 3</button>
+                    <button type="button" class="rf-mct-btn" data-chart-idx="3" role="tab" aria-selected="false">Segment 4</button>
+                </div>
                 <div id="aic-main-grid" class="aic-main-grid is-oc-hidden">
                     <div id="aic-workspace-stage" class="aic-workspace-stage" data-layout="single" data-testid="aic-workspace-stage"></div>
 
@@ -2712,6 +2722,12 @@
                     </div>
                 </div>
 
+                <div id="aid-mobile-chart-tabs" class="rf-mobile-chart-tabs" role="tablist" aria-label="AI Digital Charts Switcher" data-target-stage="aid-workspace-stage">
+                    <button type="button" class="rf-mct-btn active" data-chart-idx="0" role="tab" aria-selected="true">Segment 1</button>
+                    <button type="button" class="rf-mct-btn" data-chart-idx="1" role="tab" aria-selected="false">Segment 2</button>
+                    <button type="button" class="rf-mct-btn" data-chart-idx="2" role="tab" aria-selected="false">Segment 3</button>
+                    <button type="button" class="rf-mct-btn" data-chart-idx="3" role="tab" aria-selected="false">Segment 4</button>
+                </div>
                 <div id="aid-main-grid" class="aic-main-grid is-oc-hidden">
                     <div id="aid-workspace-stage" class="aic-workspace-stage" data-layout="single" data-testid="aid-workspace-stage"></div>
 
@@ -3042,6 +3058,12 @@
                             </div>
                             <div class="cc-canvas-wrap" id="cc-canvas-wrap" data-cc-layout="single">
                                 <div id="tv-candle-chart-container" class="tv-candle-chart-container"></div>
+                                <div id="cc-mobile-chart-tabs" class="rf-mobile-chart-tabs is-cc-mp-hidden" role="tablist" aria-label="Candle Chart Switcher" data-target-stage="cc-multipane-grid">
+                                    <button type="button" class="rf-mct-btn active" data-chart-idx="0" role="tab" aria-selected="true">Segment 1</button>
+                                    <button type="button" class="rf-mct-btn" data-chart-idx="1" role="tab" aria-selected="false">Segment 2</button>
+                                    <button type="button" class="rf-mct-btn" data-chart-idx="2" role="tab" aria-selected="false">Segment 3</button>
+                                    <button type="button" class="rf-mct-btn" data-chart-idx="3" role="tab" aria-selected="false">Segment 4</button>
+                                </div>
                                 <div id="cc-multipane-grid" class="cc-multipane-grid hidden"></div>
                                 <canvas id="candle-main-canvas" class="hidden" aria-hidden="true"></canvas>
                             </div>
@@ -3980,12 +4002,21 @@
     <script src="/rf-ai-charts.js?v=20261222h" defer></script>
     <script src="/aio-strategy-engine.js?v=20261221a" defer></script>
     <script src="/rf-all-in-one.js?v=20261222h" defer></script>
-    <script src="/rf-notif-hub.js?v=20261222h" defer></script>
+    <script src="/rf-notif-hub.js?v=20261222m" defer></script>
     <script src="/rf-net-health.js?v=20261214a" defer></script>
-    <script src="/rf-terminal-ui.js?v=20261221j" defer></script>
+    <script src="/rf-terminal-ui.js?v=20261222m" defer></script>
     <script type="module" src="/rf-tanstack-grid.js"></script>
     <script src="/rf-auth-admin.js?v=20261222f" defer></script>
     <script src="/rf-push.js?v=20261222h" defer></script>
     <script src="/app.js?v=20261222f" defer></script>
+    <div id="rf-live-signal-bar" class="rf-live-signal-bar hidden" role="status" aria-live="polite" title="Click to open NOTIFICATION MSG -> ALL">
+        <span class="rf-lsb-dot" aria-hidden="true"></span>
+        <span id="rf-lsb-mod" class="rf-lsb-mod">LIVE</span>
+        <span id="rf-lsb-sym" class="rf-lsb-sym">--</span>
+        <span id="rf-lsb-side" class="rf-lsb-side">--</span>
+        <span id="rf-lsb-price" class="rf-lsb-price">--</span>
+        <span id="rf-lsb-time" class="rf-lsb-time">--</span>
+        <button type="button" id="rf-lsb-close" class="rf-lsb-close" aria-label="Dismiss alert">×</button>
+    </div>
 </body>
 </html>

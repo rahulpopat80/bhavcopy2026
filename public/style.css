@@ -3,13 +3,13 @@
    Semantic Token System (Dark Terminal Default + Apple Daylight Light Mode)
    ========================================================================= */
 :root {
-    --bg-color: #090e1a;
-    --bg-secondary: #101727;
-    --bg-elevated: #151e32;
-    --bg-input: rgba(11, 18, 33, 0.9);
-    --card-bg: rgba(16, 23, 39, 0.94);
-    --card-border: rgba(148, 163, 184, 0.14);
-    --card-border-hover: rgba(56, 189, 248, 0.36);
+    --bg-color: #070A0F;
+    --bg-secondary: #111622;
+    --bg-elevated: #192030;
+    --bg-input: rgba(7, 10, 15, 0.94);
+    --card-bg: rgba(17, 22, 34, 0.90);
+    --card-border: #1E2536;
+    --card-border-hover: rgba(0, 208, 156, 0.42);
     --text-primary: #f1f5f9;
     --text-secondary: #94a3b8;
     --text-muted: #64748b;
@@ -17,22 +17,22 @@
     --accent-solid: #2563eb;
     --accent-hover: #1d4ed8;
     --accent-light: rgba(56, 189, 248, 0.12);
-    --success-color: #22c55e;
-    --success-hover: #16a34a;
-    --danger-color: #ef4444;
-    --danger-hover: #dc2626;
-    --warning-color: #f59e0b;
-    --gold-color: #f59e0b;
-    --table-head-bg: #11192d;
-    --table-sticky-bg: #0f1628;
-    --table-hover-bg: rgba(56, 189, 248, 0.08);
-    --font-sans: 'Anek Gujarati', 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif;
+    --success-color: #00D09C;
+    --success-hover: #00b88a;
+    --danger-color: #F23645;
+    --danger-hover: #d92d3b;
+    --warning-color: #fbbf24;
+    --gold-color: #fbbf24;
+    --table-head-bg: #141926;
+    --table-sticky-bg: #111622;
+    --table-hover-bg: #192030;
+    --font-sans: 'Plus Jakarta Sans', 'Inter', 'Anek Gujarati', -apple-system, BlinkMacSystemFont, sans-serif;
     --font-display: 'Anek Gujarati', 'Outfit', sans-serif;
     --font-mono: 'JetBrains Mono', 'Anek Gujarati', ui-monospace, SFMono-Regular, monospace;
     --font-family: var(--font-sans);
     --transition: all 0.18s cubic-bezier(0.4, 0, 0.2, 1);
-    --shadow: 0 12px 32px -8px rgba(0, 0, 0, 0.48);
-    --shadow-sm: 0 2px 10px rgba(0, 0, 0, 0.24);
+    --shadow: 0 20px 25px -5px rgba(0, 0, 0, 0.45), 0 8px 10px -6px rgba(0, 0, 0, 0.35);
+    --shadow-sm: 0 4px 12px -2px rgba(0, 0, 0, 0.32);
     --radius: 12px;
     --sidebar-width: 248px;
 }
@@ -12552,6 +12552,700 @@ body.light-mode .notif-meter-card {
     }
 }
 
+/* =========================================================================
+   ULTRA-LUXURY NEXT-GEN FINTECH TERMINAL LAYER (MULTI-DEVICE RESPONSIVE)
+   Visual-only styling (Carbon-Obsidian #070A0F · Glass #111622/90 · #1E2536)
+   Zero logic, formula, indicator, state, or table-column changes.
+   ========================================================================= */
 
+/* 0. Custom Thin Dark Scrollbars (Windows, Mac & Mobile) */
+* {
+    scrollbar-width: thin;
+    scrollbar-color: #334155 transparent;
+}
+*::-webkit-scrollbar {
+    width: 6px;
+    height: 6px;
+}
+*::-webkit-scrollbar-track {
+    background: transparent;
+}
+*::-webkit-scrollbar-thumb {
+    background-color: #334155;
+    border-radius: 9999px;
+}
+*::-webkit-scrollbar-thumb:hover {
+    background-color: #475569;
+}
 
+/* 1. Carbon-Obsidian #070A0F Ground & Elevated Glassmorphic Surfaces */
+:root:not([data-theme="light"]) body:not(.light-mode),
+:root:not([data-theme="light"]) .app-container,
+:root:not([data-theme="light"]) .main-content,
+:root:not([data-theme="light"]) .main-stage,
+:root:not([data-theme="light"]) .content-wrapper {
+    background-color: #070A0F;
+}
 
+:root:not([data-theme="light"]) .sidebar,
+:root:not([data-theme="light"]) .main-header {
+    background-color: rgba(11, 15, 25, 0.94);
+    border-color: #1E2536;
+}
+
+/* Elevated Glassmorphic Cards with top-edge inner highlight */
+:root:not([data-theme="light"]) .notif-meter-card,
+:root:not([data-theme="light"]) .notif-table-wrap,
+:root:not([data-theme="light"]) .notif-co-pl-card,
+:root:not([data-theme="light"]) .notif-tips-card,
+:root:not([data-theme="light"]) .summary-card,
+:root:not([data-theme="light"]) .metric-card,
+:root:not([data-theme="light"]) .cp-panel,
+:root:not([data-theme="light"]) .cp-vol-card,
+:root:not([data-theme="light"]) .cp-live-card,
+:root:not([data-theme="light"]) .ot-metric-card,
+:root:not([data-theme="light"]) .ot-broker-card,
+:root:not([data-theme="light"]) .ot-table-wrapper,
+:root:not([data-theme="light"]) .aid-list-wrap,
+:root:not([data-theme="light"]) .aio-table-wrap,
+:root:not([data-theme="light"]) .aic-chart-window,
+:root:not([data-theme="light"]) .aic-oc-panel {
+    background-color: rgba(17, 22, 34, 0.90);
+    backdrop-filter: blur(20px);
+    -webkit-backdrop-filter: blur(20px);
+    border-top: 1px solid rgba(255, 255, 255, 0.10);
+    border-right: 1px solid #1E2536;
+    border-bottom: 1px solid #1E2536;
+    border-left: 1px solid #1E2536;
+    border-radius: 12px;
+    box-shadow: 0 18px 34px -12px rgba(0, 0, 0, 0.52);
+}
+
+/* Top Index Cards & Floating Windows — Glassmorphism + inner highlight */
+:root:not([data-theme="light"]) .header-indices-widget .index-card {
+    background: rgba(17, 22, 34, 0.90);
+    backdrop-filter: blur(24px);
+    -webkit-backdrop-filter: blur(24px);
+    border-top: 1px solid rgba(255, 255, 255, 0.10);
+    border-right: 1px solid #1E2536;
+    border-bottom: 1px solid #1E2536;
+    border-left: 1px solid #1E2536;
+    border-radius: 12px;
+    box-shadow: 0 14px 28px -10px rgba(0, 0, 0, 0.48);
+    transition: background-color 150ms ease, border-color 150ms ease, transform 150ms ease, box-shadow 150ms ease;
+}
+:root:not([data-theme="light"]) .header-indices-widget .index-card:hover {
+    background: rgba(25, 32, 48, 0.94);
+    border-color: rgba(0, 208, 156, 0.42);
+    border-top-color: rgba(0, 208, 156, 0.55);
+    box-shadow: 0 16px 32px -10px rgba(0, 0, 0, 0.55), 0 0 15px rgba(0, 208, 156, 0.12);
+}
+
+:root:not([data-theme="light"]) .aio-floating-card.rf-ai-win-card .rf-ai-win-inner,
+:root:not([data-theme="light"]) .rf-rahul-stamp-inner,
+:root:not([data-theme="light"]) .modal-content {
+    background: rgba(17, 22, 34, 0.92);
+    backdrop-filter: blur(24px);
+    -webkit-backdrop-filter: blur(24px);
+    border-top: 1px solid rgba(255, 255, 255, 0.12);
+    border-right: 1px solid #1E2536;
+    border-bottom: 1px solid #1E2536;
+    border-left: 1px solid #1E2536;
+    border-radius: 12px;
+    box-shadow: 0 24px 42px -10px rgba(0, 0, 0, 0.62);
+}
+
+/* 2. Ambient Glows on Active Market Status & Profit/Winning Highlights */
+:root:not([data-theme="light"]) .index-state.st-open {
+    color: #00D09C;
+    background: rgba(0, 208, 156, 0.12);
+    border: 1px solid rgba(0, 208, 156, 0.35);
+    border-radius: 6px;
+    box-shadow: 0 0 15px rgba(0, 208, 156, 0.20);
+}
+
+:root:not([data-theme="light"]) .positive,
+:root:not([data-theme="light"]) .index-chg.positive,
+:root:not([data-theme="light"]) .cp-live-chg.positive,
+:root:not([data-theme="light"]) .notif-td-pnl.is-pos,
+:root:not([data-theme="light"]) .notif-td-tgtpts.is-pos,
+:root:not([data-theme="light"]) .notif-td-ltp.is-ltp-up,
+:root:not([data-theme="light"]) .notif-total-label .is-pos,
+:root:not([data-theme="light"]) .np-side.is-call,
+:root:not([data-theme="light"]) .aid-dir-arrow.is-call,
+:root:not([data-theme="light"]) .aic-opt-col-h.is-ce,
+:root:not([data-theme="light"]) .aic-opt-ch-badge.is-ce,
+:root:not([data-theme="light"]) .aic-ltp-btn.is-ce,
+:root:not([data-theme="light"]) .ot-target-val,
+:root:not([data-theme="light"]) .ot-status-hit {
+    color: #00D09C !important;
+}
+
+:root:not([data-theme="light"]) .negative,
+:root:not([data-theme="light"]) .index-chg.negative,
+:root:not([data-theme="light"]) .cp-live-chg.negative,
+:root:not([data-theme="light"]) .notif-td-pnl.is-neg,
+:root:not([data-theme="light"]) .notif-td-ltp.is-ltp-down,
+:root:not([data-theme="light"]) .notif-td-sl,
+:root:not([data-theme="light"]) .notif-total-label .is-neg,
+:root:not([data-theme="light"]) .np-side.is-put,
+:root:not([data-theme="light"]) .aid-dir-arrow.is-put,
+:root:not([data-theme="light"]) .aic-opt-col-h.is-pe,
+:root:not([data-theme="light"]) .aic-opt-ch-badge.is-pe,
+:root:not([data-theme="light"]) .aic-ltp-btn.is-pe,
+:root:not([data-theme="light"]) .ot-sl-val,
+:root:not([data-theme="light"]) .ot-status-sl {
+    color: #F23645 !important;
+}
+
+/* Gold-Amber Gradient Tint for Pinned / Checked / Locked Rows */
+:root:not([data-theme="light"]) .notif-tbl tbody tr.notif-row.is-pinned,
+:root:not([data-theme="light"]) .aid-list-tbl tbody tr.is-pinned,
+:root:not([data-theme="light"]) .aio-master-tbl tbody tr.is-pinned {
+    background: linear-gradient(90deg, rgba(245, 158, 11, 0.15), transparent) !important;
+    box-shadow: inset 2px 0 0 #fbbf24 !important;
+}
+:root:not([data-theme="light"]) .notif-tbl tbody tr.notif-row.is-pinned.is-unseen,
+:root:not([data-theme="light"]) .aio-master-tbl tbody tr.is-pinned.is-unseen {
+    background: linear-gradient(90deg, rgba(245, 158, 11, 0.18), rgba(56, 189, 248, 0.10) 65%, transparent) !important;
+    box-shadow: inset 2px 0 0 #fbbf24 !important;
+}
+:root:not([data-theme="light"]) .notif-tbl tbody tr.notif-row.is-pinned:hover,
+:root:not([data-theme="light"]) .aid-list-tbl tbody tr.is-pinned:hover,
+:root:not([data-theme="light"]) .aio-master-tbl tbody tr.is-pinned:hover {
+    background: linear-gradient(90deg, rgba(245, 158, 11, 0.22), rgba(25, 32, 48, 0.72)) !important;
+}
+
+/* 3. Precision Typography & Non-Shaking Tabular Numbers */
+:root:not([data-theme="light"]) .notif-tbl thead th,
+:root:not([data-theme="light"]) .notif-events-tbl thead th,
+:root:not([data-theme="light"]) .aid-list-tbl thead th,
+:root:not([data-theme="light"]) .aio-master-tbl thead th,
+:root:not([data-theme="light"]) .ot-table thead th,
+:root:not([data-theme="light"]) .aic-oc-table thead th {
+    position: sticky;
+    top: 0;
+    z-index: 4;
+    background-color: #141926 !important;
+    border-bottom: 1px solid #1E2536;
+    color: #94a3b8;
+    font-family: 'Plus Jakarta Sans', 'Inter', 'Anek Gujarati', sans-serif;
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+}
+
+:root:not([data-theme="light"]) .notif-tbl thead th {
+    font-size: 9.5px;
+    letter-spacing: 0.03em;
+    padding-left: 0.24rem;
+    padding-right: 0.24rem;
+    white-space: nowrap;
+}
+:root:not([data-theme="light"]) .notif-tbl thead th.notif-th-lock,
+:root:not([data-theme="light"]) .notif-tbl thead th.notif-th-seen,
+:root:not([data-theme="light"]) .notif-tbl thead th.notif-th-chance {
+    white-space: normal;
+    line-height: 1.15;
+}
+
+:root:not([data-theme="light"]) .notif-tbl thead th.notif-th-pnl,
+:root:not([data-theme="light"]) .notif-tbl tfoot td.notif-td-pnl {
+    background-color: #161E31 !important;
+    border-left: 1px solid #1E2536;
+    border-right: 1px solid #1E2536;
+}
+
+.notif-td-num,
+.notif-td-ltp,
+.notif-td-pnl,
+.notif-td-sl,
+.notif-td-tgtpts,
+.notif-td-chance,
+.notif-td-date,
+.notif-td-time,
+.notif-total-label,
+.notif-total-label strong,
+.index-val,
+.index-chg,
+.notif-fs-tick strong,
+.aio-win-ltp-val,
+.aio-master-tbl td.aio-num,
+.aid-list-tbl td.aid-num,
+.aid-ltp-val,
+.cp-live-val,
+.cp-live-chg,
+.cp-spot-number,
+.cp-mmi-number,
+.cp-vol-value,
+.cp-combined-val,
+.ot-num,
+.ot-metric-value,
+.summary-value {
+    font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace !important;
+    font-variant-numeric: tabular-nums !important;
+}
+
+.notif-td-date {
+    white-space: nowrap;
+    font-size: 0.62rem !important;
+}
+
+/* 4. Smooth Interactive Table Rows & Rounded Pill Badges */
+:root:not([data-theme="light"]) .notif-tbl tbody tr.notif-row,
+:root:not([data-theme="light"]) .notif-events-tbl tbody tr.notif-event-row,
+:root:not([data-theme="light"]) .aid-list-tbl tbody tr,
+:root:not([data-theme="light"]) .aio-master-tbl tbody tr,
+:root:not([data-theme="light"]) .ot-table tbody tr {
+    border-bottom: 1px solid #1A202F;
+    transition: background-color 150ms ease;
+}
+
+:root:not([data-theme="light"]) .notif-tbl tbody tr.notif-row:not(.is-pinned):not(.is-unseen):hover,
+:root:not([data-theme="light"]) .notif-events-tbl tbody tr.notif-event-row:hover,
+:root:not([data-theme="light"]) .aid-list-tbl tbody tr:not(.is-pinned):not(.is-unseen):hover,
+:root:not([data-theme="light"]) .aio-master-tbl tbody tr:not(.is-pinned):not(.is-unseen):hover,
+:root:not([data-theme="light"]) .ot-table tbody tr:hover {
+    background-color: #192030 !important;
+}
+
+:root:not([data-theme="light"]) .notif-tbl tbody tr.notif-row:hover td.notif-td-pnl {
+    background-color: rgba(0, 208, 156, 0.06);
+}
+
+:root:not([data-theme="light"]) .notif-tbl tfoot .notif-total-row td,
+:root:not([data-theme="light"]) .notif-events-tbl tfoot .notif-total-row td {
+    background-color: #111622 !important;
+    border-top: 1px solid #1E2536;
+}
+
+.notif-res-badge,
+.aio-status-badge,
+.cp-zone-pill {
+    border-radius: 6px !important;
+    padding: 0.14rem 0.52rem !important;
+    font-size: 0.66rem;
+    font-weight: 600 !important;
+    letter-spacing: 0.02em;
+    line-height: 1.3;
+    white-space: nowrap;
+}
+
+.notif-mod-badge {
+    border-radius: 6px !important;
+    padding: 0.12rem 0.42rem !important;
+    font-size: 0.56rem;
+    font-weight: 700 !important;
+    letter-spacing: 0.02em;
+    line-height: 1.2;
+}
+
+:root:not([data-theme="light"]) .notif-res-badge.is-res-tgt,
+:root:not([data-theme="light"]) .aio-status-badge.is-tgt {
+    color: #00D09C !important;
+    background-color: rgba(0, 208, 156, 0.13) !important;
+    border: 1px solid rgba(0, 208, 156, 0.42) !important;
+    box-shadow: 0 0 15px rgba(0, 208, 156, 0.15);
+}
+
+:root:not([data-theme="light"]) .notif-res-badge.is-res-sl,
+:root:not([data-theme="light"]) .aio-status-badge.is-sl {
+    color: #F23645 !important;
+    background-color: rgba(242, 54, 69, 0.13) !important;
+    border: 1px solid rgba(242, 54, 69, 0.42) !important;
+    box-shadow: 0 0 12px rgba(242, 54, 69, 0.14);
+}
+
+:root:not([data-theme="light"]) .notif-res-badge.is-res-open,
+:root:not([data-theme="light"]) .aio-status-badge.is-running {
+    color: #fbbf24 !important;
+    background-color: rgba(251, 191, 36, 0.10) !important;
+    border: 1px solid rgba(251, 191, 36, 0.40) !important;
+}
+
+/* 5. Multi-Device Responsive Breakpoints (Desktop / Tablet / Mobile) */
+
+/* Desktop & Laptop (>= 1024px): high-density grid & sticky topbar */
+@media (min-width: 1024px) {
+    .app-topbar {
+        position: sticky;
+        top: 0;
+        z-index: 30;
+    }
+    .market-ribbon .header-indices-widget {
+        grid-template-columns: repeat(auto-fit, minmax(156px, 1fr));
+        gap: 0.55rem;
+    }
+}
+
+/* Tablet (640px - 1023px): balanced 2 or 3-column index grid + touch padding */
+@media (min-width: 768px) and (max-width: 1023px) {
+    .market-ribbon .header-indices-widget {
+        grid-template-columns: repeat(3, minmax(0, 1fr)) !important;
+        gap: 0.6rem;
+    }
+    .notif-action-btn,
+    .notif-filter-btn {
+        min-height: 40px;
+    }
+}
+@media (min-width: 640px) and (max-width: 767px) {
+    .market-ribbon .header-indices-widget {
+        display: grid !important;
+        grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+        gap: 0.55rem;
+    }
+}
+
+/* Mobile (< 640px): horizontal snap-scroll ticker, wrapped filter pills, sticky first column & 40px touch targets */
+@media (max-width: 639px) {
+    .market-ribbon .header-indices-widget {
+        display: flex !important;
+        flex-wrap: nowrap !important;
+        overflow-x: auto !important;
+        scroll-snap-type: x mandatory;
+        -webkit-overflow-scrolling: touch;
+        gap: 0.5rem;
+        padding-bottom: 0.35rem;
+    }
+    .market-ribbon .header-indices-widget .index-card {
+        flex: 0 0 164px;
+        min-width: 164px;
+        scroll-snap-align: start;
+    }
+    .notif-filter-bar,
+    .notif-co-filter-bar {
+        display: flex;
+        flex-wrap: wrap !important;
+        gap: 0.4rem;
+        overflow-x: visible;
+    }
+    .notif-filter-btn,
+    .notif-action-btn,
+    .aid-src-filter-btn,
+    .aid-list-tab-btn,
+    .ot-seg-btn,
+    .ot-refresh-btn {
+        min-height: 40px !important;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+    }
+    .ot-table-wrapper,
+    .aid-list-wrap,
+    .aio-table-wrap,
+    .cp-table-wrap {
+        overflow-x: auto !important;
+        -webkit-overflow-scrolling: touch;
+    }
+    :root:not([data-theme="light"]) .ot-table th:first-child,
+    :root:not([data-theme="light"]) .ot-table td:first-child,
+    :root:not([data-theme="light"]) .aid-list-tbl th:first-child,
+    :root:not([data-theme="light"]) .aid-list-tbl td:first-child,
+    :root:not([data-theme="light"]) .aio-master-tbl th:first-child,
+    :root:not([data-theme="light"]) .aio-master-tbl td:first-child {
+        position: sticky;
+        left: 0;
+        z-index: 3;
+        background-color: #111622;
+        box-shadow: 2px 0 6px -2px rgba(0, 0, 0, 0.55);
+    }
+    :root:not([data-theme="light"]) .ot-table thead th:first-child,
+    :root:not([data-theme="light"]) .aid-list-tbl thead th:first-child,
+    :root:not([data-theme="light"]) .aio-master-tbl thead th:first-child {
+        z-index: 5;
+        background-color: #141926 !important;
+    }
+}
+
+/* =========================================================================
+   60 FPS LIVE SIGNAL ALERT BAR, GLOWING UNREAD BADGE & CHART ISOLATION
+   No heavy backdrop-blur or complex shadows on the alert bar or mobile cards.
+   ========================================================================= */
+
+/* Glowing unread badge on NOTIFICATION MSG sidebar tab */
+.notif-tab-unread-badge {
+    margin-left: auto;
+    min-width: 20px;
+    height: 18px;
+    padding: 0 6px;
+    border-radius: 9999px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    background: #00D09C;
+    color: #070A0F;
+    font-family: 'JetBrains Mono', ui-monospace, monospace;
+    font-variant-numeric: tabular-nums;
+    font-size: 10px;
+    font-weight: 800;
+    line-height: 1;
+    box-shadow: 0 0 12px rgba(0, 208, 156, 0.55);
+}
+.notif-tab-unread-badge.hidden {
+    display: none !important;
+}
+
+/* Single ultra-lightweight fixed Live Signal Alert Bar (solid bg, NO blur, NO heavy shadow) */
+.rf-live-signal-bar {
+    position: fixed;
+    top: 62px;
+    right: 18px;
+    left: auto;
+    transform: none;
+    z-index: 9500;
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    max-width: calc(100vw - 36px);
+    padding: 6px 12px;
+    background: #131722;
+    border: 1px solid #232936;
+    border-radius: 8px;
+    color: #f1f5f9;
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+    white-space: nowrap;
+    overflow: hidden;
+}
+.rf-live-signal-bar.is-call { border-left: 3px solid #00D09C; }
+.rf-live-signal-bar.is-put { border-left: 3px solid #F23645; }
+.rf-live-signal-bar.hidden { display: none !important; }
+.rf-lsb-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 9999px;
+    background: #00D09C;
+    flex-shrink: 0;
+}
+.rf-live-signal-bar.is-put .rf-lsb-dot { background: #F23645; }
+.rf-lsb-mod {
+    color: #fbbf24;
+    font-size: 10px;
+    font-weight: 700;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+}
+.rf-lsb-sym {
+    color: #f8fafc;
+    font-weight: 700;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+.rf-lsb-side {
+    padding: 1px 6px;
+    border-radius: 4px;
+    font-size: 10px;
+    font-weight: 700;
+}
+.rf-lsb-side.is-call { color: #00D09C; background: rgba(0, 208, 156, 0.14); }
+.rf-lsb-side.is-put { color: #F23645; background: rgba(242, 54, 69, 0.14); }
+.rf-lsb-price,
+.rf-lsb-time {
+    font-family: 'JetBrains Mono', ui-monospace, monospace;
+    font-variant-numeric: tabular-nums;
+    font-size: 11px;
+    color: #cbd5e1;
+}
+.rf-lsb-close {
+    margin-left: 2px;
+    background: transparent;
+    border: none;
+    color: #94a3b8;
+    font-size: 16px;
+    line-height: 1;
+    cursor: pointer;
+    padding: 0 4px;
+}
+.rf-lsb-close:hover { color: #f8fafc; }
+
+/* Browser paint/layout containment for 4-chart windows (prevents live ticks from forcing chart reflows) */
+.aic-chart-window,
+.aid-chart-window {
+    contain: layout style;
+}
+
+/* 60 FPS Solid Dark Cards & Responsive 2x2 / Swipeable Chart Grid on Tablet & Mobile */
+@media (max-width: 1024px) {
+    .rf-live-signal-bar {
+        top: 102px;
+        left: 10px;
+        right: 10px;
+        width: auto;
+        max-width: none;
+        justify-content: flex-start;
+    }
+    .rf-lsb-close {
+        margin-left: auto;
+    }
+    :root:not([data-theme="light"]) .notif-meter-card,
+    :root:not([data-theme="light"]) .notif-table-wrap,
+    :root:not([data-theme="light"]) .cp-panel,
+    :root:not([data-theme="light"]) .aic-chart-window,
+    :root:not([data-theme="light"]) .aic-oc-panel,
+    :root:not([data-theme="light"]) .header-indices-widget .index-card,
+    :root:not([data-theme="light"]) .aio-floating-card.rf-ai-win-card .rf-ai-win-inner {
+        background: #131722 !important;
+        border: 1px solid #232936 !important;
+        backdrop-filter: none !important;
+        -webkit-backdrop-filter: none !important;
+        box-shadow: none !important;
+    }
+}
+
+/* 1-by-1 Chart Tab Switcher (hidden on Desktop >= 1024px so all 4 charts stay visible together) */
+.rf-mobile-chart-tabs {
+    display: none;
+    gap: 6px;
+    padding: 6px;
+    margin-bottom: 8px;
+    background: #131722;
+    border: 1px solid #232936;
+    border-radius: 10px;
+}
+.rf-mct-btn {
+    min-height: 40px;
+    padding: 6px 8px;
+    border-radius: 7px;
+    border: 1px solid #232936;
+    background: #0A0D12;
+    color: #94a3b8;
+    font-size: 0.875rem;
+    font-weight: 700;
+    cursor: pointer;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+.rf-mct-btn.active {
+    background: #2563eb;
+    border-color: #3b82f6;
+    color: #ffffff;
+}
+.rf-mct-btn.hidden {
+    display: none !important;
+}
+
+/* Mobile & Tablet (< 1024px): 1-by-1 active chart rendering (fast & lag-free) */
+@media (max-width: 1023.98px) {
+    .rf-mobile-chart-tabs:not(.is-cc-mp-hidden):not(.is-single-pane) {
+        display: grid !important;
+        grid-template-columns: repeat(4, minmax(0, 1fr));
+    }
+    #aic-workspace-stage[data-layout="grid"],
+    #aic-workspace-stage[data-layout="split"],
+    #aid-workspace-stage[data-layout="grid"],
+    #aid-workspace-stage[data-layout="split"],
+    #cc-multipane-grid:not(.hidden) {
+        display: block !important;
+        overflow: visible !important;
+    }
+    #aic-workspace-stage .aic-chart-window,
+    #aid-workspace-stage .aic-chart-window,
+    #cc-multipane-grid .cc-mp-pane {
+        display: none !important;
+        width: 100% !important;
+        min-height: 360px !important;
+    }
+    #aic-workspace-stage .aic-chart-window.is-mobile-active-chart,
+    #aid-workspace-stage .aic-chart-window.is-mobile-active-chart,
+    #cc-multipane-grid .cc-mp-pane.is-mobile-active-chart {
+        display: flex !important;
+        flex-direction: column !important;
+    }
+}
+
+@media (max-width: 767px) {
+    .rf-live-signal-bar {
+        top: 100px;
+        gap: 6px;
+        padding: 6px 10px;
+        font-size: 0.875rem;
+    }
+    .rf-lsb-time { display: none; }
+}
+
+/* Larger, easy-to-read fonts & tabular numbers on Mobile screens (< 640px) */
+@media (max-width: 639.98px) {
+    .rf-mobile-chart-tabs:not(.is-cc-mp-hidden):not(.is-single-pane) {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+    .rf-mct-btn {
+        font-size: 0.9375rem;
+        min-height: 42px;
+    }
+    .notif-action-btn,
+    .notif-filter-btn {
+        font-size: 0.875rem !important;
+        min-height: 40px;
+    }
+    .notif-hub-sub {
+        font-size: 0.875rem !important;
+    }
+    .notif-meter-card {
+        font-size: 0.875rem !important;
+    }
+    .notif-tbl tbody td {
+        font-size: 0.9rem !important;
+    }
+    .notif-tbl tbody td::before {
+        font-size: 0.875rem !important;
+    }
+    .notif-tbl tbody td.notif-td-script,
+    .notif-pipe-grid .np-sym,
+    .notif-pipe-grid .np-side,
+    .notif-pipe-grid .np-strike,
+    .notif-pipe-grid .np-exp,
+    .notif-pipe-grid .np-lot {
+        font-size: 0.9375rem !important;
+    }
+    .notif-tbl tbody td.notif-td-num,
+    .notif-tbl tbody td.notif-td-entry,
+    .notif-tbl tbody td.notif-td-ltp,
+    .notif-tbl tbody td.notif-td-tgts,
+    .notif-tbl tbody td.notif-td-sl,
+    .notif-tbl tbody td.notif-td-tgtpts,
+    .notif-tbl tbody td.notif-td-pnl,
+    .notif-tbl tbody td.notif-td-chance {
+        font-family: 'JetBrains Mono', ui-monospace, monospace !important;
+        font-variant-numeric: tabular-nums !important;
+        font-size: 1rem !important;
+        font-weight: 700 !important;
+    }
+    .header-indices-widget .index-label {
+        font-size: 0.875rem !important;
+    }
+    .header-indices-widget .index-val {
+        font-family: 'JetBrains Mono', ui-monospace, monospace !important;
+        font-variant-numeric: tabular-nums !important;
+        font-size: 1.05rem !important;
+        font-weight: 700 !important;
+    }
+    .header-indices-widget .index-chg {
+        font-family: 'JetBrains Mono', ui-monospace, monospace !important;
+        font-variant-numeric: tabular-nums !important;
+        font-size: 0.875rem !important;
+        font-weight: 600 !important;
+    }
+    .rf-live-signal-bar {
+        font-size: 0.875rem !important;
+    }
+    .rf-lsb-price {
+        font-family: 'JetBrains Mono', ui-monospace, monospace !important;
+        font-variant-numeric: tabular-nums !important;
+        font-size: 0.95rem !important;
+        font-weight: 700 !important;
+    }
+    .aic-win-ltp {
+        font-family: 'JetBrains Mono', ui-monospace, monospace !important;
+        font-variant-numeric: tabular-nums !important;
+        font-size: 1rem !important;
+        font-weight: 700 !important;
+    }
+    .aic-win-header select {
+        font-size: 0.875rem !important;
+        min-height: 36px;
+    }
+}
