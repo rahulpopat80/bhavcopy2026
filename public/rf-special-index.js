@@ -9,6 +9,8 @@
     const STORAGE_KEY = 'rf_special_index_signals_v1';
     const SCAN_INTERVAL_MS = 15000;
     const MAX_HISTORY = 80;
+    const MIN_CONFLUENCE_SCORE = 85;
+    const COOLDOWN_MS = 15 * 60 * 1000;
 
     const state = {
         scanning: false,
@@ -107,21 +109,79 @@
         return out;
     }
 
+    function canonicalIdxBase(raw) {
+        const s = String(raw || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+        if (s === 'NIFTY50' || s === 'NIFTY' || s === 'NSEI') return 'NIFTY';
+        if (s === 'BANKNIFTY' || s === 'NSEBANK') return 'BANKNIFTY';
+        if (s === 'SENSEX' || s === 'BSESN') return 'SENSEX';
+        return s;
+    }
+
+    function canEmitSpecialSignal(sig, nowMs = Date.now()) {
+        if (!sig) return false;
+        const score = Number(sig.confluenceScore ?? sig.chancePct ?? 0);
+        if (!Number.isFinite(score) || score < MIN_CONFLUENCE_SCORE) return false;
+        const sigBase = canonicalIdxBase(sig.symbolBase || sig.symbol || sig.indexId);
+        const sigStrike = String(sig.strike || '--').trim();
+        const sigTs = Number(sig.createdMs) || nowMs;
+
+        // 1. Check local Special Index history cooldown (15 min)
+        for (const h of state.history) {
+            if (!h) continue;
+            const hBase = canonicalIdxBase(h.symbolBase || h.symbol || h.indexId);
+            const hStrike = String(h.strike || '--').trim();
+            const sameIdx = sigBase && hBase && sigBase === hBase;
+            const sameStrike = sameIdx && sigStrike !== '--' && hStrike === sigStrike;
+            if ((sameIdx || sameStrike) && Math.abs(sigTs - (Number(h.createdMs) || 0)) < COOLDOWN_MS) {
+                return false;
+            }
+        }
+
+        // 2. Check Master Notification Hub for OPEN active trade lock or 15-min cooldown
+        try {
+            const hub = window.RfNotifHub;
+            if (hub && typeof hub.getEntries === 'function') {
+                const entries = hub.getEntries() || [];
+                for (const r of entries) {
+                    if (!r) continue;
+                    const rBase = canonicalIdxBase(r.symbolBase || r.symbol);
+                    if (!sigBase || rBase !== sigBase) continue;
+                    if (String(r.status || 'OPEN').toUpperCase() === 'OPEN') {
+                        return false;
+                    }
+                    if (Math.abs(sigTs - (Number(r.createdMs) || 0)) < COOLDOWN_MS) {
+                        return false;
+                    }
+                }
+                const archive = (typeof hub.getArchive === 'function' ? hub.getArchive() : []) || [];
+                for (const r of archive) {
+                    if (!r) continue;
+                    const rBase = canonicalIdxBase(r.symbolBase || r.symbol);
+                    if (!sigBase || rBase !== sigBase) continue;
+                    if (Math.abs(sigTs - (Number(r.createdMs) || 0)) < COOLDOWN_MS) {
+                        return false;
+                    }
+                }
+            }
+        } catch (_) {}
+
+        return true;
+    }
+
     function pushSignalToMasterAndAlerts(sig) {
         if (!sig) return false;
         const dedupKey = String(sig.id);
         if (state.emittedKeys.has(dedupKey)) return false;
+        if (!canEmitSpecialSignal(sig, Date.now())) return false;
 
-        state.emittedKeys.add(dedupKey);
-        state.history.unshift(sig);
-        if (state.history.length > MAX_HISTORY) state.history.length = MAX_HISTORY;
-        saveHistory();
-
+        const rawScore = Math.round(Number(sig.confluenceScore ?? sig.chancePct ?? 0));
+        const score = Math.min(95, rawScore);
         // Sync seamlessly into Regular Master Table & Notification Tab with glowing gold ★ SPECIAL INDEX badge
         // Uses existing moduleId='ai_charts' so all 4 existing modules & columns stay 100% untouched.
+        let pushedRecord = null;
         try {
             if (window.RfNotifHub && typeof window.RfNotifHub.upsertSignal === 'function') {
-                window.RfNotifHub.upsertSignal({
+                pushedRecord = window.RfNotifHub.upsertSignal({
                     id: sig.id,
                     moduleId: 'ai_charts',
                     symbol: sig.symbol,
@@ -137,18 +197,47 @@
                     target1: sig.target1,
                     target2: sig.target2,
                     sl: sig.sl,
-                    chancePct: sig.confluenceScore,
-                    confluenceScore: sig.confluenceScore,
+                    target1Pts: sig.target1Pts,
+                    target2Pts: sig.target2Pts,
+                    slPts: sig.slPts,
+                    chancePct: score,
+                    confluenceScore: score,
+                    signalStrengthPct: score,
                     status: 'OPEN',
                     interval: '5m',
                     signalTimeSec: sig.signalTimeSec,
                     createdMs: sig.createdMs,
+                    confirmedClosedCandle: true,
                     isLiveOcLtp: Boolean(sig.isLiveOption),
                     isSpecialIndex: true,
+                    specialGroup: 'index',
                     specialTag: '★ SPECIAL INDEX'
                 });
             }
         } catch (_) {}
+
+        // If Notification Hub rejected it via active-trade lock, cooldown, or < 85% filter, do not log or relay
+        if (window.RfNotifHub && typeof window.RfNotifHub.upsertSignal === 'function' && !pushedRecord) {
+            return false;
+        }
+
+        const mergedRec = {
+            ...sig,
+            chancePct: score,
+            confluenceScore: score,
+            status: pushedRecord?.status || 'OPEN',
+            resultText: pushedRecord?.resultText || 'OPEN',
+            liveLtp: Number(pushedRecord?.liveLtp) > 0 ? Number(pushedRecord.liveLtp) : sig.entry,
+            pnl: Number.isFinite(Number(pushedRecord?.pnl)) ? Number(pushedRecord.pnl) : 0,
+            pinned: Boolean(pushedRecord?.pinned)
+        };
+        state.emittedKeys.add(dedupKey);
+        const existingIdx = state.history.findIndex(h => h && String(h.id) === dedupKey);
+        if (existingIdx !== -1) state.history[existingIdx] = { ...state.history[existingIdx], ...mergedRec };
+        else state.history.unshift(mergedRec);
+        if (state.history.length > MAX_HISTORY) state.history.length = MAX_HISTORY;
+        saveHistory();
+        renderHistoryTable();
 
         // Trigger existing Push / Telegram alert relay if configured
         try {
@@ -156,7 +245,7 @@
                 window.RfPush.relayLiveSignal({
                     id: sig.id,
                     title: `★ SPECIAL INDEX — ${sig.displayName} ${sig.strike} ${sig.optionType}`,
-                    body: `${sig.side} (${sig.confluenceScore}% AI Confluence) | Entry ₹${fmtNum(sig.entry, 2)} | T1 ₹${fmtNum(sig.target1, 2)} (+${sig.target1Pts}) | T2 ₹${fmtNum(sig.target2, 2)} (+${sig.target2Pts}) | SL ₹${fmtNum(sig.sl, 0)}`,
+                    body: `${sig.side} (${score}% AI Confluence) | Entry ₹${fmtNum(sig.entry, 2)} | T1 ₹${fmtNum(sig.target1, 2)} (+${sig.target1Pts}) | T2 ₹${fmtNum(sig.target2, 2)} (+${sig.target2Pts}) | SL ₹${fmtNum(sig.sl, 0)}`,
                     symbol: sig.symbol,
                     side: sig.side,
                     strike: sig.strike,
@@ -242,7 +331,7 @@
                         <i class="fa-solid fa-star"></i> ★ SPECIAL INDEX ${escapeHtml(r.direction)} (${escapeHtml(r.signal.optionType)}) ACTIVE — ${r.score}% CONFLUENCE
                    </div>`
                 : `<div class="spi-signal-wait">
-                        Strict Filter: Signal fires ONLY at <strong>≥ 90%</strong> with ADX &gt; 25 &amp; RSI Momentum
+                        Strict Filter: Signal fires ONLY at <strong>≥ 85%</strong> on confirmed 5m candle close with ADX &gt; 25 &amp; RSI Momentum
                    </div>`;
 
             return `
@@ -282,6 +371,111 @@
         }).join('');
     }
 
+    function buildHistoryItemFromHub(r) {
+        const entry = Number(r.entry) || 0;
+        const t1 = Number(r.target1) || 0;
+        const t2 = Number(r.target2) || 0;
+        const sl = Number(r.sl) || 0;
+        const t1Pts = Number(r.target1Pts) || (entry > 0 && t1 > 0 ? Math.round((t1 - entry) * 100) / 100 : 0);
+        const t2Pts = Number(r.target2Pts) || (entry > 0 && t2 > 0 ? Math.round((t2 - entry) * 100) / 100 : 0);
+        const slPts = Number(r.slPts) || (entry > 0 && sl > 0 ? Math.round((entry - sl) * 100) / 100 : 0);
+        const rr1 = slPts > 0 ? Math.round((t1Pts / slPts) * 100) / 100 : 0;
+        return {
+            id: String(r.id),
+            symbol: r.symbol || r.symbolBase,
+            symbolBase: r.symbolBase || r.symbol,
+            displayName: r.symbolBase || r.symbol,
+            side: r.side || 'CALL',
+            optionType: r.optionType || (r.side === 'PUT' ? 'PE' : 'CE'),
+            strike: String(r.strike || '--'),
+            lotSize: Number(r.lotSize) || 0,
+            entry,
+            liveLtp: Number(r.liveLtp) > 0 ? Number(r.liveLtp) : entry,
+            target1: t1,
+            target2: t2,
+            sl,
+            target1Pts: t1Pts,
+            target2Pts: t2Pts,
+            slPts,
+            rrRatio1: Number(r.rrRatio1) || rr1,
+            chancePct: Math.round(Number(r.chancePct ?? r.confluenceScore ?? 0)),
+            confluenceScore: Math.round(Number(r.confluenceScore ?? r.chancePct ?? 0)),
+            status: String(r.status || 'OPEN').toUpperCase(),
+            resultText: r.resultText || String(r.status || 'OPEN'),
+            pnl: Number.isFinite(Number(r.pnl)) ? Number(r.pnl) : 0,
+            pinned: Boolean(r.pinned),
+            createdMs: Number(r.createdMs) || Date.now(),
+            isSpecialIndex: true,
+            specialGroup: 'index',
+            specialTag: '★ SPECIAL INDEX'
+        };
+    }
+
+    function syncFromNotifHub(detail) {
+        const hub = window.RfNotifHub;
+        if (!hub || typeof hub.getSpecialEntries !== 'function') return;
+        const reason = String(detail?.reason || 'sync');
+        let changed = false;
+
+        if ((reason === 'delete' || reason === 'clear') && Array.isArray(detail?.deletedIds) && detail.deletedIds.length) {
+            const delSet = new Set(detail.deletedIds.map(String));
+            const before = state.history.length;
+            state.history = state.history.filter(h => h && !delSet.has(String(h.id)));
+            detail.deletedIds.forEach(id => state.emittedKeys.delete(String(id)));
+            if (state.history.length !== before) changed = true;
+        }
+
+        const hubEntries = hub.getSpecialEntries('index') || [];
+        const hubById = new Map(hubEntries.map(r => [String(r.id), r]));
+
+        // Update existing local items with live LTP, status, P/L, and pin state from hub
+        for (let i = 0; i < state.history.length; i++) {
+            const h = state.history[i];
+            if (!h) continue;
+            const live = hubById.get(String(h.id));
+            if (!live) {
+                if (typeof hub.isDeletedRecord === 'function' && hub.isDeletedRecord(h)) {
+                    state.history.splice(i, 1);
+                    state.emittedKeys.delete(String(h.id));
+                    i--;
+                    changed = true;
+                }
+                continue;
+            }
+            const nextStatus = String(live.status || 'OPEN').toUpperCase();
+            const nextLtp = Number(live.liveLtp) > 0 ? Number(live.liveLtp) : h.entry;
+            const nextPnl = Number.isFinite(Number(live.pnl)) ? Number(live.pnl) : 0;
+            const nextRes = live.resultText || nextStatus;
+            const nextPin = Boolean(live.pinned);
+            if (h.status !== nextStatus || Math.abs((Number(h.liveLtp) || 0) - nextLtp) > 0.005 || h.pnl !== nextPnl || h.resultText !== nextRes || Boolean(h.pinned) !== nextPin) {
+                state.history[i] = { ...h, status: nextStatus, resultText: nextRes, liveLtp: nextLtp, pnl: nextPnl, pinned: nextPin, chancePct: Math.round(Number(live.chancePct ?? h.chancePct ?? 0)) };
+                changed = true;
+            }
+            hubById.delete(String(h.id));
+        }
+
+        // Bring in any hub/cloud-synced Special Index records not yet in local history
+        for (const r of hubById.values()) {
+            const item = buildHistoryItemFromHub(r);
+            state.history.push(item);
+            state.emittedKeys.add(item.id);
+            changed = true;
+        }
+
+        if (changed) {
+            state.history.sort((a, b) => (Number(b.createdMs) || 0) - (Number(a.createdMs) || 0));
+            if (state.history.length > MAX_HISTORY) state.history.length = MAX_HISTORY;
+            saveHistory();
+        }
+        renderHistoryTable();
+    }
+
+    function fmtPnlMini(val) {
+        const n = Math.round(Number(val) || 0);
+        if (n === 0) return '₹0';
+        return `${n > 0 ? '+' : '-'}₹${Math.abs(n).toLocaleString('en-IN')}`;
+    }
+
     function renderHistoryTable() {
         const tbody = document.getElementById('spi-history-tbody');
         const cntEl = document.getElementById('spi-history-count');
@@ -289,7 +483,7 @@
         if (!tbody) return;
 
         if (state.history.length === 0) {
-            tbody.innerHTML = `<tr><td colspan="10" class="spi-empty-row">No ≥ 90% Special Index signals triggered yet. The scanner monitors SENSEX, NIFTY 50 &amp; BANK NIFTY every 15s and automatically pushes qualifying setups to the Master Table &amp; Notification Tab.</td></tr>`;
+            tbody.innerHTML = `<tr><td colspan="10" class="spi-empty-row">No ≥ 85% Special Index signals triggered yet. The scanner monitors SENSEX, NIFTY 50 &amp; BANK NIFTY on confirmed 5m candle closes and pushes qualifying setups to the Master Table &amp; Notification Tab.</td></tr>`;
             return;
         }
 
@@ -297,18 +491,24 @@
             const dt = new Date(s.createdMs || Date.now());
             const timeStr = dt.toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', hour12: true, timeZone: 'Asia/Kolkata' });
             const sideCls = s.side === 'PUT' ? 'is-put' : 'is-call';
+            const st = String(s.status || 'OPEN').toUpperCase();
+            const stLabel = s.resultText || (st === 'TGT_2_HIT' ? 'Tgt 2 Hit' : (st === 'TGT_1_HIT' ? 'Tgt 1 Hit' : (st === 'SL_HIT' ? 'SL Hit' : 'OPEN')));
+            const stCls = (st === 'TGT_1_HIT' || st === 'TGT_2_HIT') ? 'is-tgt' : (st === 'SL_HIT' ? 'is-sl' : 'is-open');
+            const ltpVal = Number(s.liveLtp) > 0 ? Number(s.liveLtp) : Number(s.entry) || 0;
+            const pnlVal = Number(s.pnl) || 0;
+            const pnlCls = pnlVal > 0 ? 'is-pos' : (pnlVal < 0 ? 'is-neg' : '');
             return `
-                <tr>
+                <tr data-sp-row-id="${escapeHtml(String(s.id || ''))}">
                     <td>${escapeHtml(timeStr)}</td>
                     <td><span class="notif-special-idx-badge">★ SPECIAL INDEX</span></td>
                     <td><strong>${escapeHtml(s.displayName)}</strong> ${escapeHtml(String(s.strike))}</td>
                     <td><span class="spi-side-pill ${sideCls}">${escapeHtml(s.side)} (${escapeHtml(s.optionType)})</span></td>
-                    <td><strong>${s.confluenceScore}%</strong></td>
-                    <td>₹${fmtNum(s.entry, 2)}</td>
+                    <td><strong>${s.confluenceScore || s.chancePct}%</strong></td>
+                    <td>₹${fmtNum(s.entry, 2)}<span class="spi-live-sub">LTP ₹${fmtNum(ltpVal, 2)}</span></td>
                     <td class="is-pos">₹${fmtNum(s.target1, 2)} (+${s.target1Pts})</td>
                     <td class="is-pos">₹${fmtNum(s.target2, 2)} (+${s.target2Pts})</td>
                     <td class="is-neg">₹${fmtNum(s.sl, 0)} (-${s.slPts})</td>
-                    <td>1:${s.rrRatio1}</td>
+                    <td><div class="spi-rr-sync"><span>1:${s.rrRatio1}</span><button type="button" class="spi-row-del-btn" data-spi-del="${escapeHtml(String(s.id || ''))}" title="Delete from Special Index & NOTIFICATION MSG" aria-label="Delete ${escapeHtml(s.displayName)}">×</button></div><span class="spi-status-mini ${stCls}">${escapeHtml(stLabel)}</span> <span class="spi-pnl-mini ${pnlCls}">${escapeHtml(fmtPnlMini(pnlVal))}</span></td>
                 </tr>
             `;
         }).join('');
@@ -408,17 +608,41 @@
         if (clearBtn && !clearBtn.dataset.bound) {
             clearBtn.dataset.bound = '1';
             clearBtn.addEventListener('click', () => {
-                state.history = [];
+                if (window.RfNotifHub && typeof window.RfNotifHub.deleteSpecialGroupEntries === 'function') {
+                    window.RfNotifHub.deleteSpecialGroupEntries('index');
+                }
+                state.history = state.history.filter(h => h && h.pinned);
                 saveHistory();
                 renderHistoryTable();
             });
         }
+        const tbody = document.getElementById('spi-history-tbody');
+        if (tbody && !tbody.dataset.bound) {
+            tbody.dataset.bound = '1';
+            tbody.addEventListener('click', ev => {
+                const delBtn = ev.target.closest('button[data-spi-del]');
+                if (!delBtn) return;
+                const id = delBtn.dataset.spiDel;
+                if (!id) return;
+                if (window.RfNotifHub && typeof window.RfNotifHub.deleteEntriesByIds === 'function') {
+                    window.RfNotifHub.deleteEntriesByIds([id], { allowPinned: true, group: 'index' });
+                }
+                state.history = state.history.filter(h => h && String(h.id) !== String(id));
+                state.emittedKeys.delete(String(id));
+                saveHistory();
+                renderHistoryTable();
+            });
+        }
+        if (!window.__rfSpiSyncBound) {
+            window.__rfSpiSyncBound = true;
+            window.addEventListener('rf:special-sync', ev => syncFromNotifHub(ev?.detail));
+        }
 
-        renderHistoryTable();
+        syncFromNotifHub({ reason: 'init' });
         if (window.SpecialIndexEngine) {
             renderSessionBanner([]);
         }
-        // Start light background scan after app loads so >= 90% setups auto-alert even from other tabs
+        // Start light background scan after app loads so >= 85% setups auto-alert even from other tabs
         setTimeout(() => runScan(false), 3500);
         if (!state.timerId) {
             state.timerId = setInterval(() => runScan(false), SCAN_INTERVAL_MS);
@@ -435,6 +659,7 @@
         openTab: openSpecialIndexTab,
         runScan,
         pushSignalToMasterAndAlerts,
+        syncFromNotifHub,
         getHistory: () => state.history.slice(),
         getLastResults: () => state.lastResults.slice()
     };

@@ -38,7 +38,7 @@
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
     <meta name="apple-mobile-web-app-title" content="RahulFinance">
     <!-- Stylesheet -->
-    <link rel="stylesheet" href="/style.css?v=20261223b">
+    <link rel="stylesheet" href="/style.css?v=20261223i">
     <!-- Import Map for @tanstack/table-core v9 ESM -->
     <script type="importmap">
     {
@@ -163,6 +163,14 @@
                     <button class="nav-btn nav-btn-special-index" id="tab-special-index" data-workspace-title="★ Special Index — Super AI Confluence Scanner">
                         <i class="fa-solid fa-star rf-icon spi-nav-star" aria-hidden="true"></i>
                         <span>Special Index</span>
+                    </button>
+                    <button class="nav-btn nav-btn-special-mcx" id="tab-special-mcx" data-workspace-title="★ Special MCX — GOLD &amp; SILVER MINI AI Scanner">
+                        <i class="fa-solid fa-gem rf-icon spm-nav-star" aria-hidden="true"></i>
+                        <span>Special MCX</span>
+                    </button>
+                    <button class="nav-btn nav-btn-special-equities" id="tab-special-equities" data-workspace-title="★ Special Equities — NSE F&amp;O AI Scanner">
+                        <i class="fa-solid fa-bolt rf-icon spe-nav-star" aria-hidden="true"></i>
+                        <span>Special Equities</span>
                     </button>
                     <button class="nav-btn" id="tab-all-in-one" data-workspace-title="Rahul All-in-One Trading Terminal">
                         <i data-lucide="terminal" class="rf-icon"></i>
@@ -582,6 +590,116 @@
                     </div>
                 </section>
 
+                <!-- STANDALONE MODULE: ★ SPECIAL MCX (GOLD MINI & SILVER MINI Super AI Confluence) -->
+                <section id="special-mcx-tab-content" class="spi-shell spm-shell hidden" aria-label="Special MCX Super AI Confluence Scanner">
+                    <div class="spi-topbar">
+                        <div class="spi-title-wrap">
+                            <h2 class="spi-title">
+                                <span class="notif-special-idx-badge is-mcx">★ SPECIAL MCX</span>
+                                Super AI Confluence Scanner
+                            </h2>
+                            <p class="spi-sub">Exclusive 5-minute institutional scanner for <strong>GOLD MINI</strong> &amp; <strong>SILVER MINI</strong> CE/PE options (50–200+ pt moves). Signals fire strictly at <strong>85%–95%</strong> on confirmed 5m close with SuperTrend (7,2), ADX &gt; 25 &amp; RVOL ≥ 1.8x.</p>
+                        </div>
+                        <div class="spi-actions">
+                            <span id="spm-last-scan-label" class="spi-last-scan">Initializing live 5m MCX scan...</span>
+                            <button type="button" id="spm-scan-now-btn" class="notif-action-btn spi-scan-btn" title="Run Special MCX Confluence Scan Now">
+                                <i class="fa-solid fa-rotate"></i> Scan Now
+                            </button>
+                        </div>
+                    </div>
+
+                    <div id="spm-session-banner" class="spi-session-banner is-closed" aria-live="polite"></div>
+
+                    <div id="spm-scanner-grid" class="spi-scanner-grid spm-scanner-grid" aria-label="Live MCX AI Confluence Meters"></div>
+
+                    <div class="spi-history-panel">
+                        <div class="spi-history-head">
+                            <h3><i class="fa-solid fa-bolt"></i> Special MCX Signal Log (<span id="spm-history-count">0</span>)</h3>
+                            <button type="button" id="spm-clear-history-btn" class="notif-action-btn is-danger" title="Clear Special MCX local history">
+                                <i class="fa-solid fa-trash-can"></i> Clear Log
+                            </button>
+                        </div>
+                        <div class="spi-history-wrap">
+                            <table class="spi-history-tbl">
+                                <thead>
+                                    <tr>
+                                        <th>TIME (IST)</th>
+                                        <th>BADGE</th>
+                                        <th>COMMODITY &amp; ATM</th>
+                                        <th>SIDE</th>
+                                        <th>AI SCORE</th>
+                                        <th>ENTRY</th>
+                                        <th>TARGET 1</th>
+                                        <th>TARGET 2</th>
+                                        <th>STOP LOSS</th>
+                                        <th>R:R (T1)</th>
+                                    </tr>
+                                </thead>
+                                <tbody id="spm-history-tbody"></tbody>
+                            </table>
+                        </div>
+                    </div>
+                </section>
+
+                <!-- STANDALONE MODULE: ★ SPECIAL EQUITIES (High-Momentum NSE F&O Stocks Super AI Confluence) -->
+                <section id="special-equities-tab-content" class="spi-shell spe-shell hidden" aria-label="Special Equities Super AI Confluence Scanner">
+                    <div class="spi-topbar">
+                        <div class="spi-title-wrap">
+                            <h2 class="spi-title">
+                                <span class="notif-special-idx-badge is-equities">★ SPECIAL EQUITIES</span>
+                                NSE F&amp;O Super AI Scanner
+                            </h2>
+                            <p class="spi-sub">Exclusive 5-minute institutional scanner for 12 liquid NSE F&amp;O stocks (+ any custom NSE symbol). Signals fire strictly at <strong>85%–95%</strong> on confirmed 5m close with 15-Min ORB Breakout, ADX &gt; 25 &amp; RVOL ≥ 2.0x.</p>
+                        </div>
+                        <div class="spi-actions">
+                            <span id="spe-last-scan-label" class="spi-last-scan">Initializing live 5m NSE scan...</span>
+                            <button type="button" id="spe-scan-now-btn" class="notif-action-btn spi-scan-btn" title="Run Special Equities Confluence Scan Now">
+                                <i class="fa-solid fa-rotate"></i> Scan Now
+                            </button>
+                        </div>
+                    </div>
+
+                    <div id="spe-session-banner" class="spi-session-banner is-closed" aria-live="polite"></div>
+
+                    <div class="spe-search-bar">
+                        <i class="fa-solid fa-magnifying-glass spe-search-ico" aria-hidden="true"></i>
+                        <input type="text" id="spe-stock-search" class="spe-search-input" placeholder="Search or add any NSE stock (e.g. RELIANCE, MARUTI, SUNPHARMA)..." autocomplete="off" spellcheck="false">
+                        <button type="button" id="spe-add-stock-btn" class="notif-action-btn spe-add-btn">
+                            <i class="fa-solid fa-plus"></i> Add &amp; Scan
+                        </button>
+                    </div>
+
+                    <div id="spe-scanner-grid" class="spi-scanner-grid spe-scanner-grid" aria-label="Live Equities AI Confluence Meters"></div>
+
+                    <div class="spi-history-panel">
+                        <div class="spi-history-head">
+                            <h3><i class="fa-solid fa-bolt"></i> Special Equities Signal Log (<span id="spe-history-count">0</span>)</h3>
+                            <button type="button" id="spe-clear-history-btn" class="notif-action-btn is-danger" title="Clear Special Equities local history">
+                                <i class="fa-solid fa-trash-can"></i> Clear Log
+                            </button>
+                        </div>
+                        <div class="spi-history-wrap">
+                            <table class="spi-history-tbl">
+                                <thead>
+                                    <tr>
+                                        <th>TIME (IST)</th>
+                                        <th>BADGE</th>
+                                        <th>STOCK &amp; ATM</th>
+                                        <th>SIDE</th>
+                                        <th>AI SCORE</th>
+                                        <th>ENTRY</th>
+                                        <th>TARGET 1</th>
+                                        <th>TARGET 2</th>
+                                        <th>STOP LOSS</th>
+                                        <th>R:R (T1)</th>
+                                    </tr>
+                                </thead>
+                                <tbody id="spe-history-tbody"></tbody>
+                            </table>
+                        </div>
+                    </div>
+                </section>
+
                 <!-- DEFAULT OPEN TAB: NOTIFICATION MSG (System Signals Log) -->
                 <section id="notification-msg-tab-content" class="notif-hub-shell" aria-label="NOTIFICATION MSG System Signals Log">
                     <!-- Fullscreen Live 5-Ticker Strip (visible only in Maximize/Fullscreen mode) -->
@@ -629,6 +747,7 @@
                         <button type="button" class="notif-filter-btn" data-notif-filter="candle_chart_basic">Candle Chart Basic <span id="notif-cnt-candle_chart_basic">0</span></button>
                         <button type="button" class="notif-filter-btn" data-notif-filter="ai_digital">AI DIGITAL <span id="notif-cnt-ai_digital">0</span></button>
                         <button type="button" class="notif-filter-btn" data-notif-filter="ai_charts">AI CHARTS <span id="notif-cnt-ai_charts">0</span></button>
+                        <button type="button" class="notif-filter-btn is-special-msg" data-notif-filter="special_msg">★ Special Msg <span id="notif-cnt-special_msg">0</span><span id="notif-special-unread-badge" class="notif-tab-unread-badge hidden" aria-label="Unread special signals">0</span></button>
                         <span class="notif-filter-divider" aria-hidden="true"></span>
                         <button type="button" class="notif-filter-btn is-archive" data-notif-filter="contract_over">Contract Over <span id="notif-cnt-contract_over">0</span></button>
                         <button type="button" class="notif-filter-btn is-notif-log" data-notif-filter="notifications">Notifications <span id="notif-cnt-notifications">0</span></button>
@@ -4057,15 +4176,19 @@
     <script src="/rf-ai-charts.js?v=20261223d" defer></script>
     <script src="/aio-strategy-engine.js?v=20261221a" defer></script>
     <script src="/rf-all-in-one.js?v=20261223d" defer></script>
-    <script src="/rf-notif-hub.js?v=20261223d" defer></script>
-    <script src="/special-index-engine.js?v=20261223c" defer></script>
-    <script src="/rf-special-index.js?v=20261223d" defer></script>
+    <script src="/rf-notif-hub.js?v=20261223j" defer></script>
+    <script src="/special-index-engine.js?v=20261223e" defer></script>
+    <script src="/rf-special-index.js?v=20261223i" defer></script>
+    <script src="/special-mcx-engine.js?v=20261223e" defer></script>
+    <script src="/rf-special-mcx.js?v=20261223i" defer></script>
+    <script src="/special-equities-engine.js?v=20261223g" defer></script>
+    <script src="/rf-special-equities.js?v=20261223i" defer></script>
     <script src="/rf-net-health.js?v=20261214a" defer></script>
     <script src="/rf-terminal-ui.js?v=20261222m" defer></script>
     <script type="module" src="/rf-tanstack-grid.js"></script>
     <script src="/rf-auth-admin.js?v=20261222f" defer></script>
     <script src="/rf-push.js?v=20261222h" defer></script>
-    <script src="/app.js?v=20261222f" defer></script>
+    <script src="/app.js?v=20261223e" defer></script>
     <div id="rf-live-signal-bar" class="rf-live-signal-bar hidden" role="status" aria-live="polite" title="Click to open NOTIFICATION MSG -> ALL">
         <span class="rf-lsb-dot" aria-hidden="true"></span>
         <span id="rf-lsb-mod" class="rf-lsb-mod">LIVE</span>

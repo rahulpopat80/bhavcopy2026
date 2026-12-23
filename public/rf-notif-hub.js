@@ -292,27 +292,88 @@
         return `${sign}${Number.isInteger(rounded) ? rounded : rounded.toFixed(1)}`;
     }
 
+    function fmtPctCompact(val) {
+        if (!Number.isFinite(val)) return '--';
+        const rounded = Math.round(val * 10) / 10;
+        const sign = rounded > 0 ? '+' : '';
+        return `${sign}${Number.isInteger(rounded) ? rounded : rounded.toFixed(1)}%`;
+    }
+
+    function formatSlCellInfo(rec) {
+        const sl = Number(rec?.sl) || 0;
+        const entry = Number(rec?.entry) || 0;
+        if (!rec?.isSpecialEquities || sl <= 0 || entry <= 0) {
+            const txt = `₹${fmtNum(sl, 0)}`;
+            return { text: txt, html: escapeHtml(txt), title: '', isMulti: false };
+        }
+        const slPtsRaw = Number.isFinite(Number(rec.slPts)) && Number(rec.slPts) > 0
+            ? Number(rec.slPts)
+            : Math.max(0, entry - sl);
+        const slPctRaw = Number.isFinite(Number(rec.slPct)) && Number(rec.slPct) > 0
+            ? Number(rec.slPct)
+            : (slPtsRaw / entry) * 100;
+        const slPts = Math.round(slPtsRaw * 10) / 10;
+        const slPct = Math.round(slPctRaw * 10) / 10;
+        const ptsStr = Number.isInteger(slPts) ? String(slPts) : slPts.toFixed(1);
+        const pctStr = Number.isInteger(slPct) ? String(slPct) : slPct.toFixed(1);
+        const line1 = `₹${fmtNum(sl, 2)}`;
+        const line2 = `-${ptsStr} (${pctStr}%)`;
+        return {
+            text: `${line1} (${line2})`,
+            html: `<span class="eq-lv-main">${escapeHtml(line1)}</span><span class="eq-lv-sub">${escapeHtml(line2)}</span>`,
+            title: `SL: ₹${fmtNum(sl, 2)} (-${slPts.toFixed(1)} pts / -${slPct.toFixed(1)}%)`,
+            isMulti: true
+        };
+    }
+
     function computeTgtPointsInfo(rec) {
         const entry = Number(rec?.entry) || 0;
         const t1 = Number(rec?.target1) || 0;
         const t2 = Number(rec?.target2) || 0;
-        if (entry <= 0) return { text: '--', title: 'Entry unavailable', pos: false };
+        if (entry <= 0) return { text: '--', html: '--', title: 'Entry unavailable', pos: false, isMulti: false };
         const p1 = t1 > 0 ? (t1 - entry) : NaN;
         const p2 = t2 > 0 ? (t2 - entry) : NaN;
-        if (Number.isFinite(p1) && Number.isFinite(p2)) {
+        if (rec?.isSpecialEquities && Number.isFinite(p1) && Number.isFinite(p2)) {
+            const pct1 = Number.isFinite(Number(rec.target1Pct)) && Number(rec.target1Pct) > 0
+                ? Number(rec.target1Pct)
+                : (p1 / entry) * 100;
+            const pct2 = Number.isFinite(Number(rec.target2Pct)) && Number(rec.target2Pct) > 0
+                ? Number(rec.target2Pct)
+                : (p2 / entry) * 100;
+            const slVal = Number(rec?.sl) || 0;
+            const slPts = slVal > 0 ? Math.max(0, entry - slVal) : NaN;
+            const slPct = Number.isFinite(Number(rec.slPct)) && Number(rec.slPct) > 0
+                ? Number(rec.slPct)
+                : (Number.isFinite(slPts) ? (slPts / entry) * 100 : NaN);
+            const l1 = `${fmtPtsCompact(p1)} (${fmtPctCompact(pct1)})`;
+            const l2 = `${fmtPtsCompact(p2)} (${fmtPctCompact(pct2)})`;
             return {
-                text: `${fmtPtsCompact(p1)} / ${fmtPtsCompact(p2)}`,
+                text: `${l1} / ${l2}`,
+                html: `<span class="eq-lv-main">${escapeHtml(l1)}</span><span class="eq-lv-sub">${escapeHtml(l2)}</span>`,
+                title: `T1: ${fmtPtsCompact(p1)} pts (${fmtPctCompact(pct1)}) | T2: ${fmtPtsCompact(p2)} pts (${fmtPctCompact(pct2)})${Number.isFinite(slPts) ? ` | SL: -${slPts.toFixed(1)} pts (-${slPct.toFixed(1)}%)` : ''}`,
+                pos: p1 > 0 || p2 > 0,
+                isMulti: true
+            };
+        }
+        if (Number.isFinite(p1) && Number.isFinite(p2)) {
+            const txt = `${fmtPtsCompact(p1)} / ${fmtPtsCompact(p2)}`;
+            return {
+                text: txt,
+                html: escapeHtml(txt),
                 title: `Tgt 1 - Entry: ${fmtPtsCompact(p1)} pts | Tgt 2 - Entry: ${fmtPtsCompact(p2)} pts`,
-                pos: p1 > 0 || p2 > 0
+                pos: p1 > 0 || p2 > 0,
+                isMulti: false
             };
         }
         if (Number.isFinite(p1)) {
-            return { text: `${fmtPtsCompact(p1)} pts`, title: `Tgt 1 - Entry: ${fmtPtsCompact(p1)} pts`, pos: p1 > 0 };
+            const txt = `${fmtPtsCompact(p1)} pts`;
+            return { text: txt, html: escapeHtml(txt), title: `Tgt 1 - Entry: ${fmtPtsCompact(p1)} pts`, pos: p1 > 0, isMulti: false };
         }
         if (Number.isFinite(p2)) {
-            return { text: `${fmtPtsCompact(p2)} pts`, title: `Tgt 2 - Entry: ${fmtPtsCompact(p2)} pts`, pos: p2 > 0 };
+            const txt = `${fmtPtsCompact(p2)} pts`;
+            return { text: txt, html: escapeHtml(txt), title: `Tgt 2 - Entry: ${fmtPtsCompact(p2)} pts`, pos: p2 > 0, isMulti: false };
         }
-        return { text: '--', title: 'Target unavailable', pos: false };
+        return { text: '--', html: '--', title: 'Target unavailable', pos: false, isMulti: false };
     }
 
     function buildGaugeArcPath(cx, cy, rOuter, rInner, startDeg, endDeg) {
@@ -1368,8 +1429,11 @@
 
         const target1 = parsePriceNum(raw.target1 ?? raw.tgt1 ?? raw.optTarget1 ?? 0) || 0;
         const target2 = parsePriceNum(raw.target2 ?? raw.tgt2 ?? raw.optTarget2 ?? 0) || 0;
+        const isSpEqRaw = Boolean(raw.isSpecialEquities || String(raw.specialGroup || '').toLowerCase() === 'equities' || String(raw.specialTag || '').toUpperCase().includes('EQUIT'));
         const rawSl = parsePriceNum(raw.sl ?? raw.sl1 ?? raw.stopLoss ?? raw.optSl ?? raw.optSl1 ?? 0) || 0;
-        const sl = rawSl > 0 ? roundSlInt(rawSl) : (entry > 0 ? roundSlInt(entry * 0.85) : 0);
+        const sl = rawSl > 0
+            ? (isSpEqRaw ? Math.round(rawSl * 100) / 100 : roundSlInt(rawSl))
+            : (entry > 0 ? (isSpEqRaw ? Math.round(entry * 0.89 * 100) / 100 : roundSlInt(entry * 0.85)) : 0);
 
         let status = normalizeResultStatus(raw.status, raw.resultText);
         // Never allow market-close expiry text to become SL unless price actually breached SL
@@ -1408,6 +1472,13 @@
             target1,
             target2,
             sl,
+            optionAtr14: Number.isFinite(Number(raw.optionAtr14)) && Number(raw.optionAtr14) > 0 ? Number(raw.optionAtr14) : 0,
+            target1Pts: Number.isFinite(Number(raw.target1Pts)) ? Number(raw.target1Pts) : 0,
+            target2Pts: Number.isFinite(Number(raw.target2Pts)) ? Number(raw.target2Pts) : 0,
+            slPts: Number.isFinite(Number(raw.slPts)) ? Number(raw.slPts) : 0,
+            target1Pct: Number.isFinite(Number(raw.target1Pct)) ? Number(raw.target1Pct) : 0,
+            target2Pct: Number.isFinite(Number(raw.target2Pct)) ? Number(raw.target2Pct) : 0,
+            slPct: Number.isFinite(Number(raw.slPct)) ? Number(raw.slPct) : 0,
             status,
             resultText: statusDisplayText(status),
             chancePct: Number.isFinite(Number(raw.chancePct ?? raw.possibilityPct ?? raw.confluenceScore ?? raw.strengthScore)) ? Math.round(Number(raw.chancePct ?? raw.possibilityPct ?? raw.confluenceScore ?? raw.strengthScore)) : 70,
@@ -1424,7 +1495,10 @@
             interval: String(raw.interval || '5m').toLowerCase(),
             sigId: raw.sigId || null,
             signalTimeSec: Number(raw.signalTimeSec) || Math.floor(createdMs / 1000),
-            isSpecialIndex: Boolean(raw.isSpecialIndex),
+            isSpecialIndex: Boolean(raw.isSpecialIndex || raw.isSpecialMcx || raw.isSpecialEquities),
+            isSpecialMcx: Boolean(raw.isSpecialMcx || String(raw.specialGroup || '').toLowerCase() === 'mcx' || String(raw.specialTag || '').toUpperCase().includes('MCX')),
+            isSpecialEquities: Boolean(raw.isSpecialEquities || String(raw.specialGroup || '').toLowerCase() === 'equities' || String(raw.specialTag || '').toUpperCase().includes('EQUIT')),
+            specialGroup: raw.specialGroup ? String(raw.specialGroup).toLowerCase() : (raw.isSpecialMcx ? 'mcx' : (raw.isSpecialEquities ? 'equities' : (raw.isSpecialIndex ? 'index' : ''))),
             specialTag: raw.specialTag ? String(raw.specialTag) : ''
         };
         reconcileOptionResultFromPrices(rec, false);
@@ -2084,6 +2158,7 @@
             savePersisted(true);
             renderTable();
             refreshCrossTabViewsAfterSeen();
+            dispatchSpecialSyncEvent('cloud', {});
         }
     }
 
@@ -2138,6 +2213,13 @@
             target1: rec.target1,
             target2: rec.target2,
             sl: rec.sl,
+            optionAtr14: Number(rec.optionAtr14) || 0,
+            target1Pts: Number(rec.target1Pts) || 0,
+            target2Pts: Number(rec.target2Pts) || 0,
+            slPts: Number(rec.slPts) || 0,
+            target1Pct: Number(rec.target1Pct) || 0,
+            target2Pct: Number(rec.target2Pct) || 0,
+            slPct: Number(rec.slPct) || 0,
             optOutcomeConfirmed: Boolean(rec.optOutcomeConfirmed),
             isLiveOcLtp: Boolean(rec.isLiveOcLtp),
             optPeakLtp: Number(rec.optPeakLtp) || 0,
@@ -2151,7 +2233,10 @@
             sigId: rec.sigId || null,
             signalTimeSec: rec.signalTimeSec,
             interval: rec.interval || '5m',
-            isSpecialIndex: Boolean(rec.isSpecialIndex),
+            isSpecialIndex: Boolean(rec.isSpecialIndex || rec.isSpecialMcx || rec.isSpecialEquities),
+            isSpecialMcx: Boolean(rec.isSpecialMcx),
+            isSpecialEquities: Boolean(rec.isSpecialEquities),
+            specialGroup: rec.specialGroup ? String(rec.specialGroup) : '',
             specialTag: rec.specialTag ? String(rec.specialTag) : ''
         };
         if (existingIdx !== -1) {
@@ -2442,6 +2527,9 @@
             if (!opts.skipRender && mutated && !autoOpened) {
                 renderTable();
             }
+            if (isSpecialSignalRecord(rec)) {
+                dispatchSpecialSyncEvent('upsert', { rec, group: getSpecialGroupOfRecord(rec) });
+            }
             return rec;
         }
 
@@ -2463,6 +2551,9 @@
             } else {
                 scheduleRender();
             }
+        }
+        if (mutated && isSpecialSignalRecord(rec)) {
+            dispatchSpecialSyncEvent('upsert', { rec, group: getSpecialGroupOfRecord(rec) });
         }
         return rec;
     }
@@ -3232,17 +3323,91 @@
             }
         }
 
+        // Also keep any active Special Index / MCX / Equities records reconciled even when NOTIFICATION MSG is filtered elsewhere
+        let specialTickChanged = false;
+        const specialSeenIds = new Set(getFilteredRows().map(r => r && r.id).filter(Boolean));
+        for (const rec of state.entries) {
+            if (!rec || !isSpecialSignalRecord(rec)) continue;
+            if (specialSeenIds.has(rec.id)) {
+                specialTickChanged = specialTickChanged || ltpChanged || statusChanged;
+                continue;
+            }
+            const spFlash = applyOptionBatchQuoteToRecord(rec);
+            if (spFlash !== 0) {
+                ltpChanged = true;
+                specialTickChanged = true;
+            }
+            const hasSpLive = optionLtpCache.has(getOptionBatchKey(rec));
+            const prevSpStatus = rec.status;
+            reconcileOptionResultFromPrices(rec, hasSpLive);
+            if (rec.status !== prevSpStatus) {
+                statusChanged = true;
+                specialTickChanged = true;
+                if (rec.status === 'TGT_1_HIT' || rec.status === 'TGT_2_HIT' || rec.status === 'SL_HIT') {
+                    markRecordAutoSeen(rec);
+                    recordNotificationEvent(rec, rec.status, nowMs);
+                }
+            }
+        }
+
         if (statusChanged) {
             enforceContractOverTransitions();
             savePersisted();
             scheduleRender();
+            dispatchSpecialSyncEvent('tick', {});
         } else if (ltpChanged && (nowMs - (state.lastLtpSaveAt || 0)) >= 10000) {
             state.lastLtpSaveAt = nowMs;
             savePersisted();
+            dispatchSpecialSyncEvent('tick', {});
+        } else if (specialTickChanged) {
+            dispatchSpecialSyncEvent('tick', {});
         }
     }
 
+    function isSpecialSignalRecord(rec) {
+        if (!rec) return false;
+        if (rec.isSpecialIndex || rec.isSpecialMcx || rec.isSpecialEquities) return true;
+        const grp = String(rec.specialGroup || '').toLowerCase();
+        if (grp === 'index' || grp === 'mcx' || grp === 'equities') return true;
+        return String(rec.specialTag || '').toUpperCase().includes('SPECIAL');
+    }
+
+    function getSpecialBadgeMeta(rec) {
+        if (!isSpecialSignalRecord(rec)) return null;
+        const tagUpper = String(rec.specialTag || '').toUpperCase();
+        const grp = String(rec.specialGroup || '').toLowerCase();
+        if (rec.isSpecialMcx || grp === 'mcx' || tagUpper.includes('MCX')) {
+            return { rowCls: ' is-special-index is-special-mcx', badgeCls: ' is-mcx', label: rec.specialTag || '★ SPECIAL MCX' };
+        }
+        if (rec.isSpecialEquities || grp === 'equities' || tagUpper.includes('EQUIT')) {
+            return { rowCls: ' is-special-index is-special-equities', badgeCls: ' is-equities', label: rec.specialTag || '★ SPECIAL EQUITIES' };
+        }
+        return { rowCls: ' is-special-index', badgeCls: '', label: rec.specialTag || '★ SPECIAL INDEX' };
+    }
+
+    function getSpecialCombinedRows() {
+        const seen = new Set();
+        const out = [];
+        for (const r of [...state.entries, ...state.archive]) {
+            if (!r || !isSpecialSignalRecord(r)) continue;
+            const key = String(r.id || '');
+            if (key && seen.has(key)) continue;
+            if (key) seen.add(key);
+            out.push(r);
+        }
+        out.sort((a, b) => {
+            const pa = a.pinned ? 1 : 0;
+            const pb = b.pinned ? 1 : 0;
+            if (pa !== pb) return pb - pa;
+            return (Number(b.createdMs) || 0) - (Number(a.createdMs) || 0);
+        });
+        return out;
+    }
+
     function getFilteredRows() {
+        if (state.activeView === 'special_msg') {
+            return getSpecialCombinedRows();
+        }
         if (state.activeView === 'contract_over') {
             if (state.contractOverFilter && state.contractOverFilter !== 'all') {
                 return state.archive.filter(r => r.moduleId === state.contractOverFilter);
@@ -3514,8 +3679,8 @@
                 <td class="notif-td-num notif-td-entry" data-label="Entry">₹${fmtNum(merged.entry, 2)}</td>
                 <td class="notif-td-num notif-td-ltp ${getLtpTrendClass(merged)}" data-role="ltp" data-label="Live LTP">₹${fmtNum(merged.liveLtp, 2)}</td>
                 <td class="notif-td-num notif-td-tgts" data-label="Target 1 / 2">₹${fmtNum(merged.target1, 2)} / ₹${fmtNum(merged.target2, 2)}</td>
-                <td class="notif-td-num notif-td-sl" data-label="Stop Loss">₹${fmtNum(merged.sl, 0)}</td>
-                <td class="notif-td-num notif-td-tgtpts ${tgtPtsInfo.pos ? 'is-pos' : ''}" data-label="Tgt Points" title="${escapeHtml(tgtPtsInfo.title)}">${escapeHtml(tgtPtsInfo.text)}</td>
+                <td class="notif-td-num notif-td-sl${formatSlCellInfo(merged).isMulti ? ' is-eq-multi' : ''}" data-label="Stop Loss" title="${escapeHtml(formatSlCellInfo(merged).title)}">${formatSlCellInfo(merged).html}</td>
+                <td class="notif-td-num notif-td-tgtpts ${tgtPtsInfo.pos ? 'is-pos' : ''}${tgtPtsInfo.isMulti ? ' is-eq-multi' : ''}" data-label="Tgt Points" title="${escapeHtml(tgtPtsInfo.title)}">${tgtPtsInfo.html}</td>
                 <td class="notif-td-num notif-td-pnl ${pnl > 0 ? 'is-pos' : (pnl < 0 ? 'is-neg' : '')}" data-role="pnl" data-label="Profit / Loss">${escapeHtml(fmtInr(pnl, 0))}</td>
                 <td class="notif-td-res" data-label="Result"><span class="notif-res-badge ${resCls}" data-role="res">${escapeHtml(merged.resultText)}</span></td>
                 <td class="notif-td-sel" data-label="Delete"><label class="notif-inline-chk-lbl" title="Select to delete"><span class="notif-chk-mob-tag is-del">Del</span><input type="checkbox" class="notif-sel-chk" ${isSel ? 'checked' : ''} aria-label="Select notification ${escapeHtml(merged.symbolBase)}"></label></td>
@@ -3731,12 +3896,14 @@
         renderTipsCountPanel();
 
         // Update filter button counts
+        const specialCombinedRows = getSpecialCombinedRows();
         const countElMap = {
             all: state.entries.length,
             aio: state.entries.filter(r => r.moduleId === 'aio').length,
             candle_chart_basic: state.entries.filter(r => r.moduleId === 'candle_chart_basic').length,
             ai_digital: state.entries.filter(r => r.moduleId === 'ai_digital').length,
             ai_charts: state.entries.filter(r => r.moduleId === 'ai_charts').length,
+            special_msg: specialCombinedRows.length,
             contract_over: state.archive.length,
             notifications: state.notifEvents.length
         };
@@ -3756,7 +3923,9 @@
         syncHeaderSeenButtonState(document.getElementById('notif-toggle-all-seen-btn'), rows);
         if (!rows.length) {
             state.rowDomMap.clear();
-            const msg = state.activeView === 'contract_over'
+            const msg = state.activeView === 'special_msg'
+                ? 'No Special signals yet. Confirmed 85%–95% setups from Special Index, Special MCX & Special Equities appear here in real time.'
+                : state.activeView === 'contract_over'
                 ? (state.contractOverFilter !== 'all'
                     ? `No Contract Over signals found for ${getModuleMeta(state.contractOverFilter).label}.`
                     : 'Contract Over archive is empty. Settled Tgt 2 Hit and SL Hit signals appear here permanently.')
@@ -3786,12 +3955,13 @@
             const expTodayHtml = rec.expToday ? `<span class="notif-exp-today">Exp. Today</span>` : '';
             const ageStr = `${rec.time12} ${formatAgeSuffix(rec.createdMs, nowMs)}`;
             const tgtPtsInfo = computeTgtPointsInfo(rec);
-            const contractSig = `${rec.moduleId}|${rec.side}|${rec.symbolBase}|${rec.expiryTag}|${rec.strike}|${rec.lotSize}|${rec.expToday ? 1 : 0}|${rec.isSpecialIndex ? 1 : 0}|${rec.specialTag || ''}`;
+            const spMeta = getSpecialBadgeMeta(rec);
+            const contractSig = `${rec.moduleId}|${rec.side}|${rec.symbolBase}|${rec.expiryTag}|${rec.strike}|${rec.lotSize}|${rec.expToday ? 1 : 0}|${spMeta ? spMeta.badgeCls + '|' + spMeta.label : ''}`;
 
             const cached = canPatchDom ? prevDomMap.get(rec.id) : null;
             if (cached && cached.tr && cached.tr.parentNode === tbody) {
                 cached.rec = rec;
-                cached.tr.className = `notif-row${isPin ? ' is-pinned' : ''}${isSeen ? '' : ' is-unseen'}${isSel ? ' is-selected' : ''}${rec.isSpecialIndex ? ' is-special-index' : ''}`;
+                cached.tr.className = `notif-row${isPin ? ' is-pinned' : ''}${isSeen ? '' : ' is-unseen'}${isSel ? ' is-selected' : ''}${spMeta ? spMeta.rowCls : ''}`;
                 if (cached.selChk && cached.selChk.checked !== isSel) cached.selChk.checked = isSel;
                 if (cached.lockBtn) {
                     cached.lockBtn.classList.toggle('is-locked', isPin);
@@ -3820,8 +3990,8 @@
                 if (cached.contractSig !== contractSig) {
                     cached.contractSig = contractSig;
                     if (cached.modEl) {
-                        cached.modEl.innerHTML = rec.isSpecialIndex
-                            ? `<span class="notif-special-idx-badge">${escapeHtml(rec.specialTag || '★ SPECIAL INDEX')}</span>`
+                        cached.modEl.innerHTML = spMeta
+                            ? `<span class="notif-special-idx-badge${spMeta.badgeCls}">${escapeHtml(spMeta.label)}</span>`
                             : `<span class="notif-mod-badge" style="--mod-color:${mod.color}">${escapeHtml(mod.label)}</span>`;
                     }
                     if (cached.scriptEl) {
@@ -3847,11 +4017,22 @@
                 if (cached.ltpEl) applyLtpDomUpdate(cached.ltpEl, rec.liveLtp, rec, 0);
                 const tgtsStr = `₹${fmtNum(rec.target1, 2)} / ₹${fmtNum(rec.target2, 2)}`;
                 if (cached.tgtsEl && cached.tgtsEl.textContent !== tgtsStr) cached.tgtsEl.textContent = tgtsStr;
-                const slStr = `₹${fmtNum(rec.sl, 0)}`;
-                if (cached.slEl && cached.slEl.textContent !== slStr) cached.slEl.textContent = slStr;
+                const slInfo = formatSlCellInfo(rec);
+                if (cached.slEl) {
+                    if (cached.slEl.dataset.valKey !== slInfo.text) {
+                        cached.slEl.innerHTML = slInfo.html;
+                        cached.slEl.dataset.valKey = slInfo.text;
+                    }
+                    cached.slEl.classList.toggle('is-eq-multi', Boolean(slInfo.isMulti));
+                    if (cached.slEl.title !== slInfo.title) cached.slEl.title = slInfo.title;
+                }
                 if (cached.tgtPtsEl) {
-                    if (cached.tgtPtsEl.textContent !== tgtPtsInfo.text) cached.tgtPtsEl.textContent = tgtPtsInfo.text;
+                    if (cached.tgtPtsEl.dataset.valKey !== tgtPtsInfo.text) {
+                        cached.tgtPtsEl.innerHTML = tgtPtsInfo.html;
+                        cached.tgtPtsEl.dataset.valKey = tgtPtsInfo.text;
+                    }
                     cached.tgtPtsEl.classList.toggle('is-pos', Boolean(tgtPtsInfo.pos));
+                    cached.tgtPtsEl.classList.toggle('is-eq-multi', Boolean(tgtPtsInfo.isMulti));
                     cached.tgtPtsEl.title = tgtPtsInfo.title;
                 }
                 const pnlStr = fmtInr(pnl, 0);
@@ -3872,11 +4053,11 @@
             }
 
             const tr = document.createElement('tr');
-            tr.className = `notif-row${isPin ? ' is-pinned' : ''}${isSeen ? '' : ' is-unseen'}${isSel ? ' is-selected' : ''}${rec.isSpecialIndex ? ' is-special-index' : ''}`;
+            tr.className = `notif-row${isPin ? ' is-pinned' : ''}${isSeen ? '' : ' is-unseen'}${isSel ? ' is-selected' : ''}${spMeta ? spMeta.rowCls : ''}`;
             tr.dataset.recId = rec.id;
             tr.dataset.notifId = rec.id;
-            const modBadgeHtml = rec.isSpecialIndex
-                ? `<span class="notif-special-idx-badge">${escapeHtml(rec.specialTag || '★ SPECIAL INDEX')}</span>`
+            const modBadgeHtml = spMeta
+                ? `<span class="notif-special-idx-badge${spMeta.badgeCls}">${escapeHtml(spMeta.label)}</span>`
                 : `<span class="notif-mod-badge" style="--mod-color:${mod.color}">${escapeHtml(mod.label)}</span>`;
 
             tr.innerHTML = `
@@ -3912,8 +4093,8 @@
                 <td class="notif-td-num notif-td-entry" data-label="Entry">₹${fmtNum(rec.entry, 2)}</td>
                 <td class="notif-td-num notif-td-ltp ${getLtpTrendClass(rec)}" data-role="ltp" data-label="Live LTP">₹${fmtNum(rec.liveLtp, 2)}</td>
                 <td class="notif-td-num notif-td-tgts" data-label="Target 1 / 2">₹${fmtNum(rec.target1, 2)} / ₹${fmtNum(rec.target2, 2)}</td>
-                <td class="notif-td-num notif-td-sl" data-label="Stop Loss">₹${fmtNum(rec.sl, 0)}</td>
-                <td class="notif-td-num notif-td-tgtpts ${tgtPtsInfo.pos ? 'is-pos' : ''}" data-label="Tgt Points" title="${escapeHtml(tgtPtsInfo.title)}">${escapeHtml(tgtPtsInfo.text)}</td>
+                <td class="notif-td-num notif-td-sl${formatSlCellInfo(rec).isMulti ? ' is-eq-multi' : ''}" data-label="Stop Loss" data-val-key="${escapeHtml(formatSlCellInfo(rec).text)}" title="${escapeHtml(formatSlCellInfo(rec).title)}">${formatSlCellInfo(rec).html}</td>
+                <td class="notif-td-num notif-td-tgtpts ${tgtPtsInfo.pos ? 'is-pos' : ''}${tgtPtsInfo.isMulti ? ' is-eq-multi' : ''}" data-label="Tgt Points" data-val-key="${escapeHtml(tgtPtsInfo.text)}" title="${escapeHtml(tgtPtsInfo.title)}">${tgtPtsInfo.html}</td>
                 <td class="notif-td-num notif-td-pnl ${pnl > 0 ? 'is-pos' : (pnl < 0 ? 'is-neg' : '')}" data-role="pnl" data-label="P/L (1 Lot)">${escapeHtml(fmtInr(pnl, 0))}</td>
                 <td class="notif-td-res" data-label="Result"><span class="notif-res-badge ${resCls}" data-role="res">${escapeHtml(rec.resultText)}</span></td>
                 <td class="notif-td-chance" data-role="chance" data-label="Chance">${escapeHtml(String(rec.chancePct))}%</td>
@@ -4217,8 +4398,11 @@
             }
         } catch (_) {}
 
+        purgeSpecialLedgers(idsToDelete, seKeysToDelete);
         savePersisted();
+        syncUnreadTabBadge();
         renderTable();
+        dispatchSpecialSyncEvent('delete', { deletedIds: Array.from(idsToDelete) });
         const confirmWrap = document.getElementById('notif-delete-confirm-wrap');
         if (confirmWrap) confirmWrap.classList.add('hidden');
         return beforeTotal - (state.entries.length + state.archive.length + state.notifEvents.length);
@@ -4301,7 +4485,7 @@
                 const btn = ev.target.closest('button[data-notif-filter]');
                 if (!btn) return;
                 const val = btn.dataset.notifFilter;
-                if (val === 'contract_over' || val === 'notifications' || val === 'tips_count') {
+                if (val === 'special_msg' || val === 'contract_over' || val === 'notifications' || val === 'tips_count') {
                     state.activeView = val;
                     filterBar.querySelectorAll('button[data-notif-filter]').forEach(b => {
                         const bv = b.dataset.notifFilter;
@@ -4321,7 +4505,7 @@
                 }
                 filterBar.querySelectorAll('button[data-notif-filter]').forEach(b => {
                     const bv = b.dataset.notifFilter;
-                    if (bv === 'contract_over' || bv === 'notifications' || bv === 'tips_count') b.classList.remove('active');
+                    if (bv === 'special_msg' || bv === 'contract_over' || bv === 'notifications' || bv === 'tips_count') b.classList.remove('active');
                     else b.classList.toggle('active', state.selectedModules.has(bv));
                 });
                 renderTable();
@@ -4593,17 +4777,183 @@
         }
     };
 
+    const SPECIAL_LEDGER_KEYS = [
+        'rf_special_index_signals_v1',
+        'rf_special_mcx_signals_v1',
+        'rf_special_equities_signals_v1'
+    ];
+
+    function getSpecialGroupOfRecord(rec) {
+        if (!rec) return '';
+        const grp = String(rec.specialGroup || '').toLowerCase();
+        const tagUpper = String(rec.specialTag || '').toUpperCase();
+        if (rec.isSpecialMcx || grp === 'mcx' || tagUpper.includes('MCX')) return 'mcx';
+        if (rec.isSpecialEquities || grp === 'equities' || tagUpper.includes('EQUIT')) return 'equities';
+        if (rec.isSpecialIndex || grp === 'index' || tagUpper.includes('INDEX')) return 'index';
+        return '';
+    }
+
+    function dispatchSpecialSyncEvent(reason = 'sync', extra = {}) {
+        try {
+            if (typeof CustomEvent === 'function' && typeof global.dispatchEvent === 'function') {
+                global.dispatchEvent(new CustomEvent('rf:special-sync', {
+                    detail: { reason, ts: Date.now(), ...extra }
+                }));
+            }
+        } catch (_) {}
+    }
+
+    function purgeSpecialLedgers(idsToDelete, seKeysToDelete) {
+        if (typeof localStorage === 'undefined') return;
+        try {
+            for (const key of SPECIAL_LEDGER_KEYS) {
+                const raw = localStorage.getItem(key);
+                if (!raw) continue;
+                const parsed = JSON.parse(raw);
+                if (!Array.isArray(parsed)) continue;
+                const filtered = parsed.filter(item => {
+                    if (!item) return false;
+                    const id = String(item.id || '');
+                    const sigId = String(item.sigId || '');
+                    const sk = getScriptEntryKey({ symbol: item.symbolBase || item.symbol, entry: item.entry });
+                    if (id && idsToDelete.has(id)) return false;
+                    if (sigId && idsToDelete.has(sigId)) return false;
+                    if (sk && seKeysToDelete && seKeysToDelete.has(sk)) return false;
+                    return true;
+                });
+                if (filtered.length !== parsed.length) {
+                    safeSetStorageJson(key, filtered);
+                }
+            }
+        } catch (_) {}
+    }
+
+    function getSpecialEntries(group = '') {
+        ensurePersistedLoaded();
+        const want = String(group || '').toLowerCase();
+        const seen = new Set();
+        const out = [];
+        for (const src of [state.entries, state.archive]) {
+            for (const r of src) {
+                if (!r || !isSpecialSignalRecord(r)) continue;
+                if (seen.has(r.id)) continue;
+                const grp = getSpecialGroupOfRecord(r);
+                if (want && grp !== want) continue;
+                seen.add(r.id);
+                const pnl = computeRowPnl(r);
+                out.push({
+                    ...r,
+                    specialGroup: grp,
+                    pnl,
+                    resultText: statusDisplayText(r.status)
+                });
+            }
+        }
+        out.sort((a, b) => (Number(b.createdMs) || 0) - (Number(a.createdMs) || 0));
+        return out;
+    }
+
+    function deleteEntriesByIds(ids, opts = {}) {
+        ensurePersistedLoaded();
+        const idList = Array.isArray(ids) ? ids.map(String).filter(Boolean) : [];
+        if (!idList.length) return 0;
+        const idSet = new Set(idList);
+        const allowPinned = Boolean(opts.allowPinned);
+        const idsToDelete = new Set();
+        const seKeysToDelete = new Set();
+
+        const collectMatches = item => {
+            if (!item) return;
+            const id = String(item.id || item.recId || '');
+            const sigId = String(item.sigId || '');
+            if ((id && idSet.has(id)) || (sigId && idSet.has(sigId))) {
+                if (!allowPinned && isPinnedRecord(item)) return;
+                if (id) idsToDelete.add(id);
+                if (sigId) idsToDelete.add(sigId);
+                const sk = getScriptEntryKey(item);
+                if (sk) seKeysToDelete.add(sk);
+            }
+        };
+        state.entries.forEach(collectMatches);
+        state.archive.forEach(collectMatches);
+        state.notifEvents.forEach(collectMatches);
+        idList.forEach(id => idsToDelete.add(id));
+
+        if (!idsToDelete.size) return 0;
+        idsToDelete.forEach(id => {
+            state.deletedIds.add(id);
+            state.pinnedIds.delete(id);
+            state.lockedRecordsMap.delete(id);
+            state.selectedIds.delete(id);
+        });
+        seKeysToDelete.forEach(sk => {
+            state.deletedSeKeys.add(sk);
+            state.pinnedSeKeys.delete(sk);
+        });
+
+        const matchesDel = item => {
+            if (!item) return false;
+            const id = String(item.id || item.recId || '');
+            const sigId = String(item.sigId || '');
+            if (id && idsToDelete.has(id)) return true;
+            if (sigId && idsToDelete.has(sigId)) return true;
+            const sk = getScriptEntryKey(item);
+            return Boolean(sk && seKeysToDelete.has(sk));
+        };
+
+        const before = state.entries.length + state.archive.length + state.notifEvents.length;
+        state.entries = state.entries.filter(r => !matchesDel(r));
+        state.archive = state.archive.filter(r => !matchesDel(r));
+        state.notifEvents = state.notifEvents.filter(e => !matchesDel(e));
+        for (const [lk, lv] of state.lockedRecordsMap.entries()) {
+            if (matchesDel(lv)) state.lockedRecordsMap.delete(lk);
+        }
+        MODULES.forEach(m => {
+            const settled = state.lifetime[m.id]?.settledIds;
+            if (settled) idsToDelete.forEach(id => { delete settled[id]; });
+        });
+
+        purgeSpecialLedgers(idsToDelete, seKeysToDelete);
+        savePersisted();
+        syncUnreadTabBadge();
+        renderTable();
+        dispatchSpecialSyncEvent('delete', { deletedIds: Array.from(idsToDelete), group: opts.group || '' });
+        return before - (state.entries.length + state.archive.length + state.notifEvents.length);
+    }
+
+    function deleteSpecialGroupEntries(group) {
+        ensurePersistedLoaded();
+        const want = String(group || '').toLowerCase();
+        if (!want) return 0;
+        const targetIds = [];
+        for (const src of [state.entries, state.archive]) {
+            for (const r of src) {
+                if (!r || !isSpecialSignalRecord(r)) continue;
+                if (getSpecialGroupOfRecord(r) !== want) continue;
+                if (isPinnedRecord(r)) continue;
+                if (r.id) targetIds.push(String(r.id));
+            }
+        }
+        if (!targetIds.length) {
+            dispatchSpecialSyncEvent('clear', { deletedIds: [], group: want });
+            return 0;
+        }
+        return deleteEntriesByIds(targetIds, { allowPinned: false, group: want });
+    }
+
     function clearAllNotifications() {
         const keptEntries = [];
         let clearedCount = 0;
+        const clearedIds = new Set();
+        const clearedSeKeys = new Set();
         const markDeleted = item => {
             if (!item) return;
             const id = String(item.id || item.recId || '');
             const sigId = String(item.sigId || '');
-            if (id) state.deletedIds.add(id);
-            if (sigId) state.deletedIds.add(sigId);
+            if (id) { state.deletedIds.add(id); clearedIds.add(id); }
+            if (sigId) { state.deletedIds.add(sigId); clearedIds.add(sigId); }
             const sk = getScriptEntryKey(item);
-            if (sk) state.deletedSeKeys.add(sk);
+            if (sk) { state.deletedSeKeys.add(sk); clearedSeKeys.add(sk); }
         };
         for (const r of state.entries) {
             if (!r) continue;
@@ -4645,9 +4995,11 @@
         const bar = document.getElementById('rf-live-signal-bar');
         if (bar) bar.classList.add('hidden');
         if (__rfLsbTimer) { clearTimeout(__rfLsbTimer); __rfLsbTimer = null; }
+        purgeSpecialLedgers(clearedIds, clearedSeKeys);
         savePersisted();
         syncUnreadTabBadge();
         renderTable();
+        dispatchSpecialSyncEvent('clear', { deletedIds: Array.from(clearedIds) });
         return clearedCount;
     }
 
@@ -4689,15 +5041,28 @@
     let __rfLsbTimer = null;
     function syncUnreadTabBadge() {
         const badge = document.getElementById('notif-tab-unread-badge');
-        if (!badge) return;
-        const unseenCount = state.entries.reduce((acc, r) => acc + (r && isRecordUnseen(r) ? 1 : 0), 0);
-        if (unseenCount > 0) {
-            const label = unseenCount > 99 ? '99+' : String(unseenCount);
-            if (badge.textContent !== label) badge.textContent = label;
-            badge.classList.remove('hidden');
-        } else {
-            if (badge.textContent !== '0') badge.textContent = '0';
-            badge.classList.add('hidden');
+        if (badge) {
+            const unseenCount = state.entries.reduce((acc, r) => acc + (r && isRecordUnseen(r) ? 1 : 0), 0);
+            if (unseenCount > 0) {
+                const label = unseenCount > 99 ? '99+' : String(unseenCount);
+                if (badge.textContent !== label) badge.textContent = label;
+                badge.classList.remove('hidden');
+            } else {
+                if (badge.textContent !== '0') badge.textContent = '0';
+                badge.classList.add('hidden');
+            }
+        }
+        const spBadge = document.getElementById('notif-special-unread-badge');
+        if (spBadge) {
+            const spUnseen = state.entries.reduce((acc, r) => acc + (r && isSpecialSignalRecord(r) && isRecordUnseen(r) ? 1 : 0), 0);
+            if (spUnseen > 0) {
+                const label = spUnseen > 99 ? '99+' : String(spUnseen);
+                if (spBadge.textContent !== label) spBadge.textContent = label;
+                spBadge.classList.remove('hidden');
+            } else {
+                if (spBadge.textContent !== '0') spBadge.textContent = '0';
+                spBadge.classList.add('hidden');
+            }
         }
     }
 
@@ -4799,6 +5164,10 @@
             state.activeView = view || 'main';
         },
         permanentlyDeleteSelected,
+        deleteEntriesByIds,
+        deleteSpecialGroupEntries,
+        getSpecialEntries,
+        computeRowPnl,
         reconcileOptionResultFromPrices,
         ingestOptionBatchQuotes,
         applyOptionBatchQuoteToRecord,
