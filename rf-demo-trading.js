@@ -154,7 +154,6 @@
             frag.appendChild(opt);
         };
 
-        // Presets first so NIFTY50, BANKNIFTY, SENSEX, GOLDM, SILVERM are always at the top
         if (eng && Array.isArray(eng.PRESET_SCRIPTS)) {
             eng.PRESET_SCRIPTS.forEach(p => {
                 addOpt(p.symbol, `${p.label} (${p.exchangeFno})`);
@@ -164,7 +163,7 @@
         addOpt('GOLD MINI', 'GOLD MINI (MCX)');
         addOpt('SILVER MINI', 'SILVER MINI (MCX)');
 
-        // Mirror all 3,017+ NSE listed companies and 240+ F&O scripts from existing datalists
+        // Mirror all 240+ F&O scripts and all 3,017+ NSE listed companies from app datalists
         ['oc-scripts-datalist', 'company-suggestions', 'cc-symbol-datalist'].forEach(dlId => {
             const srcDl = document.getElementById(dlId);
             if (srcDl && srcDl.options) {
@@ -209,7 +208,6 @@
 
     async function fetchEquityQuote(meta) {
         if (!meta) return null;
-        // Fast path for benchmark indices / MCX from global live market snapshot
         const snap = window.__rfLiveMarketSnapshot;
         if (snap && snap[meta.yahooSymbol] && Number(snap[meta.yahooSymbol].price) > 0) {
             const it = snap[meta.yahooSymbol];
@@ -421,209 +419,200 @@
             return;
         }
 
-        container.innerHTML = state.positions.map((pos, idx) =>
-            buildDemoCardHtml(pos, metricsList[idx], { isPreview: false })
-        ).join('');
+        container.innerHTML = state.positions
+            .map((pos, idx) => buildDemoCardHtml(pos, metricsList[idx], { isPreview: false }))
+            .join('');
     }
 
     // ---------------------------------------------------------------------
-    // Entry Form Logic + Live Preview Card
+    // Entry Form: Live Option Chain / Equity Resolution & Live Preview Card
     // ---------------------------------------------------------------------
     function getFormValues() {
         const eng = getEngine();
-        const rawSym = document.getElementById('demo-sym-input')?.value || '';
-        const meta = eng ? eng.resolveScriptMeta(rawSym) : null;
-        const instType = document.getElementById('demo-inst-type')?.value || 'OPTION';
-        const optType = document.getElementById('demo-opt-type')?.value || 'PE';
+        const rawSym = document.getElementById('demo-sym-input')?.value || 'BANKNIFTY';
+        const symbol = eng ? eng.normalizeScriptInput(rawSym) : rawSym.trim().toUpperCase();
+        const instrumentType = document.getElementById('demo-inst-type')?.value || 'OPTION';
+        const optionType = document.getElementById('demo-opt-type')?.value || 'PE';
         const expiry = document.getElementById('demo-expiry-select')?.value || '';
-        const strike = document.getElementById('demo-strike-select')?.value || document.getElementById('demo-strike-manual')?.value || '';
+        const strikeSelect = document.getElementById('demo-strike-select');
+        const strikeManual = document.getElementById('demo-strike-manual');
+        const strikeVal = (strikeSelect && !strikeSelect.classList.contains('hidden') && strikeSelect.value)
+            ? strikeSelect.value
+            : (strikeManual?.value || '');
         const product = document.getElementById('demo-product-select')?.value || 'Overnight';
         const side = document.getElementById('demo-side-select')?.value || 'BUY';
         const buyPrice = document.getElementById('demo-buy-price')?.value ?? '';
         const sellPrice = document.getElementById('demo-sell-price')?.value ?? '';
-        const lots = Number(document.getElementById('demo-lots-input')?.value || 1);
-        const lotSize = Number(document.getElementById('demo-lotsize-input')?.value || (eng ? eng.getDefaultLotSize(rawSym, instType) : 1));
+        const lots = Number(document.getElementById('demo-lots-input')?.value) || 0;
+        const lotSize = Number(document.getElementById('demo-lotsize-input')?.value) || 1;
         return {
-            symbol: meta ? meta.symbol : rawSym.trim().toUpperCase(),
-            instrumentType: instType,
-            optionType: optType,
+            symbol,
+            instrumentType,
+            optionType,
             expiry,
-            strike,
+            strike: strikeVal ? Number(strikeVal) : '',
             product,
             side,
             buyPrice,
             sellPrice,
-            lots: lots > 0 ? lots : 1,
-            lotSize: lotSize > 0 ? lotSize : 1
+            lots,
+            lotSize
         };
-    }
-
-    function updateFormLivePreview() {
-        const eng = getEngine();
-        const previewHost = document.getElementById('demo-live-preview-host');
-        const qtyEl = document.getElementById('demo-total-qty-readout');
-        const exchEl = document.getElementById('demo-exch-badge');
-        const v = getFormValues();
-        const qty = Math.round(v.lots * v.lotSize * 100) / 100;
-        if (qtyEl) qtyEl.textContent = `${qty.toLocaleString('en-IN')} Qty`;
-        if (exchEl && eng) exchEl.textContent = eng.resolveExchange(v.symbol || 'NIFTY', v.instrumentType);
-
-        if (!previewHost || !eng) return;
-        const samplePos = {
-            ...v,
-            symbol: v.symbol || 'BANKNIFTY',
-            strike: v.instrumentType === 'OPTION' ? (v.strike || 62500) : ''
-        };
-        const metrics = eng.computeDemoPositionMetrics(samplePos, state.formLiveQuote);
-        previewHost.innerHTML = buildDemoCardHtml(samplePos, metrics, { isPreview: true });
-    }
-
-    function updateFormContractQuote() {
-        const eng = getEngine();
-        const hintEl = document.getElementById('demo-live-ltp-readout');
-        if (!eng) return;
-        const v = getFormValues();
-
-        if (v.instrumentType === 'OPTION' && state.formChain && Array.isArray(state.formChain.rows)) {
-            const q = eng.extractQuoteFromOptionChain(state.formChain, v.strike, v.optionType);
-            state.formLiveQuote = q;
-            if (hintEl) {
-                if (q && q.ltp > 0) {
-                    const chgInfo = formatDayChange(q.change, q.prevClose > 0 ? (q.change / q.prevClose) * 100 : 0);
-                    hintEl.textContent = `Live LTP: ₹${fmtNum(q.ltp, 2)} (${chgInfo.arrow}${chgInfo.text})`;
-                    hintEl.className = `demo-ltp-hint ${chgInfo.isNeg ? 'is-neg' : 'is-pos'}`;
-                } else {
-                    hintEl.textContent = 'Select a strike with active LTP';
-                    hintEl.className = 'demo-ltp-hint';
-                }
-            }
-        } else if (v.instrumentType === 'EQUITY' && state.formLiveQuote) {
-            const q = state.formLiveQuote;
-            if (hintEl) {
-                const chgInfo = formatDayChange(q.change, q.prevClose > 0 ? (q.change / q.prevClose) * 100 : 0);
-                hintEl.textContent = `Live Spot: ₹${fmtNum(q.ltp, 2)} (${chgInfo.arrow}${chgInfo.text})`;
-                hintEl.className = `demo-ltp-hint ${chgInfo.isNeg ? 'is-neg' : 'is-pos'}`;
-            }
-        } else if (hintEl) {
-            hintEl.textContent = state.loadingChain ? 'Fetching live online...' : 'Live quote ready on select';
-            hintEl.className = 'demo-ltp-hint';
-        }
-        updateFormLivePreview();
     }
 
     function toggleOptionFieldsVisibility() {
         const inst = document.getElementById('demo-inst-type')?.value || 'OPTION';
-        const showOpt = inst === 'OPTION';
+        const isOpt = inst === 'OPTION';
         document.querySelectorAll('.demo-opt-only-field').forEach(el => {
-            el.classList.toggle('hidden', !showOpt);
+            el.classList.toggle('hidden', !isOpt);
         });
     }
 
-    async function loadFormScriptDetails(keepStrike = '', keepExpiry = '') {
+    function setFormStatus(msg, tone = '') {
+        const el = document.getElementById('demo-form-status');
+        if (!el) return;
+        el.textContent = msg;
+        el.dataset.tone = tone;
+    }
+
+    function updateFormLivePreview() {
+        const eng = getEngine();
+        const host = document.getElementById('demo-live-preview-host');
+        if (!eng || !host) return;
+        const fv = getFormValues();
+        const metrics = eng.computeDemoPositionMetrics(fv, state.formLiveQuote);
+
+        const exchEl = document.getElementById('demo-exch-badge');
+        const qtyEl = document.getElementById('demo-total-qty-readout');
+        const ltpHintEl = document.getElementById('demo-live-ltp-readout');
+
+        if (exchEl) exchEl.textContent = metrics.exchange;
+        if (qtyEl) qtyEl.textContent = `${fmtNum(metrics.qty, 0)} Qty`;
+        if (ltpHintEl) {
+            if (state.formLiveQuote?.ltp > 0) {
+                const c = formatDayChange(metrics.dayChange, metrics.dayChangePct);
+                ltpHintEl.textContent = `Live LTP: ₹${fmtNum(metrics.ltp, 2)} (${c.arrow}${c.text})`;
+                ltpHintEl.className = `demo-ltp-hint ${c.isNeg ? 'is-neg' : 'is-pos'}`;
+            } else {
+                ltpHintEl.textContent = state.loadingChain ? 'Fetching live quote...' : 'Enter Buy/Sell & Lots';
+                ltpHintEl.className = 'demo-ltp-hint';
+            }
+        }
+
+        host.innerHTML = buildDemoCardHtml({ id: '__preview__', ...fv }, metrics, { isPreview: true });
+    }
+
+    function updateFormContractQuote() {
         const eng = getEngine();
         if (!eng) return;
-        const rawSym = document.getElementById('demo-sym-input')?.value || '';
-        const meta = eng.resolveScriptMeta(rawSym);
-        const statusEl = document.getElementById('demo-form-status');
-        if (!meta) return;
+        const fv = getFormValues();
+        if (fv.instrumentType === 'OPTION' && state.formChain && fv.strike) {
+            const q = eng.extractQuoteFromOptionChain(state.formChain, fv.strike, fv.optionType);
+            if (q) state.formLiveQuote = q;
+        }
+        updateFormLivePreview();
+    }
 
-        // Highlight matching quick pill
-        document.querySelectorAll('.demo-quick-pill').forEach(b => {
-            b.classList.toggle('active', eng.normalizeScriptInput(b.dataset.demoSym) === meta.symbol);
+    function syncQuickScriptPills(symbol) {
+        document.querySelectorAll('#demo-quick-scripts .demo-quick-pill').forEach(btn => {
+            btn.classList.toggle('active', btn.dataset.demoSym === symbol);
         });
+    }
 
+    async function loadFormScriptDetails(preferredStrike = '', preferredExpiry = '') {
+        const eng = getEngine();
+        if (!eng) return;
+        const fv = getFormValues();
+        const meta = eng.resolveScriptMeta(fv.symbol);
+        if (!meta) {
+            setFormStatus('કૃપા કરીને માન્ય સ્ક્રીપ્ટ પસંદ કરો.', 'warn');
+            return;
+        }
+
+        syncQuickScriptPills(meta.symbol);
+        const symInput = document.getElementById('demo-sym-input');
+        if (symInput && symInput.value.trim().toUpperCase() !== meta.symbol) {
+            symInput.value = meta.symbol;
+        }
+
+        const lotSizeEl = document.getElementById('demo-lotsize-input');
         const instSel = document.getElementById('demo-inst-type');
-        const lotSizeInput = document.getElementById('demo-lotsize-input');
         const expSel = document.getElementById('demo-expiry-select');
         const strikeSel = document.getElementById('demo-strike-select');
         const strikeManual = document.getElementById('demo-strike-manual');
 
         state.loadingChain = true;
-        if (statusEl) statusEl.textContent = `Fetching live ${meta.display} data online...`;
+        state.formLiveQuote = null;
+        setFormStatus(`Loading live ${meta.display}...`);
+        updateFormLivePreview();
 
         try {
-            if (instSel?.value === 'EQUITY') {
-                state.formChain = null;
-                if (lotSizeInput && !state.editingId) lotSizeInput.value = '1';
-                const eqQ = await fetchEquityQuote(meta);
-                state.formLiveQuote = eqQ;
-                if (statusEl) {
-                    statusEl.textContent = eqQ ? `Live ${meta.display} spot loaded` : `${meta.display} quote unavailable right now`;
+            if (fv.instrumentType === 'OPTION') {
+                const chain = await fetchOptionChainCached(meta.ocSymbol, preferredExpiry || '', 1500);
+                if (chain && !chain.noFno && Array.isArray(chain.rows) && chain.rows.length > 0) {
+                    state.formChain = chain;
+                    state.formChainSym = meta.symbol;
+                    state.formChainExpiry = chain.expiry || '';
+
+                    if (expSel && Array.isArray(chain.expiries) && chain.expiries.length > 0) {
+                        const targetExp = preferredExpiry && chain.expiries.includes(preferredExpiry)
+                            ? preferredExpiry
+                            : (chain.expiry || chain.expiries[0]);
+                        expSel.innerHTML = chain.expiries
+                            .map(exp => `<option value="${escapeHtml(exp)}" ${exp === targetExp ? 'selected' : ''}>${escapeHtml(eng.formatExpiryTag(exp) || exp)}</option>`)
+                            .join('');
+                    }
+
+                    const atm = Number(chain.atmStrike) || Number(chain.rows[Math.floor(chain.rows.length / 2)].strike);
+                    let chosenStrike = Number(preferredStrike) || atm;
+                    if (!chain.rows.some(r => Math.abs(Number(r.strike) - chosenStrike) < 0.01)) {
+                        chosenStrike = atm;
+                    }
+                    if (strikeSel) {
+                        strikeSel.classList.remove('hidden');
+                        strikeSel.innerHTML = chain.rows
+                            .map(r => `<option value="${escapeHtml(r.strike)}" ${Math.abs(Number(r.strike) - chosenStrike) < 0.01 ? 'selected' : ''}>${escapeHtml(r.strike)}${Math.abs(Number(r.strike) - atm) < 0.01 ? ' (ATM)' : ''}</option>`)
+                            .join('');
+                    }
+                    if (strikeManual) strikeManual.classList.add('hidden');
+
+                    const chainLot = Number(chain.lotSize) > 0 ? Number(chain.lotSize) : eng.getDefaultLotSize(meta.symbol, 'OPTION');
+                    if (lotSizeEl && !state.editingId) lotSizeEl.value = String(chainLot);
+
+                    const optType = document.getElementById('demo-opt-type')?.value || 'PE';
+                    const q = eng.extractQuoteFromOptionChain(chain, chosenStrike, optType);
+                    state.formLiveQuote = q;
+                    const spotTxt = Number(chain.spotPrice) > 0 ? ` • Spot ₹${fmtNum(chain.spotPrice, 2)}` : '';
+                    setFormStatus(`Live ${meta.display}${spotTxt} • ${chain.rows.length} strikes`, 'ok');
+                } else {
+                    if (instSel) instSel.value = 'EQUITY';
+                    toggleOptionFieldsVisibility();
+                    if (lotSizeEl && !state.editingId) lotSizeEl.value = '1';
+                    const eqQuote = await fetchEquityQuote(meta);
+                    state.formChain = null;
+                    state.formLiveQuote = eqQuote;
+                    if (eqQuote && eqQuote.ltp > 0) {
+                        setFormStatus(`${meta.display} is Cash Equity (NSE) • Live ₹${fmtNum(eqQuote.ltp, 2)}`, 'ok');
+                    } else {
+                        setFormStatus(`${meta.display} switched to Equity Cash. Live price unavailable right now.`, 'warn');
+                    }
                 }
-                updateFormContractQuote();
-                return;
-            }
-
-            // Try Option Chain
-            const chain = await fetchOptionChainCached(meta.ocSymbol, keepExpiry || '', 1500);
-            if (!chain || chain.noFno || !Array.isArray(chain.rows) || chain.rows.length === 0) {
-                // Smooth automatic fallback to Cash Equity for non-F&O NSE companies
-                if (instSel) instSel.value = 'EQUITY';
-                toggleOptionFieldsVisibility();
-                if (lotSizeInput && !state.editingId) lotSizeInput.value = '1';
+            } else {
                 state.formChain = null;
-                const eqQ = await fetchEquityQuote(meta);
-                state.formLiveQuote = eqQ;
-                if (statusEl) statusEl.textContent = `${meta.display} has no F&O chain — switched to Equity Cash live`;
-                updateFormContractQuote();
-                return;
-            }
-
-            state.formChain = chain;
-            state.formChainSym = meta.ocSymbol;
-            state.formChainExpiry = chain.expiry || '';
-
-            if (lotSizeInput && !state.editingId) {
-                const defaultLot = Number(chain.lotSize) > 0 ? Number(chain.lotSize) : eng.getDefaultLotSize(meta.symbol, 'OPTION');
-                lotSizeInput.value = String(defaultLot);
-            }
-
-            // Populate Expiries dropdown
-            if (expSel) {
-                const expiries = Array.isArray(chain.expiries) && chain.expiries.length
-                    ? chain.expiries
-                    : (chain.expiry ? [chain.expiry] : []);
-                expSel.innerHTML = expiries.map(ex => {
-                    const lbl = eng.formatExpiryTag(ex);
-                    return `<option value="${escapeHtml(ex)}">${escapeHtml(lbl || ex)}</option>`;
-                }).join('');
-                const targetExp = (keepExpiry && expiries.includes(keepExpiry)) ? keepExpiry : (chain.expiry || expiries[0] || '');
-                if (targetExp) expSel.value = targetExp;
-            }
-
-            // Populate Strikes dropdown sorted cleanly around ATM
-            if (strikeSel) {
-                const rows = chain.rows.filter(r => Number(r.strike) > 0);
-                strikeSel.innerHTML = rows.map(r => {
-                    const s = Number(r.strike);
-                    return `<option value="${s}">${s}</option>`;
-                }).join('');
-                strikeSel.classList.remove('hidden');
-                if (strikeManual) strikeManual.classList.add('hidden');
-
-                let chosenStrike = '';
-                if (keepStrike && rows.some(r => Math.abs(Number(r.strike) - Number(keepStrike)) < 0.5)) {
-                    const match = rows.find(r => Math.abs(Number(r.strike) - Number(keepStrike)) < 0.5);
-                    chosenStrike = String(match.strike);
-                } else if (chain.atmStrike) {
-                    const nearest = rows.reduce((best, r) => (
-                        Math.abs(Number(r.strike) - Number(chain.atmStrike)) < Math.abs(Number(best.strike) - Number(chain.atmStrike)) ? r : best
-                    ), rows[0]);
-                    chosenStrike = String(nearest.strike);
-                } else if (rows.length) {
-                    chosenStrike = String(rows[Math.floor(rows.length / 2)].strike);
+                if (lotSizeEl && !state.editingId) lotSizeEl.value = '1';
+                const eqQuote = await fetchEquityQuote(meta);
+                state.formLiveQuote = eqQuote;
+                if (eqQuote && eqQuote.ltp > 0) {
+                    setFormStatus(`Live ${meta.display} (Cash) • ₹${fmtNum(eqQuote.ltp, 2)}`, 'ok');
+                } else {
+                    setFormStatus(`Could not load live quote for ${meta.display}.`, 'warn');
                 }
-                if (chosenStrike) strikeSel.value = chosenStrike;
             }
-
-            if (statusEl) {
-                statusEl.textContent = `Live ${meta.display} • Spot ₹${fmtNum(chain.spotPrice || chain.atmStrike || 0, 2)} • ${chain.rows.length} strikes`;
-            }
-            updateFormContractQuote();
-        } catch (err) {
-            if (statusEl) statusEl.textContent = `Could not fetch ${meta.display}: ${err?.message || 'network error'}`;
+        } catch (_) {
+            setFormStatus(`Live fetch failed for ${meta.display}. Please retry.`, 'err');
         } finally {
             state.loadingChain = false;
+            updateFormLivePreview();
         }
     }
 
@@ -631,75 +620,78 @@
         state.editingId = null;
         const submitBtn = document.getElementById('demo-submit-btn');
         const cancelBtn = document.getElementById('demo-cancel-edit-btn');
-        const buyInput = document.getElementById('demo-buy-price');
-        const sellInput = document.getElementById('demo-sell-price');
         if (submitBtn) submitBtn.innerHTML = '<i class="fa-solid fa-plus"></i> Add Demo Position';
         if (cancelBtn) cancelBtn.classList.add('hidden');
-        if (buyInput) buyInput.value = '';
-        if (sellInput) sellInput.value = '';
+        const buyEl = document.getElementById('demo-buy-price');
+        const sellEl = document.getElementById('demo-sell-price');
+        if (buyEl) buyEl.value = '';
+        if (sellEl) sellEl.value = '';
         updateFormLivePreview();
     }
 
-    async function handleFormSubmit(ev) {
-        if (ev) ev.preventDefault();
+    function handleFormSubmit(ev) {
+        ev.preventDefault();
         const eng = getEngine();
         if (!eng) return;
-        const v = getFormValues();
-        if (!v.symbol) {
-            window.showNotification?.('Please select a script (e.g. BANKNIFTY, NIFTY, SENSEX, RELIANCE).', 'warning');
+        const fv = getFormValues();
+        if (!fv.symbol) {
+            setFormStatus('કૃપા કરીને સ્ક્રીપ્ટ પસંદ કરો.', 'warn');
             return;
         }
-        const hasBuy = v.buyPrice !== '' && Number(v.buyPrice) > 0;
-        const hasSell = v.sellPrice !== '' && Number(v.sellPrice) > 0;
+        const hasBuy = fv.buyPrice !== '' && Number(fv.buyPrice) > 0;
+        const hasSell = fv.sellPrice !== '' && Number(fv.sellPrice) > 0;
         if (!hasBuy && !hasSell) {
-            window.showNotification?.('Please enter Buy Price (ખરીદીનો ભાવ) or Sell Price (વેચાણનો ભાવ).', 'warning');
+            setFormStatus('કૃપા કરીને Buy Price અથવા Sell Price દાખલ કરો.', 'warn');
+            return;
+        }
+        if (fv.lots <= 0 || fv.lotSize <= 0) {
+            setFormStatus('Lots અને Lot Size 1 કે તેથી વધુ હોવા જોઈએ.', 'warn');
+            return;
+        }
+        if (fv.instrumentType === 'OPTION' && !(Number(fv.strike) > 0)) {
+            setFormStatus('કૃપા કરીને Option Strike પસંદ કરો.', 'warn');
             return;
         }
 
-        const exchange = eng.resolveExchange(v.symbol, v.instrumentType);
-        const nowMs = Date.now();
+        const record = {
+            id: state.editingId || `demo_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+            symbol: fv.symbol,
+            instrumentType: fv.instrumentType,
+            optionType: fv.instrumentType === 'OPTION' ? fv.optionType : '',
+            strike: fv.instrumentType === 'OPTION' ? Number(fv.strike) : '',
+            expiry: fv.instrumentType === 'OPTION' ? fv.expiry : '',
+            product: fv.product,
+            side: (hasBuy && !hasSell) ? 'BUY' : (!hasBuy && hasSell ? 'SELL' : fv.side),
+            buyPrice: hasBuy ? Number(fv.buyPrice) : '',
+            sellPrice: hasSell ? Number(fv.sellPrice) : '',
+            lots: fv.lots,
+            lotSize: fv.lotSize,
+            updatedAt: Date.now()
+        };
 
         if (state.editingId) {
             const idx = state.positions.findIndex(p => p.id === state.editingId);
-            if (idx !== -1) {
-                state.positions[idx] = {
-                    ...state.positions[idx],
-                    ...v,
-                    exchange,
-                    updatedAt: nowMs
-                };
-                if (state.formLiveQuote) {
-                    state.quotesByPosId.set(state.editingId, { ...state.formLiveQuote, updatedAt: nowMs });
-                }
-            }
-            window.showNotification?.(`Updated ${v.symbol} demo position.`, 'success');
+            if (idx >= 0) state.positions[idx] = record;
+            else state.positions.unshift(record);
         } else {
-            const newId = `demo_${nowMs}_${Math.random().toString(36).slice(2, 7)}`;
-            const pos = {
-                id: newId,
-                ...v,
-                exchange,
-                createdAt: nowMs,
-                updatedAt: nowMs
-            };
-            state.positions.unshift(pos);
-            if (state.formLiveQuote) {
-                state.quotesByPosId.set(newId, { ...state.formLiveQuote, updatedAt: nowMs });
-            }
-            window.showNotification?.(`Added ${v.symbol} to Demo Trading!`, 'success');
+            state.positions.unshift(record);
+        }
+
+        if (state.formLiveQuote?.ltp > 0) {
+            state.quotesByPosId.set(record.id, { ...state.formLiveQuote, updatedAt: Date.now() });
         }
 
         saveLocalPositions();
-        resetFormAfterSubmit();
         renderPositionsList();
+        resetFormAfterSubmit();
+        setFormStatus(`Saved ${record.symbol} ${record.instrumentType === 'OPTION' ? `${record.strike} ${record.optionType}` : 'CASH'} live!`, 'ok');
         refreshAllPositionQuotes(true);
     }
 
     function startEditPosition(id) {
         const pos = state.positions.find(p => p.id === id);
         if (!pos) return;
-        state.editingId = id;
-
+        state.editingId = pos.id;
         const symEl = document.getElementById('demo-sym-input');
         const instEl = document.getElementById('demo-inst-type');
         const optEl = document.getElementById('demo-opt-type');
@@ -714,42 +706,19 @@
 
         if (symEl) symEl.value = pos.symbol;
         if (instEl) instEl.value = pos.instrumentType || 'OPTION';
-        if (optEl) optEl.value = pos.optionType || 'PE';
-        if (prodEl) prodEl.value = pos.product || 'Overnight';
-        if (sideEl) sideEl.value = pos.side || 'BUY';
-        if (buyEl) buyEl.value = pos.buyPrice !== '' && pos.buyPrice != null ? String(pos.buyPrice) : '';
-        if (sellEl) sellEl.value = pos.sellPrice !== '' && pos.sellPrice != null ? String(pos.sellPrice) : '';
+        toggleOptionFieldsVisibility();
+        if (optEl && pos.optionType) optEl.value = pos.optionType;
+        if (prodEl && pos.product) prodEl.value = pos.product;
+        if (sideEl && pos.side) sideEl.value = pos.side;
+        if (buyEl) buyEl.value = pos.buyPrice !== '' ? String(pos.buyPrice) : '';
+        if (sellEl) sellEl.value = pos.sellPrice !== '' ? String(pos.sellPrice) : '';
         if (lotsEl) lotsEl.value = String(pos.lots || 1);
         if (lotSizeEl) lotSizeEl.value = String(pos.lotSize || 1);
         if (submitBtn) submitBtn.innerHTML = '<i class="fa-solid fa-check"></i> Update Position';
         if (cancelBtn) cancelBtn.classList.remove('hidden');
 
-        toggleOptionFieldsVisibility();
-        loadFormScriptDetails(pos.strike, pos.expiry);
+        loadFormScriptDetails(pos.strike || '', pos.expiry || '');
         document.getElementById('demo-entry-card')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-    }
-
-    async function closePositionAtLiveLtp(id) {
-        const pos = state.positions.find(p => p.id === id);
-        if (!pos) return;
-        let q = state.quotesByPosId.get(id);
-        if (!q || !(q.ltp > 0)) {
-            q = await fetchLiveQuoteForPosition(pos, 0);
-            if (q) state.quotesByPosId.set(id, { ...q, updatedAt: Date.now() });
-        }
-        if (!q || !(q.ltp > 0)) {
-            window.showNotification?.('Live LTP not available yet. Please try Refresh first.', 'warning');
-            return;
-        }
-        if (pos.buyPrice !== '' && Number(pos.buyPrice) > 0 && !(Number(pos.sellPrice) > 0)) {
-            pos.sellPrice = q.ltp;
-        } else if (pos.sellPrice !== '' && Number(pos.sellPrice) > 0 && !(Number(pos.buyPrice) > 0)) {
-            pos.buyPrice = q.ltp;
-        }
-        pos.updatedAt = Date.now();
-        saveLocalPositions();
-        renderPositionsList();
-        window.showNotification?.(`Booked exit for ${pos.symbol} @ ₹${fmtNum(q.ltp, 2)}`, 'success');
     }
 
     function deletePosition(id) {
@@ -760,64 +729,146 @@
         renderPositionsList();
     }
 
+    async function closePositionAtLiveLtp(id) {
+        const pos = state.positions.find(p => p.id === id);
+        if (!pos) return;
+        const q = state.quotesByPosId.get(id) || await fetchLiveQuoteForPosition(pos, 1000);
+        const exitPrice = q?.ltp > 0 ? q.ltp : 0;
+        if (!(exitPrice > 0)) {
+            window.showNotification?.('Live LTP unavailable right now — use Edit to enter Sell Price manually.', 'warning');
+            return;
+        }
+        if (pos.buyPrice !== '' && Number(pos.buyPrice) > 0 && !(Number(pos.sellPrice) > 0)) {
+            pos.sellPrice = exitPrice;
+        } else if (pos.sellPrice !== '' && Number(pos.sellPrice) > 0 && !(Number(pos.buyPrice) > 0)) {
+            pos.buyPrice = exitPrice;
+        }
+        pos.updatedAt = Date.now();
+        saveLocalPositions();
+        renderPositionsList();
+    }
+
     // ---------------------------------------------------------------------
-    // Real-Time Polling Loop (runs only when Demo Trading tab is visible)
+    // Live Polling Loop (active ONLY when Demo Trading tab is visible)
     // ---------------------------------------------------------------------
-    async function refreshAllPositionQuotes(force = false) {
+    function isDemoTabVisible() {
+        const pane = document.getElementById('demo-trading-tab-content');
+        return Boolean(pane && !pane.classList.contains('hidden'));
+    }
+
+    async function refreshAllPositionQuotes(forceFresh = false) {
         const eng = getEngine();
-        if (!eng || state.polling || state.positions.length === 0) return;
+        if (!eng || state.polling) return;
         state.polling = true;
-        const maxAge = force ? 0 : 1400;
-        const refreshEl = document.getElementById('demo-last-sync');
         try {
-            await Promise.allSettled(state.positions.map(async (pos) => {
-                const q = await fetchLiveQuoteForPosition(pos, maxAge);
-                if (q && q.ltp > 0) {
-                    state.quotesByPosId.set(pos.id, { ...q, updatedAt: Date.now() });
+            const maxAge = forceFresh ? 400 : 1400;
+            const openPositions = state.positions.filter(p => !(Number(p.buyPrice) > 0 && Number(p.sellPrice) > 0));
+            const uniqueTasks = new Map();
+
+            for (const pos of openPositions) {
+                const key = pos.instrumentType === 'OPTION'
+                    ? `OPT|${eng.normalizeScriptInput(pos.symbol)}|${pos.expiry || ''}`
+                    : `EQ|${eng.normalizeScriptInput(pos.symbol)}`;
+                if (!uniqueTasks.has(key)) uniqueTasks.set(key, []);
+                uniqueTasks.get(key).push(pos);
+            }
+
+            await Promise.all(Array.from(uniqueTasks.values()).map(async group => {
+                const sample = group[0];
+                const meta = eng.resolveScriptMeta(sample.symbol);
+                if (!meta) return;
+                if (sample.instrumentType === 'OPTION') {
+                    const chain = await fetchOptionChainCached(meta.ocSymbol, sample.expiry || '', maxAge);
+                    if (!chain || chain.noFno || !Array.isArray(chain.rows)) return;
+                    for (const p of group) {
+                        const q = eng.extractQuoteFromOptionChain(chain, p.strike, p.optionType);
+                        if (q) {
+                            state.quotesByPosId.set(p.id, { ...q, updatedAt: Date.now() });
+                            const m = eng.computeDemoPositionMetrics(p, q);
+                            if (!patchCardInPlace(p, m)) renderPositionsList();
+                        }
+                    }
+                } else {
+                    const q = await fetchEquityQuote(meta);
+                    if (q) {
+                        for (const p of group) {
+                            state.quotesByPosId.set(p.id, { ...q, updatedAt: Date.now() });
+                            const m = eng.computeDemoPositionMetrics(p, q);
+                            if (!patchCardInPlace(p, m)) renderPositionsList();
+                        }
+                    }
                 }
             }));
 
-            const metricsList = state.positions.map(pos =>
-                eng.computeDemoPositionMetrics(pos, state.quotesByPosId.get(pos.id) || null)
-            );
-            state.positions.forEach((pos, idx) => {
-                patchCardInPlace(pos, metricsList[idx]);
-            });
+            const fv = getFormValues();
+            if (isDemoTabVisible() && fv.symbol) {
+                const meta = eng.resolveScriptMeta(fv.symbol);
+                if (meta && fv.instrumentType === 'OPTION' && state.formChainSym === meta.symbol) {
+                    const chain = await fetchOptionChainCached(meta.ocSymbol, fv.expiry || '', maxAge);
+                    if (chain && !chain.noFno && Array.isArray(chain.rows) && chain.rows.length > 0) {
+                        state.formChain = chain;
+                        const q = eng.extractQuoteFromOptionChain(chain, fv.strike, fv.optionType);
+                        if (q) {
+                            state.formLiveQuote = q;
+                            updateFormLivePreview();
+                        }
+                    }
+                } else if (meta && fv.instrumentType === 'EQUITY') {
+                    const q = await fetchEquityQuote(meta);
+                    if (q) {
+                        state.formLiveQuote = q;
+                        updateFormLivePreview();
+                    }
+                }
+            }
+
+            const metricsList = state.positions.map(p => eng.computeDemoPositionMetrics(p, state.quotesByPosId.get(p.id) || null));
             updateSummaryBar(metricsList);
 
-            if (refreshEl) {
-                const tStr = new Date().toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: true, timeZone: 'Asia/Kolkata' });
-                refreshEl.textContent = `Live · ${tStr}`;
+            const syncEl = document.getElementById('demo-last-sync');
+            if (syncEl) {
+                syncEl.textContent = `Live · ${new Date().toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: true })}`;
             }
+        } catch (_) {
         } finally {
             state.polling = false;
         }
     }
 
-    function isTabVisible() {
-        const pane = document.getElementById('demo-trading-tab-content');
-        return Boolean(pane && !pane.classList.contains('hidden'));
-    }
-
     function ensurePollTimer() {
         if (state.pollTimer) return;
         state.pollTimer = setInterval(() => {
-            if (!isTabVisible()) return;
+            if (!isDemoTabVisible()) return;
             refreshAllPositionQuotes(false);
         }, LIVE_POLL_MS);
     }
 
+    function hideDemoTab() {
+        const demoPane = document.getElementById('demo-trading-tab-content');
+        if (demoPane) demoPane.classList.add('hidden');
+        document.getElementById('tab-demo-trading')?.classList.remove('active');
+    }
+
+    // ---------------------------------------------------------------------
+    // Tab Switching & DOM Event Wiring
+    // ---------------------------------------------------------------------
     function openDemoTradingTab() {
         document.querySelectorAll('.nav-btn').forEach(b => b.classList.remove('active'));
-        document.querySelectorAll('#main-app div[id$="-tab-content"], #main-app section[id$="-tab-content"]').forEach(el => el.classList.add('hidden'));
-        const tabBtn = document.getElementById('tab-demo-trading');
-        const pane = document.getElementById('demo-trading-tab-content');
-        if (tabBtn) tabBtn.classList.add('active');
-        if (pane) pane.classList.remove('hidden');
-        window.RfTerminalUI?.updateActiveWorkspaceTitle?.();
+        document.getElementById('tab-demo-trading')?.classList.add('active');
+
+        document.querySelectorAll('#main-app div[id$="-tab-content"], #main-app section[id$="-tab-content"]').forEach(el => {
+            el.classList.add('hidden');
+        });
+        const demoPane = document.getElementById('demo-trading-tab-content');
+        if (demoPane) demoPane.classList.remove('hidden');
+
+        const wsTitle = document.getElementById('workspace-title');
+        if (wsTitle) wsTitle.textContent = 'Demo Trading — Live Positions';
         document.body.classList.remove('sidebar-open', 'sidebar-mobile-open');
 
-        populateSymbolDatalist();
+        const dl = document.getElementById('demo-symbol-datalist');
+        if (!dl || dl.options.length < 1000) populateSymbolDatalist();
+
         loadPositionsFromCloud();
         renderPositionsList();
         if (!state.formChain) {
@@ -832,6 +883,17 @@
         if (tabBtn && !tabBtn.dataset.bound) {
             tabBtn.dataset.bound = '1';
             tabBtn.addEventListener('click', openDemoTradingTab);
+        }
+
+        // Ensure switching to any other sidebar tab hides Demo Trading cleanly
+        if (!document.body.dataset.demoNavGuard) {
+            document.body.dataset.demoNavGuard = '1';
+            document.addEventListener('click', ev => {
+                const otherBtn = ev.target.closest?.('.nav-btn');
+                if (otherBtn && otherBtn.id !== 'tab-demo-trading') {
+                    hideDemoTab();
+                }
+            });
         }
 
         const form = document.getElementById('demo-trade-form');

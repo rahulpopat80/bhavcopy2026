@@ -46,7 +46,6 @@ test('exact screenshot math: BANKNIFTY 62500 PE 25JAN2027 reproduces Total P/L â
 });
 
 test('supports open SELL short positions, closed round-trip trades, and NSE cash equities', () => {
-    // Open SELL short position
     const shortM = Engine.computeDemoPositionMetrics({
         symbol: 'SENSEX',
         instrumentType: 'OPTION',
@@ -63,10 +62,9 @@ test('supports open SELL short positions, closed round-trip trades, and NSE cash
     assert.equal(shortM.badgeChar, 'S');
     assert.equal(shortM.side, 'SELL');
     assert.equal(shortM.qty, 40);
-    assert.equal(shortM.totalPnl, 2000); // (300 - 250) * 40
-    assert.equal(shortM.dayPnl, 800);    // (270 - 250) * 40
+    assert.equal(shortM.totalPnl, 2000);
+    assert.equal(shortM.dayPnl, 800);
 
-    // Closed round-trip trade
     const closedM = Engine.computeDemoPositionMetrics({
         symbol: 'GOLD MINI',
         instrumentType: 'OPTION',
@@ -85,7 +83,6 @@ test('supports open SELL short positions, closed round-trip trades, and NSE cash
     assert.equal(closedM.dayPnl, 1500);
     assert.ok(closedM.positionLine.includes('â†’'));
 
-    // Cash equity auto exchange & lot size
     const eqM = Engine.computeDemoPositionMetrics({
         symbol: 'TCS',
         instrumentType: 'EQUITY',
@@ -138,4 +135,21 @@ test('normalizeScriptInput & formatExpiryTag handle aliases and ISO dates', () =
     assert.equal(Engine.normalizeScriptInput('RELIANCE.NS'), 'RELIANCE');
     assert.equal(Engine.formatExpiryTag('2027-01-25'), '25JAN2027');
     assert.equal(Engine.formatExpiryTag('28DEC2026'), '28DEC2026');
+});
+
+test('preview with empty buy/sell price shows 0 Total P/L instead of ltp * qty', () => {
+    const m = Engine.computeDemoPositionMetrics({
+        symbol: 'BANKNIFTY',
+        instrumentType: 'OPTION',
+        optionType: 'PE',
+        strike: 62500,
+        expiry: '2027-01-25',
+        product: 'Overnight',
+        lots: 10,
+        lotSize: 30,
+        buyPrice: '',
+        sellPrice: ''
+    }, { ltp: 758.35, change: -71.90, prevClose: 830.25 });
+    assert.equal(m.totalPnl, 0);
+    assert.equal(m.dayPnl, -21570.00);
 });

@@ -482,7 +482,7 @@ function initEvents() {
             document.querySelectorAll('.nav-btn').forEach(b => b.classList.remove('active'));
             const tabCC = document.getElementById('tab-candle-chart');
             const ccPane = document.getElementById('candle-chart-tab-content');
-            document.querySelectorAll('#main-app div[id$="-tab-content"], #main-app section[id$="-tab-content"]').forEach(el => el.classList.add('hidden'));
+            document.querySelectorAll('#main-app div[id$="-tab-content"]').forEach(el => el.classList.add('hidden'));
             if (tabCC) tabCC.classList.add('active');
             if (ccPane) ccPane.classList.remove('hidden');
             window.RfTerminalUI?.updateActiveWorkspaceTitle();
@@ -509,7 +509,7 @@ function initEvents() {
         if (mainApp) mainApp.classList.remove('hidden');
         setTimeout(() => {
             document.querySelectorAll('.nav-btn').forEach(b => b.classList.remove('active'));
-            document.querySelectorAll('#main-app div[id$="-tab-content"], #main-app section[id$="-tab-content"]').forEach(el => el.classList.add('hidden'));
+            document.querySelectorAll('#main-app div[id$="-tab-content"]').forEach(el => el.classList.add('hidden'));
             const tabAi = document.getElementById('tab-ai-charts');
             const aiPane = document.getElementById('ai-charts-tab-content');
             if (tabAi) tabAi.classList.add('active');
@@ -537,7 +537,7 @@ function initEvents() {
         if (mainApp) mainApp.classList.remove('hidden');
         setTimeout(() => {
             document.querySelectorAll('.nav-btn').forEach(b => b.classList.remove('active'));
-            document.querySelectorAll('#main-app div[id$="-tab-content"], #main-app section[id$="-tab-content"]').forEach(el => el.classList.add('hidden'));
+            document.querySelectorAll('#main-app div[id$="-tab-content"]').forEach(el => el.classList.add('hidden'));
             const tabAid = document.getElementById('tab-ai-digital');
             const aidPane = document.getElementById('ai-digital-tab-content');
             if (tabAid) tabAid.classList.add('active');
@@ -771,10 +771,8 @@ function initEvents() {
         }
         [notificationMsgTabContent, allInOneTabContent, overviewTabContent, researchTabContent, portfolioTabContent, resultsTabContent, watchlistTabContent, morningPicksTabContent, adviceTabContent, volPromoterTabContent, circuitsTabContent, globalIndicesTabContent, intradayTabContent, masterPieceTabContent, callPutTabContent, optionChainTabContent, optionTipsTabContent, candleChartTabContent, aiChartsTabContent, aiDigitalTabContent, aiDigitalListTabContent, samcoWebTabContent, whatsappWebTabContent, adminTabContent]
             .forEach(el => el && el.classList.add('hidden'));
-        document.querySelectorAll('#main-app div[id$="-tab-content"], #main-app section[id$="-tab-content"]').forEach(el => el.classList.add('hidden'));
         [tabNotificationMsg, tabAllInOne, tabOverview, tabResearch, tabPortfolio, tabResults, tabWatchlist, tabMorning, tabAdvice, tabVolPromoter, tabCircuits, tabGlobalIndices, tabIntraday, tabMasterPiece, tabCallPut, tabOptionChain, tabOptionTips, tabCandleChart, tabAiCharts, tabAiDigital, tabAiDigitalList, tabSamcoWeb, tabWhatsappWeb, tabAdmin]
             .forEach(el => el && el.classList.remove('active'));
-        document.querySelectorAll('.nav-btn').forEach(b => b.classList.remove('active'));
         if (window.RfAiCharts && typeof window.RfAiCharts.pause === 'function') {
             window.RfAiCharts.pause();
         }
@@ -9116,7 +9114,7 @@ window.openSymbolInCandleChart = function(symbol) {
     const tabCC = document.getElementById('tab-candle-chart');
     const ccPane = document.getElementById('candle-chart-tab-content');
     document.querySelectorAll('.nav-btn').forEach(b => b.classList.remove('active'));
-    document.querySelectorAll('#main-app div[id$="-tab-content"], #main-app section[id$="-tab-content"]').forEach(el => el.classList.add('hidden'));
+    document.querySelectorAll('#main-app div[id$="-tab-content"]').forEach(el => el.classList.add('hidden'));
     if (tabCC) tabCC.classList.add('active');
     if (ccPane) ccPane.classList.remove('hidden');
     window.RfTerminalUI?.updateActiveWorkspaceTitle();
