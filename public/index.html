@@ -38,7 +38,7 @@
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
     <meta name="apple-mobile-web-app-title" content="RahulFinance">
     <!-- Stylesheet -->
-    <link rel="stylesheet" href="/style.css?v=20261222o">
+    <link rel="stylesheet" href="/style.css?v=20261223b">
     <!-- Import Map for @tanstack/table-core v9 ESM -->
     <script type="importmap">
     {
@@ -159,6 +159,10 @@
                         <i data-lucide="bell-ring" class="rf-icon"></i>
                         <span>NOTIFICATION MSG</span>
                         <span id="notif-tab-unread-badge" class="notif-tab-unread-badge hidden" aria-label="Unread signals">0</span>
+                    </button>
+                    <button class="nav-btn nav-btn-special-index" id="tab-special-index" data-workspace-title="★ Special Index — Super AI Confluence Scanner">
+                        <i class="fa-solid fa-star rf-icon spi-nav-star" aria-hidden="true"></i>
+                        <span>Special Index</span>
                     </button>
                     <button class="nav-btn" id="tab-all-in-one" data-workspace-title="Rahul All-in-One Trading Terminal">
                         <i data-lucide="terminal" class="rf-icon"></i>
@@ -527,6 +531,57 @@
 
             <!-- Active Workspace Stage -->
             <main class="workspace-stage">
+                <!-- STANDALONE MODULE: ★ SPECIAL INDEX (SENSEX, NIFTY 50, BANK NIFTY Super AI Confluence) -->
+                <section id="special-index-tab-content" class="spi-shell hidden" aria-label="Special Index Super AI Confluence Scanner">
+                    <div class="spi-topbar">
+                        <div class="spi-title-wrap">
+                            <h2 class="spi-title">
+                                <span class="notif-special-idx-badge">★ SPECIAL INDEX</span>
+                                Super AI Confluence Scanner
+                            </h2>
+                            <p class="spi-sub">Exclusive 5-minute institutional scanner for <strong>SENSEX</strong>, <strong>NIFTY 50</strong> &amp; <strong>BANK NIFTY</strong> CE/PE options (50–200 pt moves). Signals fire strictly at <strong>≥ 90%</strong> confluence with ADX &gt; 25 &amp; RSI momentum.</p>
+                        </div>
+                        <div class="spi-actions">
+                            <span id="spi-last-scan-label" class="spi-last-scan">Initializing live 5m scan...</span>
+                            <button type="button" id="spi-scan-now-btn" class="notif-action-btn spi-scan-btn" title="Run Super AI Confluence Scan Now">
+                                <i class="fa-solid fa-rotate"></i> Scan Now
+                            </button>
+                        </div>
+                    </div>
+
+                    <div id="spi-session-banner" class="spi-session-banner is-closed" aria-live="polite"></div>
+
+                    <div id="spi-scanner-grid" class="spi-scanner-grid" aria-label="Live AI Confluence Meters"></div>
+
+                    <div class="spi-history-panel">
+                        <div class="spi-history-head">
+                            <h3><i class="fa-solid fa-bolt"></i> Special Index Signal Log (<span id="spi-history-count">0</span>)</h3>
+                            <button type="button" id="spi-clear-history-btn" class="notif-action-btn is-danger" title="Clear Special Index local history">
+                                <i class="fa-solid fa-trash-can"></i> Clear Log
+                            </button>
+                        </div>
+                        <div class="spi-history-wrap">
+                            <table class="spi-history-tbl">
+                                <thead>
+                                    <tr>
+                                        <th>TIME (IST)</th>
+                                        <th>BADGE</th>
+                                        <th>INDEX &amp; ATM</th>
+                                        <th>SIDE</th>
+                                        <th>AI SCORE</th>
+                                        <th>ENTRY</th>
+                                        <th>TARGET 1</th>
+                                        <th>TARGET 2</th>
+                                        <th>STOP LOSS</th>
+                                        <th>R:R (T1)</th>
+                                    </tr>
+                                </thead>
+                                <tbody id="spi-history-tbody"></tbody>
+                            </table>
+                        </div>
+                    </div>
+                </section>
+
                 <!-- DEFAULT OPEN TAB: NOTIFICATION MSG (System Signals Log) -->
                 <section id="notification-msg-tab-content" class="notif-hub-shell" aria-label="NOTIFICATION MSG System Signals Log">
                     <!-- Fullscreen Live 5-Ticker Strip (visible only in Maximize/Fullscreen mode) -->
@@ -4002,7 +4057,9 @@
     <script src="/rf-ai-charts.js?v=20261222h" defer></script>
     <script src="/aio-strategy-engine.js?v=20261221a" defer></script>
     <script src="/rf-all-in-one.js?v=20261222h" defer></script>
-    <script src="/rf-notif-hub.js?v=20261222n" defer></script>
+    <script src="/rf-notif-hub.js?v=20261223b" defer></script>
+    <script src="/special-index-engine.js?v=20261223a" defer></script>
+    <script src="/rf-special-index.js?v=20261223a" defer></script>
     <script src="/rf-net-health.js?v=20261214a" defer></script>
     <script src="/rf-terminal-ui.js?v=20261222m" defer></script>
     <script type="module" src="/rf-tanstack-grid.js"></script>

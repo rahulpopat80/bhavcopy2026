@@ -1342,7 +1342,9 @@
             optTroughLtp: Number(raw.optTroughLtp) > 0 ? Number(raw.optTroughLtp) : 0,
             interval: String(raw.interval || '5m').toLowerCase(),
             sigId: raw.sigId || null,
-            signalTimeSec: Number(raw.signalTimeSec) || Math.floor(createdMs / 1000)
+            signalTimeSec: Number(raw.signalTimeSec) || Math.floor(createdMs / 1000),
+            isSpecialIndex: Boolean(raw.isSpecialIndex),
+            specialTag: raw.specialTag ? String(raw.specialTag) : ''
         };
         reconcileOptionResultFromPrices(rec, false);
         if (isSettledOrOutcomeStatus(rec) && !isExplicitlyUnseen(rec)) {
@@ -2061,7 +2063,9 @@
             time12: ist.time12,
             sigId: rec.sigId || null,
             signalTimeSec: rec.signalTimeSec,
-            interval: rec.interval || '5m'
+            interval: rec.interval || '5m',
+            isSpecialIndex: Boolean(rec.isSpecialIndex),
+            specialTag: rec.specialTag ? String(rec.specialTag) : ''
         };
         if (existingIdx !== -1) {
             const prev = state.notifEvents[existingIdx];
@@ -3642,12 +3646,12 @@
             const expTodayHtml = rec.expToday ? `<span class="notif-exp-today">Exp. Today</span>` : '';
             const ageStr = `${rec.time12} ${formatAgeSuffix(rec.createdMs, nowMs)}`;
             const tgtPtsInfo = computeTgtPointsInfo(rec);
-            const contractSig = `${rec.moduleId}|${rec.side}|${rec.symbolBase}|${rec.expiryTag}|${rec.strike}|${rec.lotSize}|${rec.expToday ? 1 : 0}`;
+            const contractSig = `${rec.moduleId}|${rec.side}|${rec.symbolBase}|${rec.expiryTag}|${rec.strike}|${rec.lotSize}|${rec.expToday ? 1 : 0}|${rec.isSpecialIndex ? 1 : 0}|${rec.specialTag || ''}`;
 
             const cached = canPatchDom ? prevDomMap.get(rec.id) : null;
             if (cached && cached.tr && cached.tr.parentNode === tbody) {
                 cached.rec = rec;
-                cached.tr.className = `notif-row${isPin ? ' is-pinned' : ''}${isSeen ? '' : ' is-unseen'}${isSel ? ' is-selected' : ''}`;
+                cached.tr.className = `notif-row${isPin ? ' is-pinned' : ''}${isSeen ? '' : ' is-unseen'}${isSel ? ' is-selected' : ''}${rec.isSpecialIndex ? ' is-special-index' : ''}`;
                 if (cached.selChk && cached.selChk.checked !== isSel) cached.selChk.checked = isSel;
                 if (cached.lockBtn) {
                     cached.lockBtn.classList.toggle('is-locked', isPin);
@@ -3676,7 +3680,9 @@
                 if (cached.contractSig !== contractSig) {
                     cached.contractSig = contractSig;
                     if (cached.modEl) {
-                        cached.modEl.innerHTML = `<span class="notif-mod-badge" style="--mod-color:${mod.color}">${escapeHtml(mod.label)}</span>`;
+                        cached.modEl.innerHTML = rec.isSpecialIndex
+                            ? `<span class="notif-special-idx-badge">${escapeHtml(rec.specialTag || '★ SPECIAL INDEX')}</span>`
+                            : `<span class="notif-mod-badge" style="--mod-color:${mod.color}">${escapeHtml(mod.label)}</span>`;
                     }
                     if (cached.scriptEl) {
                         cached.scriptEl.innerHTML = `
@@ -3726,14 +3732,17 @@
             }
 
             const tr = document.createElement('tr');
-            tr.className = `notif-row${isPin ? ' is-pinned' : ''}${isSeen ? '' : ' is-unseen'}${isSel ? ' is-selected' : ''}`;
+            tr.className = `notif-row${isPin ? ' is-pinned' : ''}${isSeen ? '' : ' is-unseen'}${isSel ? ' is-selected' : ''}${rec.isSpecialIndex ? ' is-special-index' : ''}`;
             tr.dataset.recId = rec.id;
             tr.dataset.notifId = rec.id;
+            const modBadgeHtml = rec.isSpecialIndex
+                ? `<span class="notif-special-idx-badge">${escapeHtml(rec.specialTag || '★ SPECIAL INDEX')}</span>`
+                : `<span class="notif-mod-badge" style="--mod-color:${mod.color}">${escapeHtml(mod.label)}</span>`;
 
             tr.innerHTML = `
                 <td class="notif-td-date" data-label="Date">${escapeHtml(rec.dateLabel)}</td>
                 <td class="notif-td-time" data-role="time" data-label="Time">${escapeHtml(ageStr)}</td>
-                <td class="notif-td-mod" data-label="Module"><span class="notif-mod-badge" style="--mod-color:${mod.color}">${escapeHtml(mod.label)}</span></td>
+                <td class="notif-td-mod" data-label="Module">${modBadgeHtml}</td>
                 <td class="notif-td-script" data-label="Contract">
                     <div class="notif-pipe-grid">
                         <span class="np-side ${sideCls}">${escapeHtml(rec.side)}</span>
