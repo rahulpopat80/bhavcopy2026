@@ -3037,13 +3037,12 @@
         el.classList.toggle('is-ltp-up', cls === 'is-ltp-up');
         el.classList.toggle('is-ltp-down', cls === 'is-ltp-down');
         if (flashDir !== 0) {
-            if (typeof global.rfFlashPriceElement === 'function') {
-                global.rfFlashPriceElement(el, flashDir, 'is-ltp-flash-up', 'is-ltp-flash-down');
+            const flashCls = flashDir > 0 ? 'is-ltp-flash-up' : 'is-ltp-flash-down';
+            el.classList.remove('is-ltp-flash-up', 'is-ltp-flash-down');
+            if (typeof requestAnimationFrame === 'function') {
+                requestAnimationFrame(() => el.classList.add(flashCls));
             } else {
-                const nextSlot = (el.dataset && el.dataset.rfFlashSlot === 'a') ? 'b' : 'a';
-                if (el.dataset) el.dataset.rfFlashSlot = nextSlot;
-                el.classList.remove('is-ltp-flash-up', 'is-ltp-flash-down', 'is-ltp-flash-up-a', 'is-ltp-flash-up-b', 'is-ltp-flash-down-a', 'is-ltp-flash-down-b');
-                el.classList.add(`${flashDir > 0 ? 'is-ltp-flash-up' : 'is-ltp-flash-down'}-${nextSlot}`);
+                el.classList.add(flashCls);
             }
         }
     }
@@ -3178,15 +3177,8 @@
                         valEl.textContent = formatted;
                         valEl.dataset.lastVal = String(quote.price);
                         if (prev > 0 && quote.price !== prev) {
-                            const tDir = quote.price > prev ? 1 : -1;
-                            if (typeof global.rfFlashPriceElement === 'function') {
-                                global.rfFlashPriceElement(valEl, tDir, 'is-tick-up', 'is-tick-down');
-                            } else {
-                                const nextSlot = valEl.dataset.rfFlashSlot === 'a' ? 'b' : 'a';
-                                valEl.dataset.rfFlashSlot = nextSlot;
-                                valEl.classList.remove('is-tick-up', 'is-tick-down', 'is-tick-up-a', 'is-tick-up-b', 'is-tick-down-a', 'is-tick-down-b');
-                                valEl.classList.add(`${tDir > 0 ? 'is-tick-up' : 'is-tick-down'}-${nextSlot}`);
-                            }
+                            valEl.classList.remove('is-tick-up', 'is-tick-down');
+                            valEl.classList.add(quote.price > prev ? 'is-tick-up' : 'is-tick-down');
                         }
                     }
                 }
@@ -4715,48 +4707,6 @@
                     scanCandleChartBasicSignals(false);
                 }
             }, 5000);
-        }
-        // Instant 0ms background evaluation on every sub-second WebSocket / stream tick (even when NOTIFICATION MSG is hidden)
-        if (!global.__rfNotifFastTickBound) {
-            global.__rfNotifFastTickBound = true;
-            global.addEventListener('rf:fast-tick', (ev) => {
-                try {
-                    const streamMap = ev && ev.detail && ev.detail.streamMap;
-                    if (streamMap && typeof streamMap === 'object') {
-                        const nowMs = Date.now();
-                        let bgChanged = false;
-                        let bgStatusChanged = false;
-                        for (const rec of state.entries) {
-                            if (!rec || rec.status === 'TGT_2_HIT' || rec.status === 'SL_HIT') continue;
-                            const prevSt = rec.status;
-                            const applied = applyOptionBatchQuoteToRecord(rec);
-                            if (applied !== 0) bgChanged = true;
-                            const hasLiveOpt = optionLtpCache.has(getOptionBatchKey(rec));
-                            if (hasLiveOpt) {
-                                reconcileOptionResultFromPrices(rec, true);
-                                if (rec.status !== prevSt) {
-                                    bgStatusChanged = true;
-                                    bgChanged = true;
-                                    if (rec.status === 'TGT_1_HIT' || rec.status === 'TGT_2_HIT' || rec.status === 'SL_HIT') {
-                                        markRecordAutoSeen(rec);
-                                        recordNotificationEvent(rec, rec.status, nowMs);
-                                    }
-                                }
-                            }
-                        }
-                        if (bgStatusChanged) {
-                            savePersisted();
-                        }
-                        if (bgChanged) {
-                            dispatchSpecialSyncEvent('tick', { group: 'all' });
-                        }
-                    }
-                    const panel = document.getElementById('notification-msg-tab-content');
-                    if (panel && !panel.classList.contains('hidden')) {
-                        tickLivePricesFast();
-                    }
-                } catch (_) {}
-            });
         }
         // Cross-tab instant sync whenever another tab saves a new AI/Candle/AIO signal
         if (!global.__rfNotifStorageBound) {

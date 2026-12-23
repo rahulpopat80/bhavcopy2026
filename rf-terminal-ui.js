@@ -31,61 +31,10 @@
     let wsConnected = false;
     let lastWsMessageAt = 0;
     let wsReconnectTimer = null;
-    let wsReconnectAttempts = 0;
     let wsDisabledByUser = false;
-    let wsUsingCustomUrl = false;
     let orderSide = 'BUY';
     let lastLiveSnapshot = null;
     let ovTipsFetchAt = 0;
-
-    function validateCustomWsUrl(raw) {
-        const s = String(raw || '').trim();
-        if (!s) return '';
-        try {
-            const u = new URL(s);
-            if (u.protocol !== 'wss:' && u.protocol !== 'ws:') return '';
-            return u.toString();
-        } catch (_) {
-            return '';
-        }
-    }
-
-    function parseExternalTickMessage(raw) {
-        let msg = raw;
-        if (typeof raw === 'string') {
-            try { msg = JSON.parse(raw); } catch (_) { return null; }
-        }
-        if (!msg || typeof msg !== 'object') return null;
-        if (msg.type === 'market_tick' && msg.data && typeof msg.data === 'object') {
-            return { kind: 'snapshot', data: msg.data };
-        }
-        const items = Array.isArray(msg) ? msg : (Array.isArray(msg.ticks) ? msg.ticks : [msg]);
-        const normalized = [];
-        for (const item of items) {
-            if (!item || typeof item !== 'object') continue;
-            const sym = String(item.symbol || item.sym || item.ticker || '').trim().toUpperCase();
-            const price = Number(item.price ?? item.ltp ?? item.lastPrice ?? item.close);
-            if (!sym || !Number.isFinite(price) || price <= 0) continue;
-            const prevClose = Number(item.prevClose ?? item.previousClose ?? 0);
-            const change = Number.isFinite(Number(item.change))
-                ? Number(item.change)
-                : (prevClose > 0 ? price - prevClose : 0);
-            const changePercent = Number.isFinite(Number(item.changePercent ?? item.pct))
-                ? Number(item.changePercent ?? item.pct)
-                : (prevClose > 0 ? (change / prevClose) * 100 : 0);
-            normalized.push({
-                symbol: sym,
-                price,
-                prevClose: prevClose > 0 ? prevClose : undefined,
-                change,
-                changePercent,
-                volume: Number.isFinite(Number(item.volume)) ? Number(item.volume) : undefined,
-                epoch: Number.isFinite(Number(item.epoch ?? item.timestamp)) ? Number(item.epoch ?? item.timestamp) : Date.now(),
-                marketState: String(item.marketState || 'OPEN').toUpperCase()
-            });
-        }
-        return normalized.length > 0 ? { kind: 'ticks', ticks: normalized } : null;
-    }
 
     // ---------------------------------------------------------------------
     // 1. Theme & Settings Management
@@ -204,15 +153,13 @@
     }
 
     function connectMarketStream() {
-        let customUrl = '';
         try {
             const pref = localStorage.getItem('rf_stream_pref');
             wsDisabledByUser = pref === 'http';
-            customUrl = validateCustomWsUrl(localStorage.getItem('rf_custom_ws_url') || '');
         } catch (_) {}
 
         if (wsDisabledByUser) {
-            setStreamStatusUi('HTTP Live · 4x/s', false);
+            setStreamStatusUi('HTTP Live · 2x/s', false);
             return;
         }
         if (wsConn && (wsConn.readyState === WebSocket.OPEN || wsConn.readyState === WebSocket.CONNECTING)) {
@@ -220,63 +167,46 @@
         }
 
         const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
-        const defaultUrl = `${proto}//${location.host}/api/market-stream`;
-        wsUsingCustomUrl = Boolean(customUrl);
-        const wsUrl = customUrl || defaultUrl;
+        const wsUrl = `${proto}//${location.host}/api/market-stream`;
         try {
             wsConn = new WebSocket(wsUrl);
         } catch (_) {
-            setStreamStatusUi('HTTP Live · 4x/s', false);
+            setStreamStatusUi('HTTP Live · 5x/s', false);
             return;
         }
 
         wsConn.onopen = () => {
             wsConnected = true;
-            wsReconnectAttempts = 0;
-            setStreamStatusUi(wsUsingCustomUrl ? 'Custom WS · Live' : 'WS Stream · 4x/s', true);
+            setStreamStatusUi('WS Stream · 5x/s', true);
         };
 
         wsConn.onmessage = (evt) => {
-            const parsed = parseExternalTickMessage(evt.data);
-            if (!parsed) return;
-            lastWsMessageAt = Date.now();
-            if (parsed.kind === 'snapshot') {
-                lastLiveSnapshot = parsed.data;
-                if (typeof window.applyLiveMarketPayload === 'function') {
-                    window.applyLiveMarketPayload(parsed.data);
+            try {
+                const msg = JSON.parse(evt.data);
+                if (msg && msg.type === 'market_tick' && msg.data) {
+                    lastWsMessageAt = Date.now();
+                    lastLiveSnapshot = msg.data;
+                    if (typeof window.applyLiveMarketPayload === 'function') {
+                        window.applyLiveMarketPayload(msg.data);
+                    }
+                    syncOrderTicketWithLiveData(msg.data);
                 }
-                syncOrderTicketWithLiveData(parsed.data);
-            } else if (parsed.kind === 'ticks') {
-                const map = (window.__rfLiveMarketSnapshot && typeof window.__rfLiveMarketSnapshot === 'object')
-                    ? { ...window.__rfLiveMarketSnapshot }
-                    : {};
-                for (const tk of parsed.ticks) {
-                    map[tk.symbol] = tk;
-                }
-                window.__rfLiveMarketSnapshot = map;
-                try {
-                    window.dispatchEvent(new CustomEvent('rf:fast-tick', {
-                        detail: { payload: window.lastLiveMarketData || lastLiveSnapshot, streamMap: map, ticks: parsed.ticks, ts: lastWsMessageAt }
-                    }));
-                } catch (_) {}
-            }
+            } catch (_) {}
         };
 
         wsConn.onerror = () => {
             wsConnected = false;
-            setStreamStatusUi('HTTPS Live · 4x/s', false);
+            setStreamStatusUi('HTTPS Live · 5x/s', false);
         };
 
         wsConn.onclose = () => {
             wsConnected = false;
-            setStreamStatusUi('HTTPS Live · 4x/s', false);
+            setStreamStatusUi('HTTPS Live · 5x/s', false);
             if (!wsDisabledByUser && !wsReconnectTimer) {
-                const delayMs = Math.min(8000, 1000 * Math.pow(2, wsReconnectAttempts));
-                wsReconnectAttempts = Math.min(wsReconnectAttempts + 1, 4);
                 wsReconnectTimer = setTimeout(() => {
                     wsReconnectTimer = null;
                     connectMarketStream();
-                }, delayMs);
+                }, 4000);
             }
         };
     }
@@ -718,11 +648,9 @@
                 const tfSel = document.getElementById('settings-tf-select');
                 const themeSel = document.getElementById('settings-theme-select');
                 const streamSel = document.getElementById('settings-stream-select');
-                const wsUrlInput = document.getElementById('settings-ws-url-input');
                 if (tfSel) tfSel.value = localStorage.getItem('rf_default_tf') || '5m';
                 if (themeSel) themeSel.value = getSavedTheme();
                 if (streamSel) streamSel.value = localStorage.getItem('rf_stream_pref') || 'ws';
-                if (wsUrlInput) wsUrlInput.value = localStorage.getItem('rf_custom_ws_url') || '';
                 settingsModal.classList.remove('hidden');
             });
         }
@@ -737,36 +665,17 @@
                 const tfSel = document.getElementById('settings-tf-select');
                 const themeSel = document.getElementById('settings-theme-select');
                 const streamSel = document.getElementById('settings-stream-select');
-                const wsUrlInput = document.getElementById('settings-ws-url-input');
                 if (tfSel) {
                     localStorage.setItem('rf_default_tf', tfSel.value);
                     if (window.candleTabState) window.candleTabState.interval = tfSel.value;
                 }
                 if (themeSel) applyTheme(themeSel.value);
-                let wsConfigChanged = false;
-                if (wsUrlInput) {
-                    const rawUrl = wsUrlInput.value.trim();
-                    const validUrl = validateCustomWsUrl(rawUrl);
-                    if (rawUrl && !validUrl) {
-                        window.showNotification?.('Custom WebSocket URL must start with wss:// or ws://', 'error');
-                        return;
-                    }
-                    const prevUrl = localStorage.getItem('rf_custom_ws_url') || '';
-                    if (prevUrl !== validUrl) wsConfigChanged = true;
-                    if (validUrl) localStorage.setItem('rf_custom_ws_url', validUrl);
-                    else localStorage.removeItem('rf_custom_ws_url');
-                }
                 if (streamSel) {
                     localStorage.setItem('rf_stream_pref', streamSel.value);
                     wsDisabledByUser = streamSel.value === 'http';
                     if (wsDisabledByUser && wsConn) {
                         try { wsConn.close(); } catch (_) {}
                     } else if (!wsDisabledByUser) {
-                        if (wsConfigChanged && wsConn) {
-                            try { wsConn.close(); } catch (_) {}
-                            wsConn = null;
-                        }
-                        wsReconnectAttempts = 0;
                         connectMarketStream();
                     }
                 }
@@ -880,18 +789,9 @@
         refreshLucideIcons();
     });
 
-    document.addEventListener('visibilitychange', () => {
-        if (!document.hidden && !wsDisabledByUser && !isMarketStreamWsActive()) {
-            wsReconnectAttempts = 0;
-            connectMarketStream();
-        }
-    });
-
     window.RfTerminalUI = {
         connectMarketStream,
         isMarketStreamWsActive,
-        validateCustomWsUrl,
-        parseExternalTickMessage,
         renderMarketOverview,
         refreshOverviewWidgets,
         updateOrderTicketSymbolContext,

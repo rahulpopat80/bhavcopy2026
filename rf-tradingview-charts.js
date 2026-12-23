@@ -20,17 +20,17 @@
         const light = isLightTheme();
         return {
             light,
-            bg: light ? '#ffffff' : '#0B0E14',
-            surface: light ? '#f8fafc' : '#11151E',
+            bg: light ? '#ffffff' : '#090f1d',
+            surface: light ? '#f8fafc' : '#0d1526',
             text: light ? '#0f172a' : '#e2e8f0',
             textMuted: light ? '#64748b' : '#94a3b8',
-            grid: light ? 'rgba(15, 23, 42, 0.06)' : 'rgba(255, 255, 255, 0.04)',
-            border: light ? 'rgba(15, 23, 42, 0.12)' : '#1E2536',
+            grid: light ? 'rgba(15, 23, 42, 0.06)' : 'rgba(148, 163, 184, 0.08)',
+            border: light ? 'rgba(15, 23, 42, 0.12)' : 'rgba(148, 163, 184, 0.18)',
             crosshair: light ? '#2563eb' : '#38bdf8',
-            up: '#00D09C',
-            upFill: '#00D09C',
-            down: '#F23645',
-            downFill: '#F23645'
+            up: '#16a34a',
+            upFill: '#22c55e',
+            down: '#dc2626',
+            downFill: '#ef4444'
         };
     }
 
@@ -2727,7 +2727,7 @@
                             radius: ['52%', '78%'],
                             center: ['36%', '50%'],
                             avoidLabelOverlap: true,
-                            itemStyle: { borderRadius: 5, borderColor: light ? '#ffffff' : '#11151E', borderWidth: 2 },
+                            itemStyle: { borderRadius: 5, borderColor: light ? '#ffffff' : '#0d1526', borderWidth: 2 },
                             label: { show: false },
                             data: allocList.map(x => ({
                                 name: x.sym,
