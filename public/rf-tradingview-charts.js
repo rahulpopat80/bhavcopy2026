@@ -20,17 +20,17 @@
         const light = isLightTheme();
         return {
             light,
-            bg: light ? '#ffffff' : '#090f1d',
-            surface: light ? '#f8fafc' : '#0d1526',
+            bg: light ? '#ffffff' : '#0B0E14',
+            surface: light ? '#f8fafc' : '#11151E',
             text: light ? '#0f172a' : '#e2e8f0',
             textMuted: light ? '#64748b' : '#94a3b8',
-            grid: light ? 'rgba(15, 23, 42, 0.06)' : 'rgba(148, 163, 184, 0.08)',
-            border: light ? 'rgba(15, 23, 42, 0.12)' : 'rgba(148, 163, 184, 0.18)',
+            grid: light ? 'rgba(15, 23, 42, 0.06)' : 'rgba(255, 255, 255, 0.04)',
+            border: light ? 'rgba(15, 23, 42, 0.12)' : '#1E2536',
             crosshair: light ? '#2563eb' : '#38bdf8',
-            up: '#16a34a',
-            upFill: '#22c55e',
-            down: '#dc2626',
-            downFill: '#ef4444'
+            up: '#00D09C',
+            upFill: '#00D09C',
+            down: '#F23645',
+            downFill: '#F23645'
         };
     }
 
@@ -816,10 +816,13 @@
                     t2: Number((isCallDir ? (entryPrice + t2Pts) : (entryPrice - t2Pts)).toFixed(decDigits))
                 };
             }
-            if (rawRisk <= 0) return null;
+            const minRahulProfitPts = 30;
+            const t1Pts = Number(rawRisk.toFixed(decDigits));
+            if (rawRisk <= 0 || !Number.isFinite(t1Pts) || t1Pts < minRahulProfitPts) return null;
+            const t2Pts = Number((rawRisk * 2).toFixed(decDigits));
             return {
-                t1: Number((isCallDir ? (entryPrice + rawRisk) : (entryPrice - rawRisk)).toFixed(decDigits)),
-                t2: Number((isCallDir ? (entryPrice + rawRisk * 2) : (entryPrice - rawRisk * 2)).toFixed(decDigits))
+                t1: Number((isCallDir ? (entryPrice + t1Pts) : (entryPrice - t1Pts)).toFixed(decDigits)),
+                t2: Number((isCallDir ? (entryPrice + t2Pts) : (entryPrice - t2Pts)).toFixed(decDigits))
             };
         };
 
@@ -1083,7 +1086,7 @@
     function lockHistoricalRahulStamps(symbol, interval, cfg, rawResult, candles) {
         const rahulCfg = cfg?.rahulSetup || {};
         const stCfg = cfg?.supertrend || {};
-        const key = `${String(symbol || '^NSEI').toUpperCase()}|${String(interval || '5m')}|${rahulCfg.signalMode || 'allSupertrend'}|${stCfg.length || 7}|${stCfg.factor || 2}|${rahulCfg.maxCandlePts}|${rahulCfg.startTimeMin}|${rahulCfg.endTimeMin}`;
+        const key = `${String(symbol || '^NSEI').toUpperCase()}|${String(interval || '5m')}|${rahulCfg.signalMode || 'allSupertrend'}|${stCfg.length || 7}|${stCfg.factor || 2}|${rahulCfg.maxCandlePts}|${rahulCfg.startTimeMin}|${rahulCfg.endTimeMin}|min30`;
         let stampMap = lockedRahulStampsCache.get(key);
         if (!stampMap) {
             stampMap = new Map();
@@ -2724,7 +2727,7 @@
                             radius: ['52%', '78%'],
                             center: ['36%', '50%'],
                             avoidLabelOverlap: true,
-                            itemStyle: { borderRadius: 5, borderColor: light ? '#ffffff' : '#0d1526', borderWidth: 2 },
+                            itemStyle: { borderRadius: 5, borderColor: light ? '#ffffff' : '#11151E', borderWidth: 2 },
                             label: { show: false },
                             data: allocList.map(x => ({
                                 name: x.sym,

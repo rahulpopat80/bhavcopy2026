@@ -1858,6 +1858,10 @@
         updatePanePriceReadout(pane);
 
         if (!merged || !merged.bar) return;
+        if (!merged.changed && !merged.rolledNewBar) {
+            schedulePaneOverlayReposition(pane);
+            return;
+        }
 
         const bar = merged.bar;
         pane.candleByTime.set(bar.time, bar);
@@ -2095,18 +2099,18 @@
                 width: w,
                 height: h,
                 layout: {
-                    background: { type: LWC.ColorType.Solid, color: light ? '#ffffff' : '#090f1d' },
+                    background: { type: LWC.ColorType.Solid, color: light ? '#ffffff' : '#0B0E14' },
                     textColor: light ? '#64748b' : '#94a3b8',
                     fontFamily: "'JetBrains Mono', 'Plus Jakarta Sans', monospace",
                     fontSize: 11,
                     panes: {
-                        separatorColor: light ? 'rgba(15,23,42,0.12)' : 'rgba(148,163,184,0.16)',
+                        separatorColor: light ? 'rgba(15,23,42,0.12)' : '#1E2536',
                         enableResize: true
                     }
                 },
                 grid: {
-                    vertLines: { color: light ? 'rgba(15,23,42,0.06)' : 'rgba(148,163,184,0.07)' },
-                    horzLines: { color: light ? 'rgba(15,23,42,0.06)' : 'rgba(148,163,184,0.07)' }
+                    vertLines: { color: light ? 'rgba(15,23,42,0.06)' : 'rgba(255,255,255,0.04)' },
+                    horzLines: { color: light ? 'rgba(15,23,42,0.06)' : 'rgba(255,255,255,0.04)' }
                 },
                 crosshair: {
                     mode: LWC.CrosshairMode.Normal,
@@ -2114,11 +2118,11 @@
                     horzLine: { color: '#38bdf8', width: 1, style: LWC.LineStyle.Dashed }
                 },
                 rightPriceScale: {
-                    borderColor: light ? 'rgba(15,23,42,0.12)' : 'rgba(148,163,184,0.18)',
+                    borderColor: light ? 'rgba(15,23,42,0.12)' : '#1E2536',
                     scaleMargins: { top: 0.30, bottom: 0.30 }
                 },
                 timeScale: {
-                    borderColor: light ? 'rgba(15,23,42,0.12)' : 'rgba(148,163,184,0.18)',
+                    borderColor: light ? 'rgba(15,23,42,0.12)' : '#1E2536',
                     timeVisible: true,
                     secondsVisible: false,
                     rightOffset: 6,
@@ -2172,10 +2176,10 @@
             });
 
             const candleSeries = chart.addSeries(LWC.CandlestickSeries, {
-                upColor: '#22c55e',
-                downColor: '#ef4444',
-                wickUpColor: '#16a34a',
-                wickDownColor: '#dc2626',
+                upColor: '#00D09C',
+                downColor: '#F23645',
+                wickUpColor: '#00D09C',
+                wickDownColor: '#F23645',
                 borderVisible: false,
                 priceFormat: { type: 'price', precision: decimals, minMove }
             }, 0);

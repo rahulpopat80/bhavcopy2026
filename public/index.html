@@ -38,7 +38,7 @@
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
     <meta name="apple-mobile-web-app-title" content="RahulFinance">
     <!-- Stylesheet -->
-    <link rel="stylesheet" href="/style.css?v=20261223i">
+    <link rel="stylesheet" href="/style.css?v=20261223m">
     <!-- Import Map for @tanstack/table-core v9 ESM -->
     <script type="importmap">
     {
@@ -3063,7 +3063,7 @@
                             <button type="button" class="cc-layout-btn" id="cc-layout-fs-btn">Full Screen (1×1)</button>
                             <button type="button" class="cc-layout-btn" id="cc-open-oc-btn">Option Chain</button>
                         </div>
-                        <span class="cp-live-pill" id="cc-live-badge"><span class="live-dot-green"></span> <span id="cc-live-time">Live 2x/s</span></span>
+                        <span class="cp-live-pill" id="cc-live-badge"><span class="live-dot-green"></span> <span id="cc-live-time">Live 4x/s</span></span>
                     </div>
                 </div>
 
@@ -3201,7 +3201,7 @@
                                     <span class="cc-banner-live-chg" id="cc-banner-live-chg"></span>
                                 </div>
                                 <div class="cc-banner-actions">
-                                    <span class="cc-company-tf-note" id="cc-banner-tf">5M • Live 2x/s</span>
+                                    <span class="cc-company-tf-note" id="cc-banner-tf">5M • Live 4x/s</span>
                                     <span class="cc-dblclick-hint"><i class="fa-solid fa-up-right-from-square"></i> Double-Click: Full Screen</span>
                                     <button type="button" id="cc-fullscreen-toggle-btn" class="cc-fullscreen-btn" title="Open Full Screen Chart">
                                         <i class="fa-solid fa-expand"></i> <span>Full Screen</span>
@@ -3711,8 +3711,13 @@
                     <label for="settings-stream-select">Market Data Transport</label>
                     <select id="settings-stream-select">
                         <option value="ws">WebSocket Push + HTTP Fallback (Recommended)</option>
-                        <option value="http">HTTP Polling Only (2x/s)</option>
+                        <option value="http">HTTP Polling Only (4x/s)</option>
                     </select>
+                </div>
+                <div class="form-group">
+                    <label for="settings-ws-url-input">Custom Live Market WebSocket URL (Optional)</label>
+                    <input type="url" id="settings-ws-url-input" placeholder="wss://your-broker-feed.example/ticks" autocomplete="off" spellcheck="false">
+                    <small class="settings-ws-hint">Leave blank to use the built-in sub-second terminal stream (auto-reconnect enabled).</small>
                 </div>
                 <div class="rf-push-card" id="rf-push-settings-card">
                     <div class="rf-push-card-head">
@@ -4170,13 +4175,13 @@
     </div>
 
     <script src="/rf-i18n.js" defer></script>
-    <script src="/rf-tradingview-charts.js?v=20261221a" defer></script>
+    <script src="/rf-tradingview-charts.js?v=20261223m" defer></script>
     <script src="/ai-charts-engine.js?v=20261222d" defer></script>
     <script src="/ai-digital-engine.js?v=20261221u" defer></script>
-    <script src="/rf-ai-charts.js?v=20261223d" defer></script>
+    <script src="/rf-ai-charts.js?v=20261223m" defer></script>
     <script src="/aio-strategy-engine.js?v=20261221a" defer></script>
-    <script src="/rf-all-in-one.js?v=20261223d" defer></script>
-    <script src="/rf-notif-hub.js?v=20261223j" defer></script>
+    <script src="/rf-all-in-one.js?v=20261223m" defer></script>
+    <script src="/rf-notif-hub.js?v=20261223m" defer></script>
     <script src="/special-index-engine.js?v=20261223e" defer></script>
     <script src="/rf-special-index.js?v=20261223i" defer></script>
     <script src="/special-mcx-engine.js?v=20261223e" defer></script>
@@ -4184,11 +4189,11 @@
     <script src="/special-equities-engine.js?v=20261223g" defer></script>
     <script src="/rf-special-equities.js?v=20261223i" defer></script>
     <script src="/rf-net-health.js?v=20261214a" defer></script>
-    <script src="/rf-terminal-ui.js?v=20261222m" defer></script>
+    <script src="/rf-terminal-ui.js?v=20261223m" defer></script>
     <script type="module" src="/rf-tanstack-grid.js"></script>
     <script src="/rf-auth-admin.js?v=20261222f" defer></script>
     <script src="/rf-push.js?v=20261222h" defer></script>
-    <script src="/app.js?v=20261223e" defer></script>
+    <script src="/app.js?v=20261223m" defer></script>
     <div id="rf-live-signal-bar" class="rf-live-signal-bar hidden" role="status" aria-live="polite" title="Click to open NOTIFICATION MSG -> ALL">
         <span class="rf-lsb-dot" aria-hidden="true"></span>
         <span id="rf-lsb-mod" class="rf-lsb-mod">LIVE</span>

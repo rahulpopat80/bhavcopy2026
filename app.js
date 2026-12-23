@@ -304,7 +304,7 @@ function startDashboardAfterLogin() {
             if (typeof fetchLiveMarket1s === 'function') {
                 fetchLiveMarket1s();
             }
-        }, 220);
+        }, 250);
     }
 
     // Fetch segment indices (Large/Mid/Small Cap leader) every 1s via live NSE/Groww
@@ -7172,10 +7172,7 @@ function renderGlobalIndicesRows(tbody, items, isCachedFallback = false, cachedT
                 if (priceCell && priceCell.textContent !== priceFormatted) {
                     priceCell.textContent = priceFormatted;
                     if (Number.isFinite(prevPrice) && prevPrice !== priceNum) {
-                        const cls = priceNum > prevPrice ? 'gi-tick-up' : 'gi-tick-down';
-                        priceCell.classList.remove('gi-tick-up', 'gi-tick-down');
-                        void priceCell.offsetWidth;
-                        priceCell.classList.add(cls);
+                        window.rfFlashPriceElement(priceCell, priceNum > prevPrice ? 1 : -1, 'gi-tick-up', 'gi-tick-down');
                     }
                 }
                 if (chgCell) {
@@ -8426,6 +8423,16 @@ function renderOptionChainPanel(oc) {
     }
 }
 
+window.rfFlashPriceElement = function(el, dir, upBase = 'rf-ribbon-tick-up', downBase = 'rf-ribbon-tick-down') {
+    if (!el || !dir) return '';
+    const nextSlot = el.dataset.rfFlashSlot === 'a' ? 'b' : 'a';
+    el.dataset.rfFlashSlot = nextSlot;
+    const cls = `${dir > 0 ? upBase : downBase}-${nextSlot}`;
+    el.classList.remove(`${upBase}-a`, `${upBase}-b`, `${downBase}-a`, `${downBase}-b`);
+    el.classList.add(cls);
+    return cls;
+};
+
 function updateTickerPair(valId, chgId, item, opts = {}) {
     if (!item || !Number.isFinite(Number(item.price))) return;
     const valEl = document.getElementById(valId);
@@ -8438,15 +8445,16 @@ function updateTickerPair(valId, chgId, item, opts = {}) {
 
     if (valEl) {
         const prevP = Number(valEl.dataset.prevTickPrice);
-        valEl.textContent = `${prefix}${price.toLocaleString('en-IN', {
+        const formatted = `${prefix}${price.toLocaleString('en-IN', {
             minimumFractionDigits: decimals,
             maximumFractionDigits: decimals
         })}`;
+        if (valEl.textContent !== formatted) {
+            valEl.textContent = formatted;
+        }
         valEl.dataset.prevTickPrice = String(price);
         if (Number.isFinite(prevP) && Math.abs(price - prevP) > 1e-6) {
-            valEl.classList.remove('rf-ribbon-tick-up', 'rf-ribbon-tick-down');
-            void valEl.offsetWidth;
-            valEl.classList.add(price > prevP ? 'rf-ribbon-tick-up' : 'rf-ribbon-tick-down');
+            window.rfFlashPriceElement(valEl, price > prevP ? 1 : -1, 'rf-ribbon-tick-up', 'rf-ribbon-tick-down');
         }
     }
     if (chgEl) {
@@ -8773,6 +8781,8 @@ window.applyLiveMarketPayload = function(d, opts = {}) {
         '^IXIC': activeNasdaq,
         '^HSI': activeHangSeng
     };
+    window.__rfLiveMarketSnapshot = aiStreamSnapshot;
+    window.lastLiveMarketData = d;
     if (window.RfAiCharts && typeof window.RfAiCharts.applyLiveMarketStream === 'function') {
         window.RfAiCharts.applyLiveMarketStream(d, aiStreamSnapshot);
     }
@@ -8782,6 +8792,11 @@ window.applyLiveMarketPayload = function(d, opts = {}) {
     if (window.RahulAllInOneTerminal && typeof window.RahulAllInOneTerminal.applyLiveMarketStream === 'function') {
         window.RahulAllInOneTerminal.applyLiveMarketStream(d, aiStreamSnapshot);
     }
+    try {
+        window.dispatchEvent(new CustomEvent('rf:fast-tick', {
+            detail: { payload: d, streamMap: aiStreamSnapshot, ts: Date.now() }
+        }));
+    } catch (_) {}
 
     // 2. Update Call Put tab live strip (including separate INR, Mini & USD Gold/Silver cards, NASDAQ & HANG SENG)
     updateTickerPair('cp-live-nifty-val', 'cp-live-nifty-chg', activeNifty, { decimals: 2 });
@@ -11617,9 +11632,9 @@ function updateActiveBenchmarkCandleFromStream(d, extras = {}) {
 
     const nowStr = new Date().toLocaleTimeString('en-IN', { hour12: false });
     const liveBadgeTime = document.getElementById('cc-live-time');
-    if (liveBadgeTime) liveBadgeTime.textContent = `Live 2x/s • ${nowStr}`;
+    if (liveBadgeTime) liveBadgeTime.textContent = `Live 4x/s • ${nowStr}`;
     const banTfEl = document.getElementById('cc-banner-tf');
-    if (banTfEl) banTfEl.textContent = `${candleTabState.interval.toUpperCase()} • Live 2x/s (${nowStr})`;
+    if (banTfEl) banTfEl.textContent = `${candleTabState.interval.toUpperCase()} • Live 4x/s (${nowStr})`;
     const readoutEl = document.getElementById('cc-hover-readout');
     const isHoveringChart = useTvChart
         ? window.RfTvCharts?.isChartHovering('tv-candle-chart-container')
@@ -11743,9 +11758,9 @@ window.refreshVisibleCandles1s = async function() {
             if (job.type === 'tab') {
                 updateCandleBannerLiveBadge(symKey, tickData.livePrice, tickData.prevClose);
                 const liveBadgeTime = document.getElementById('cc-live-time');
-                if (liveBadgeTime) liveBadgeTime.textContent = `Live 2x/s • ${nowStr}`;
+                if (liveBadgeTime) liveBadgeTime.textContent = `Live 4x/s • ${nowStr}`;
                 const banTfEl = document.getElementById('cc-banner-tf');
-                if (banTfEl) banTfEl.textContent = `${job.state.interval.toUpperCase()} • Live 2x/s (${nowStr})`;
+                if (banTfEl) banTfEl.textContent = `${job.state.interval.toUpperCase()} • Live 4x/s (${nowStr})`;
                 if (analysis) {
                     applyCandleChartAnalysisUI(job.state.symbol, job.state.interval, job.state.candles, analysis);
                     window.RfTerminalUI?.updateOrderTicketSymbolContext(job.state.symbol, job.state.candles, analysis);
@@ -12852,7 +12867,7 @@ window.loadCandleChartTab = async function(forceRefresh = false) {
     const initialName = resolveCandleCompanyName(symbol);
     if (banSymEl) banSymEl.textContent = symbol;
     if (banNameEl) banNameEl.textContent = initialName;
-    if (banTfEl) banTfEl.textContent = `${interval.toUpperCase()} • Live 2x/s`;
+    if (banTfEl) banTfEl.textContent = `${interval.toUpperCase()} • Live 4x/s`;
     if (detSymEl) detSymEl.textContent = `${initialName} (${symbol} • ${interval.toUpperCase()})`;
     if (patEl) patEl.textContent = `${initialName} (${symbol} • ${interval.toUpperCase()}) લોડ થઈ રહ્યું છે...`;
 
@@ -12871,7 +12886,7 @@ window.loadCandleChartTab = async function(forceRefresh = false) {
 
         if (banSymEl) banSymEl.textContent = symbol;
         if (banNameEl) banNameEl.textContent = resolvedName;
-        if (banTfEl) banTfEl.textContent = `${interval.toUpperCase()} • Live 2x/s`;
+        if (banTfEl) banTfEl.textContent = `${interval.toUpperCase()} • Live 4x/s`;
         if (detSymEl) detSymEl.textContent = `${resolvedName} (${symbol} • ${interval.toUpperCase()})`;
 
         const lastBar = series.candles[series.candles.length - 1];
@@ -12916,7 +12931,7 @@ window.loadCandleChartTab = async function(forceRefresh = false) {
         refreshTenMinThreeCandleIndicator(symbol, null, forceRefresh);
         const liveBadgeTime = document.getElementById('cc-live-time');
         if (liveBadgeTime) {
-            liveBadgeTime.textContent = `Live 2x/s • ${new Date().toLocaleTimeString('en-IN', { hour12: false })}`;
+            liveBadgeTime.textContent = `Live 4x/s • ${new Date().toLocaleTimeString('en-IN', { hour12: false })}`;
         }
         // Trigger immediate live tick sync so opened chart displays exact latest price right away
         if (typeof refreshVisibleCandles1s === 'function') {

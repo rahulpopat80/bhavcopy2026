@@ -12,7 +12,7 @@
     const STORAGE_PINS_KEY = 'rf_aio_pinned_ids_v1';
     const STORAGE_SOUND_KEY = 'rf_aio_sound_enabled_v1';
     const STORAGE_LOCKED_SIGNALS_PREFIX = 'rf_aio_locked_signals_v6_';
-    const TICK_INTERVAL_MS = 330; // ~3 ticks/sec (ONLY when exchange is OPEN)
+    const TICK_INTERVAL_MS = 250; // 4 ticks/sec sub-second live updates (ONLY when exchange is OPEN)
     const OC_LIVE_POLL_MS = 1500; // Fast Option Chain anchor refresh for open segments
     const LIVE_POLL_MS = 15000;   // Periodic fallback live market anchor refresh
 
@@ -857,20 +857,20 @@
                 fontSize: 11
             },
             grid: {
-                vertLines: { color: 'rgba(30, 39, 56, 0.55)' },
-                horzLines: { color: 'rgba(30, 39, 56, 0.55)' }
+                vertLines: { color: 'rgba(255, 255, 255, 0.04)' },
+                horzLines: { color: 'rgba(255, 255, 255, 0.04)' }
             },
             crosshair: {
                 mode: LWC.CrosshairMode.Normal,
-                vertLine: { color: 'rgba(0, 176, 255, 0.45)', width: 1, style: LWC.LineStyle.Dashed },
-                horzLine: { color: 'rgba(0, 176, 255, 0.45)', width: 1, style: LWC.LineStyle.Dashed }
+                vertLine: { color: 'rgba(56, 189, 248, 0.45)', width: 1, style: LWC.LineStyle.Dashed },
+                horzLine: { color: 'rgba(56, 189, 248, 0.45)', width: 1, style: LWC.LineStyle.Dashed }
             },
             rightPriceScale: {
-                borderColor: '#1E2738',
+                borderColor: '#1E2536',
                 scaleMargins: { top: 0.14, bottom: 0.12 }
             },
             timeScale: {
-                borderColor: '#1E2738',
+                borderColor: '#1E2536',
                 timeVisible: true,
                 secondsVisible: false,
                 rightOffset: 6,
@@ -896,12 +896,12 @@
         });
 
         const candleSeries = chart.addSeries(LWC.CandlestickSeries, {
-            upColor: '#00C853',
-            downColor: '#FF3D00',
-            borderUpColor: '#00E676',
-            borderDownColor: '#FF5252',
-            wickUpColor: '#00E676',
-            wickDownColor: '#FF5252'
+            upColor: '#00D09C',
+            downColor: '#F23645',
+            borderUpColor: '#00D09C',
+            borderDownColor: '#F23645',
+            wickUpColor: '#00D09C',
+            wickDownColor: '#F23645'
         });
 
         const vwapSeries = chart.addSeries(LWC.LineSeries, {
@@ -1529,13 +1529,14 @@
         const el = document.getElementById(elId);
         if (!el || !pivots) return;
         el.innerHTML = `
-            <span>P: <strong>${fmtNum(pivots.P, decimals)}</strong></span>
-            <span>R1: <strong class="aio-txt-green">${fmtNum(pivots.R1, decimals)}</strong></span>
-            <span>R2: <strong class="aio-txt-green">${fmtNum(pivots.R2, decimals)}</strong></span>
-            <span>R3: <strong class="aio-txt-green">${fmtNum(pivots.R3, decimals)}</strong></span>
-            <span>S1: <strong class="aio-txt-red">${fmtNum(pivots.S1, decimals)}</strong></span>
-            <span>S2: <strong class="aio-txt-red">${fmtNum(pivots.S2, decimals)}</strong></span>
-            <span>S3: <strong class="aio-txt-red">${fmtNum(pivots.S3, decimals)}</strong></span>
+            <span class="aio-pv-label">PIVOT TABLE:</span>
+            <span class="aio-pv-chip is-sup">S3 <strong>${fmtNum(pivots.S3, decimals)}</strong></span>
+            <span class="aio-pv-chip is-sup">S2 <strong>${fmtNum(pivots.S2, decimals)}</strong></span>
+            <span class="aio-pv-chip is-sup">S1 <strong>${fmtNum(pivots.S1, decimals)}</strong></span>
+            <span class="aio-pv-chip is-pp">P <strong>${fmtNum(pivots.P, decimals)}</strong></span>
+            <span class="aio-pv-chip is-res">R1 <strong>${fmtNum(pivots.R1, decimals)}</strong></span>
+            <span class="aio-pv-chip is-res">R2 <strong>${fmtNum(pivots.R2, decimals)}</strong></span>
+            <span class="aio-pv-chip is-res">R3 <strong>${fmtNum(pivots.R3, decimals)}</strong></span>
             ${extraHtml}
         `;
     }
@@ -2196,12 +2197,16 @@
             ltpSpan.textContent = `₹${fmtNum(roundedLtp, d)}`;
             ltpSpan.classList.remove('is-closed');
             if (tickDir !== 0) {
-                const flashCls = tickDir > 0 ? 'flash-up' : 'flash-down';
-                ltpSpan.classList.remove('flash-up', 'flash-down');
-                if (typeof requestAnimationFrame === 'function') {
-                    requestAnimationFrame(() => ltpSpan.classList.add(flashCls));
+                if (typeof window.rfFlashPriceElement === 'function') {
+                    window.rfFlashPriceElement(ltpSpan, tickDir, 'aio-ltp-flash-up', 'aio-ltp-flash-down');
                 } else {
-                    ltpSpan.classList.add(flashCls);
+                    const flashCls = tickDir > 0 ? 'flash-up' : 'flash-down';
+                    ltpSpan.classList.remove('flash-up', 'flash-down');
+                    if (typeof requestAnimationFrame === 'function') {
+                        requestAnimationFrame(() => ltpSpan.classList.add(flashCls));
+                    } else {
+                        ltpSpan.classList.add(flashCls);
+                    }
                 }
             }
         }
@@ -2224,8 +2229,12 @@
                     cardLtp.textContent = `₹${fmtRounded(roundedLtp)}`;
                     cardLtp.classList.remove('is-closed');
                     if (tickDir !== 0) {
-                        cardLtp.classList.remove('tick-up', 'tick-down');
-                        cardLtp.classList.add(tickDir > 0 ? 'tick-up' : 'tick-down');
+                        if (typeof window.rfFlashPriceElement === 'function') {
+                            window.rfFlashPriceElement(cardLtp, tickDir, 'tick-up', 'tick-down');
+                        } else {
+                            cardLtp.classList.remove('tick-up', 'tick-down');
+                            cardLtp.classList.add(tickDir > 0 ? 'tick-up' : 'tick-down');
+                        }
                     }
                 }
                 if (statusChanged) {
