@@ -4299,8 +4299,11 @@
                 if (valEl.textContent !== resolved.text) {
                     valEl.textContent = resolved.text;
                     valEl.classList.remove('is-tick');
-                    void valEl.offsetWidth;
-                    valEl.classList.add('is-tick');
+                    if (typeof requestAnimationFrame === 'function') {
+                        requestAnimationFrame(() => valEl.classList.add('is-tick'));
+                    } else {
+                        valEl.classList.add('is-tick');
+                    }
                 }
             }
         });
@@ -4438,7 +4441,7 @@
         }
     }
 
-    function saveAiDigitalMasterLedger(items) {
+    function saveAiDigitalMasterLedger(items, opts = {}) {
         if (typeof localStorage === 'undefined') return;
         try {
             const now = Date.now();
@@ -4460,7 +4463,7 @@
                 });
             valid.sort((a, b) => parseEntryTimestamp(b) - parseEntryTimestamp(a));
             localStorage.setItem(AID_LIST_STORAGE_KEY, JSON.stringify(valid.slice(0, 3000)));
-            if (typeof window.syncAidLedgerToNotifHub === 'function') {
+            if (!opts.skipHubSync && typeof window.syncAidLedgerToNotifHub === 'function') {
                 window.syncAidLedgerToNotifHub(valid.slice(0, 600));
             }
         } catch (_) {}
@@ -4788,73 +4791,14 @@
         return `${parts.day} ${parts.month} ${parts.year} · ${hh}:${mm} ${ap}`;
     }
 
-    function showAidNotificationToast(title, message, symbol, opts = {}) {
-        const source = normalizeChartTabSource(opts.source);
-        const srcBadge = source === 'candle_chart_basic'
-            ? 'CANDLE CHART BASIC'
-            : (source === 'ai_charts' ? 'AI CHARTS' : 'AI DIGITAL');
-        const dtLabel = formatToastIstDateTime(opts.timestampMs || opts.signalTimeSec || Date.now());
-        playAidBeep();
-        // Fire OS desktop notification when FCM/system notifications are enabled
+    function showAidNotificationToast() {
+        // On-screen suggestion pop-up toasts & browser Notification popups are intentionally disabled
+        // for smooth mobile/tablet performance. All suggestions route immediately to NOTIFICATION MSG -> ALL.
         try {
-            const fcmAllowed = (!window.RfPush || typeof window.RfPush.isFcmEnabled !== 'function')
-                ? localStorage.getItem('rf_fcm_disabled_v1') !== '1'
-                : window.RfPush.isFcmEnabled();
-            if (fcmAllowed && typeof Notification !== 'undefined' && Notification.permission === 'granted') {
-                const n = new Notification(`${dtLabel} | ${srcBadge}\n${title} — ${symbol}`, {
-                    body: message,
-                    tag: `${source}_${symbol}_${opts.sigId || Date.now()}`
-                });
-                n.onclick = () => {
-                    try { window.focus(); } catch (_) {}
-                    openAidChartFullscreenForScript(symbol, {
-                        source,
-                        sigId: opts.sigId,
-                        signalTimeSec: opts.signalTimeSec
-                    });
-                };
-            }
+            const container = document.getElementById('aid-toast-container');
+            if (container) container.innerHTML = '';
         } catch (_) {}
-
-        let container = document.getElementById('aid-toast-container');
-        if (!container) {
-            container = document.createElement('div');
-            container.id = 'aid-toast-container';
-            container.className = 'aid-toast-container';
-            document.body.appendChild(container);
-        }
-        // Prevent stacked toast overload — keep at most 3 live popups visible simultaneously
-        while (container.children.length >= 3) {
-            container.firstElementChild?.remove();
-        }
-        const toast = document.createElement('div');
-        toast.className = 'aid-toast-item';
-        toast.dataset.aidToastSource = source;
-        toast.innerHTML = `
-            <div class="aid-toast-meta" style="display:flex;justify-content:space-between;align-items:center;gap:8px;font-size:11px;color:#94a3b8;margin-bottom:5px;padding-bottom:4px;border-bottom:1px solid rgba(148,163,184,0.18);">
-                <span>${escapeHtml(dtLabel)}</span>
-                <span style="color:#fbbf24;font-weight:700;letter-spacing:0.02em;">${escapeHtml(srcBadge)}</span>
-            </div>
-            <div class="aid-toast-head">
-                <strong><i class="fa-solid fa-bell"></i> ${escapeHtml(title)}</strong>
-                <span class="aid-toast-sym">${escapeHtml(symbol)}</span>
-            </div>
-            <div class="aid-toast-body">${escapeHtml(message)}</div>
-        `;
-        toast.addEventListener('click', () => {
-            toast.remove();
-            openAidChartFullscreenForScript(symbol, {
-                source,
-                sigId: opts.sigId,
-                signalTimeSec: opts.signalTimeSec,
-                interval: opts.interval
-            });
-        });
-        container.appendChild(toast);
-        setTimeout(() => {
-            toast.classList.add('is-fadeout');
-            setTimeout(() => toast.remove(), 400);
-        }, 7000);
+        return false;
     }
     window.showAidNotificationToast = showAidNotificationToast;
 
@@ -4885,7 +4829,7 @@
             : { ledger: existingLedger, mutated: false, notifications: [] };
 
         if (merged.mutated) {
-            saveAiDigitalMasterLedger(merged.ledger);
+            saveAiDigitalMasterLedger(merged.ledger, { skipHubSync: Array.isArray(merged.notifications) && merged.notifications.length > 0 });
             if (!opts.skipRender && typeof window.renderAiDigitalListTable === 'function') {
                 window.renderAiDigitalListTable({ skipAutoScan: true, skipPaneSync: true });
             }
@@ -4949,12 +4893,6 @@
                 if (!opts.forceNotify && notifiedAidEventKeys.has(evKey)) continue;
                 notifiedAidEventKeys.add(evKey);
                 if (notif.type === 'NEW') {
-                    showAidNotificationToast(
-                        `New ${srcLabel} Signal (${rec.direction})`,
-                        `${rec.contractLabel || rec.symbol} @ ${rec.entry} · Target: ${rec.pointsTargeted} · Possibility: ${rec.possibilityPct ?? '--'}%`,
-                        rec.symbol,
-                        { source: recSrc, sigId: rec.sigId, signalTimeSec: rec.signalTimeSec, interval: recTf }
-                    );
                     if (window.RfPush && typeof window.RfPush.relayLiveSignal === 'function') {
                         window.RfPush.relayLiveSignal({
                             id: `aid_${recSrc}_${rec.id}`,
@@ -4975,15 +4913,6 @@
                         }, 'NEW');
                     }
                 } else if (notif.type === 'STATUS') {
-                    const title = rec.status === 'TARGET_HIT'
-                        ? `${srcLabel} Target Achieved!`
-                        : (rec.status === 'SL_HIT' ? `${srcLabel} Stop Loss Triggered` : `${srcLabel} Signal Updated`);
-                    showAidNotificationToast(
-                        title,
-                        `${rec.contractLabel || rec.symbol} — ${rec.resultText}`,
-                        rec.symbol,
-                        { source: recSrc, sigId: rec.sigId, signalTimeSec: rec.signalTimeSec, interval: recTf }
-                    );
                     if (window.RfPush && typeof window.RfPush.relayLiveSignal === 'function') {
                         window.RfPush.relayLiveSignal({
                             id: `aid_${recSrc}_${rec.id}`,
@@ -5727,6 +5656,7 @@
 
     // Fast Live Option Chain LTP ticker for AI DIGITAL LIST while tab is open (refreshes every 2.5s in place)
     setInterval(() => {
+        if (document.hidden) return;
         const listPane = document.getElementById('ai-digital-list-tab-content');
         if (!listPane || listPane.classList.contains('hidden')) return;
         if (sessionStorage.getItem('isLoggedIn') !== 'true') return;
@@ -5744,6 +5674,7 @@
 
     // Auto-expire 24h highlight background without requiring a manual page reload
     setInterval(() => {
+        if (document.hidden) return;
         const listPane = document.getElementById('ai-digital-list-tab-content');
         if (!listPane || listPane.classList.contains('hidden')) return;
         const nowMs = Date.now();
@@ -5756,8 +5687,9 @@
         });
     }, 60000);
 
-    // Background live watcher: polls both AI DIGITAL & AI CHARTS every 75s so genuinely NEW post-open suggestions pop up
+    // Background live watcher: polls both AI DIGITAL & AI CHARTS every 75s so genuinely NEW suggestions land immediately in NOTIFICATION MSG -> ALL
     setInterval(() => {
+        if (document.hidden) return;
         try {
             if (sessionStorage.getItem('isLoggedIn') !== 'true') return;
             const api = aidLedgerApi();
@@ -5826,7 +5758,7 @@
                     scanAiDigitalScriptsForLedger('stocks', true, { silent: true });
                 }
             } catch (_) {}
-        }, 2500);
+        }, 400);
     });
 
     window.RfAiCharts = createAiWorkspace({

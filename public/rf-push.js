@@ -273,7 +273,10 @@
                     const body = String(notif.body || data.body || '');
                     const dedupeKey = String(data.tag || data.signalId || `${title}|${body}`);
                     if (isDuplicateRecentAlert(dedupeKey)) return;
-                    notifyToast(`${title}${body ? ' — ' + body : ''}`, 'success');
+                    // Suppress foreground suggestion popup toasts on screen; keep hub synced instead.
+                    if (typeof window.RfNotifHub?.syncFromExistingLedgers === 'function') {
+                        window.RfNotifHub.syncFromExistingLedgers(false);
+                    }
                 });
                 return pushState.messaging;
             }
@@ -685,8 +688,8 @@
                 const msg = event.data || {};
                 if (msg.type === 'RF_PUSH_RECEIVED') {
                     const dedupeKey = String(msg.data?.tag || msg.data?.signalId || `${msg.title}|${msg.body}`);
-                    if (!isDuplicateRecentAlert(dedupeKey)) {
-                        notifyToast(`${msg.title}${msg.body ? ' — ' + msg.body : ''}`, 'success');
+                    if (!isDuplicateRecentAlert(dedupeKey) && typeof window.RfNotifHub?.syncFromExistingLedgers === 'function') {
+                        window.RfNotifHub.syncFromExistingLedgers(false);
                     }
                 } else if (msg.type === 'RF_PUSH_NOTIFICATION_CLICK') {
                     handleDeepLinkData(msg.data || {});

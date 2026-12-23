@@ -919,5 +919,122 @@ test('Contract Over 4-module filters accurately isolate each module archive', ()
     assert.equal(hub.getFilteredRows().length, 4);
 });
 
+test('Batched ledger sync avoids localStorage write storms and skips unchanged ledgers while single new signals render immediately', () => {
+    const code = fs.readFileSync(path.resolve('rf-notif-hub.js'), 'utf8');
+    let setItemCalls = 0;
+    let tbodyWrites = 0;
+    const rawStorage = new Map();
+    const createEl = (id = '') => ({
+        classList: { add() {}, remove() {}, toggle() {}, contains() { return false; } },
+        dataset: {},
+        style: {},
+        textContent: '',
+        _html: '',
+        get innerHTML() { return this._html; },
+        set innerHTML(v) { this._html = v; if (id === 'notification-msg-tbody') tbodyWrites += 1; },
+        disabled: false,
+        checked: false,
+        indeterminate: false,
+        setAttribute() {},
+        addEventListener() {},
+        removeEventListener() {},
+        querySelector() { return null; },
+        querySelectorAll() { return []; },
+        appendChild() { if (id === 'notification-msg-tbody') tbodyWrites += 1; }
+    });
+    const elements = new Map();
+    const timeouts = [];
+    const sandbox = {
+        window: {},
+        globalThis: {},
+        document: {
+            readyState: 'complete',
+            hidden: false,
+            addEventListener() {},
+            removeEventListener() {},
+            getElementById(id) {
+                if (!elements.has(id)) elements.set(id, createEl(id));
+                return elements.get(id);
+            },
+            querySelector() { return null; },
+            querySelectorAll() { return []; },
+            createDocumentFragment() { return { children: [], appendChild(c) { this.children.push(c); } }; },
+            createElement() { return createEl(); }
+        },
+        addEventListener() {},
+        removeEventListener() {},
+        localStorage: {
+            get length() { return rawStorage.size; },
+            key: i => Array.from(rawStorage.keys())[i] ?? null,
+            getItem: k => (rawStorage.has(k) ? rawStorage.get(k) : null),
+            setItem: (k, v) => { setItemCalls += 1; rawStorage.set(k, String(v)); },
+            removeItem: k => { rawStorage.delete(k); }
+        },
+        fetch: async () => ({ ok: false, json: async () => ({}) }),
+        setInterval: () => 1,
+        clearInterval: () => {},
+        setTimeout: (fn, ms) => { timeouts.push({ fn, ms }); return timeouts.length; },
+        clearTimeout: () => {},
+        requestAnimationFrame: fn => { fn(); return 1; },
+        Math, Number, Date, Map, Set, Array, Object, JSON, Intl, console
+    };
+    sandbox.window = sandbox;
+    sandbox.globalThis = sandbox;
+    vm.runInNewContext(code, sandbox);
+    timeouts.forEach(t => { if (t.ms <= 100) t.fn(); });
+
+    const items = Array.from({ length: 50 }, (_, i) => ({
+        id: `batch_${i}`,
+        sigId: `sig_batch_${i}`,
+        source: i % 2 === 0 ? 'ai_digital' : 'ai_charts',
+        symbol: 'NIFTY',
+        scriptCode: 'NIFTY',
+        contractLabel: `NIFTY 25500 CE #${i}`,
+        direction: 'BUY',
+        optType: 'CE',
+        optStrike: 25500 + i * 50,
+        expiryTag: '29DEC2026',
+        entry: 100 + i,
+        liveLtp: 102 + i,
+        tgt1: 120 + i,
+        tgt2: 140 + i,
+        sl: 85 + i,
+        status: 'OPEN',
+        timestamp: Date.now() - i * 1000
+    }));
+    rawStorage.set('rf_ai_digital_master_ledger_v2', JSON.stringify(items));
+
+    setItemCalls = 0;
+    sandbox.RfNotifHub.syncFromExistingLedgers(false);
+    assert.ok(setItemCalls > 0 && setItemCalls <= 10, `Expected <= 10 localStorage writes for 50-item batch, got ${setItemCalls}`);
+    assert.equal(sandbox.RfNotifHub.getEntries().length, 50);
+
+    setItemCalls = 0;
+    sandbox.RfNotifHub.syncFromExistingLedgers(false);
+    assert.equal(setItemCalls, 0, `Expected 0 writes for unchanged ledger, got ${setItemCalls}`);
+
+    tbodyWrites = 0;
+    sandbox.appendNotificationMsgLog({
+        id: 'instant_tip_1',
+        module: 'AI CHARTS',
+        symbol: 'BANKNIFTY',
+        symbolCode: 'BANKNIFTY',
+        contractLabel: 'BANKNIFTY 63000 CE',
+        direction: 'BUY',
+        optionType: 'CE',
+        strike: '63000',
+        expiryTag: '29DEC2026',
+        entry: 250,
+        liveLtp: 252,
+        target1: 290,
+        target2: 330,
+        sl: 220,
+        status: 'OPEN',
+        timestampMs: Date.now()
+    });
+    assert.ok(tbodyWrites > 0, 'Expected immediate tbody render for brand-new signal');
+    assert.equal(sandbox.RfNotifHub.getEntries().some(r => r.id === 'instant_tip_1'), true);
+});
+
 
 

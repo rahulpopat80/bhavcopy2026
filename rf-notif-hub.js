@@ -90,7 +90,9 @@
     };
 
     let __rfBeepAudioCtx = null;
-    function getBeepAudioCtx() {
+    let userAudioUnlocked = false;
+    function getBeepAudioCtx(allowCreate = false) {
+        if (!allowCreate && !userAudioUnlocked) return null;
         try {
             const Ctx = global.AudioContext || global.webkitAudioContext;
             if (!Ctx) return null;
@@ -1944,10 +1946,15 @@
         }
     }
 
+    let idbSyncTimer = null;
     function scheduleDurableBackupSync() {
         if (!persistedLoaded) return;
-        const snapshot = buildDurableSnapshotPayload();
-        saveDurableIdb(snapshot);
+        if (idbSyncTimer) clearTimeout(idbSyncTimer);
+        idbSyncTimer = setTimeout(() => {
+            idbSyncTimer = null;
+            const snapshot = buildDurableSnapshotPayload();
+            saveDurableIdb(snapshot);
+        }, 350);
         if (cloudSyncTimer) clearTimeout(cloudSyncTimer);
         cloudSyncTimer = setTimeout(() => {
             cloudSyncTimer = null;
@@ -1957,7 +1964,7 @@
                 const payload = buildDurableSnapshotPayload();
                 docRef.set(payload, { merge: false }).catch(() => {});
             } catch (_) {}
-        }, 450);
+        }, 1200);
     }
 
     async function hydrateFromDurableStores() {
@@ -2179,8 +2186,14 @@
         });
     }
 
+    let __lastUpsertMutated = false;
+    let __lastUpsertIsBrandNew = false;
+    const ledgerRawFingerprints = new Map();
+
     function upsertSignal(raw, opts = {}) {
         ensurePersistedLoaded();
+        __lastUpsertMutated = false;
+        __lastUpsertIsBrandNew = false;
         const rec = normalizeRecord(raw);
         if (!rec || isDeletedRecord(rec)) return null;
 
@@ -2205,9 +2218,18 @@
         }
 
         let isBrandNew = false;
+        let mutated = false;
         if (idx !== -1) {
             const existing = foundIn[idx];
             const prevStatus = existing.status;
+            const prevLtp = Number(existing.liveLtp) || 0;
+            const prevT1 = Number(existing.target1) || 0;
+            const prevT2 = Number(existing.target2) || 0;
+            const prevSl = Number(existing.sl) || 0;
+            const prevPin = Boolean(existing.pinned);
+            const prevSeen = Boolean(existing.seen);
+            const prevLiveFlag = Boolean(existing.isLiveOcLtp);
+            const prevConfirmed = Boolean(existing.optOutcomeConfirmed);
             const wasSeen = isRecordSeen(existing);
             const existingHasFreshLiveLtp = Boolean(
                 existing.isLiveOcLtp ||
@@ -2219,24 +2241,27 @@
                 !opts.preserveLiveLtp &&
                 !(existingHasFreshLiveLtp && !rec.isLiveOcLtp)
             );
-            if (allowIncomingLtp && Math.abs(rec.liveLtp - (Number(existing.liveLtp) || 0)) > 0.005) {
-                existing.prevLiveLtp = Number(existing.liveLtp) || rec.liveLtp;
+            if (allowIncomingLtp && Math.abs(rec.liveLtp - prevLtp) > 0.005) {
+                existing.prevLiveLtp = prevLtp || rec.liveLtp;
                 existing.ltpTrend = rec.liveLtp > existing.prevLiveLtp ? 1 : -1;
                 existing.liveLtp = rec.liveLtp;
                 if (rec.isLiveOcLtp) existing.lastLtpAt = Number(rec.lastLtpAt) || Date.now();
+                mutated = true;
             }
             applyOptionBatchQuoteToRecord(existing);
-            if (rec.target1 > 0) existing.target1 = rec.target1;
-            if (rec.target2 > 0) existing.target2 = rec.target2;
-            if (rec.sl > 0) existing.sl = rec.sl;
-            if (rec.isLiveOcLtp) existing.isLiveOcLtp = true;
+            if (rec.target1 > 0 && rec.target1 !== prevT1) { existing.target1 = rec.target1; mutated = true; }
+            if (rec.target2 > 0 && rec.target2 !== prevT2) { existing.target2 = rec.target2; mutated = true; }
+            if (rec.sl > 0 && rec.sl !== prevSl) { existing.sl = rec.sl; mutated = true; }
+            if (rec.isLiveOcLtp && !prevLiveFlag) { existing.isLiveOcLtp = true; mutated = true; }
             if (rec.optOutcomeConfirmed) {
+                if (!prevConfirmed || existing.status !== rec.status) mutated = true;
                 existing.optOutcomeConfirmed = true;
                 existing.status = rec.status;
             }
             reconcileOptionResultFromPrices(existing, Boolean(rec.isLiveOcLtp));
             existing.pinned = Boolean(existing.pinned || isPinnedRecord(existing) || rec.pinned);
             if (existing.pinned) {
+                if (!prevPin) mutated = true;
                 const { ids, seKey: ek } = getCanonicalSignalKeys(existing);
                 ids.forEach(t => state.pinnedIds.add(t));
                 if (ek) state.pinnedSeKeys.add(ek);
@@ -2248,14 +2273,19 @@
             if (existing.status !== prevStatus && (existing.status === 'TGT_1_HIT' || existing.status === 'TGT_2_HIT' || existing.status === 'SL_HIT')) {
                 markRecordAutoSeen(existing);
                 recordNotificationEvent(existing, existing.status, Date.now());
+                mutated = true;
                 if (state.hydrated && !opts.silent) {
                     playNewSuggestionBeep();
                 }
             } else if (isSettledOrOutcomeStatus(existing) && !isExplicitlyUnseen(existing)) {
                 markRecordAutoSeen(existing);
             }
+            if (existing.status !== prevStatus || existing.seen !== prevSeen || Math.abs((Number(existing.liveLtp) || 0) - prevLtp) > 0.005) {
+                mutated = true;
+            }
         } else {
             isBrandNew = true;
+            mutated = true;
             applyOptionBatchQuoteToRecord(rec);
             reconcileOptionResultFromPrices(rec, Boolean(rec.isLiveOcLtp));
             if (isSettledOrOutcomeStatus(rec) && !isExplicitlyUnseen(rec)) {
@@ -2269,20 +2299,40 @@
             }
         }
 
-        enforceContractOverTransitions();
-        savePersisted();
+        __lastUpsertMutated = mutated;
+        __lastUpsertIsBrandNew = isBrandNew;
 
-        if (isBrandNew) {
+        if (!opts.skipReconcileAll && mutated) {
+            enforceContractOverTransitions();
+        }
+        if (!opts.skipSave && mutated) {
+            savePersisted();
+        }
+        if (isBrandNew && !opts.skipPoll) {
             queueImmediateOptionLtpPoll();
         }
-        if (!opts.skipRender) {
-            scheduleRender();
+        if (!opts.skipRender && mutated) {
+            if (isBrandNew) {
+                renderTable();
+            } else {
+                scheduleRender();
+            }
         }
         return rec;
     }
 
     function ingestAidLedgerArray(list, opts = {}) {
-        if (!Array.isArray(list)) return;
+        if (!Array.isArray(list) || list.length === 0) return false;
+        let anyMutated = false;
+        let anyNew = false;
+        const batchOpts = {
+            skipRender: true,
+            skipSave: true,
+            skipReconcileAll: true,
+            skipPoll: true,
+            silent: Boolean(opts.silent),
+            preserveLiveLtp: opts.preserveLiveLtp !== false
+        };
         for (const item of list.slice(0, 600)) {
             if (!item || typeof item !== 'object') continue;
             const srcRaw = String(item.source || '').toLowerCase();
@@ -2316,17 +2366,29 @@
                 timestampMs: Number(item.timestamp || item.createdAt) || 0,
                 interval: item.interval || '5m',
                 sigId: item.sigId || item.id
-            }, { skipRender: true, preserveLiveLtp: opts.preserveLiveLtp !== false });
+            }, batchOpts);
+            if (__lastUpsertMutated) anyMutated = true;
+            if (__lastUpsertIsBrandNew) anyNew = true;
         }
-        if (!opts.skipRender) {
+        if (anyMutated && !opts.skipRender) {
             enforceContractOverTransitions();
             savePersisted();
-            scheduleRender();
+            if (anyNew) {
+                queueImmediateOptionLtpPoll();
+                renderTable();
+            } else {
+                scheduleRender();
+            }
         }
+        return anyMutated;
     }
 
-    function syncFromExistingLedgers() {
-        // 1. Sync AI DIGITAL / AI CHARTS / Candle Chart Basic ledger (v2 is active; keep legacy fallbacks)
+    function syncFromExistingLedgers(force = false) {
+        let anyMutated = false;
+        let anyNew = false;
+        const batchOpts = { skipRender: true, skipSave: true, skipReconcileAll: true, skipPoll: true, preserveLiveLtp: true };
+
+        // 1. Sync AI DIGITAL / AI CHARTS / Candle Chart Basic ledger (skip unchanged localStorage blobs)
         try {
             const aidKeys = [
                 'rf_ai_digital_master_ledger_v2',
@@ -2335,10 +2397,17 @@
             ];
             for (const k of aidKeys) {
                 const rawAid = localStorage.getItem(k);
-                if (!rawAid) continue;
+                if (!rawAid) {
+                    ledgerRawFingerprints.delete(k);
+                    continue;
+                }
+                if (!force && ledgerRawFingerprints.get(k) === rawAid) continue;
+                ledgerRawFingerprints.set(k, rawAid);
                 const list = JSON.parse(rawAid);
                 if (Array.isArray(list) && list.length > 0) {
-                    ingestAidLedgerArray(list, { skipRender: true });
+                    if (ingestAidLedgerArray(list, { skipRender: true })) {
+                        anyMutated = true;
+                    }
                 }
             }
         } catch (_) {}
@@ -2346,12 +2415,16 @@
         // 2. Sync All-in-One Terminal Master Signal Log (date-keyed object map rf_aio_locked_signals_v6_YYYY-MM-DD)
         try {
             const aioItems = [];
+            const seenAioKeys = new Set();
             for (let i = 0; i < localStorage.length; i++) {
                 const k = localStorage.key(i);
                 if (!k) continue;
                 if (k.startsWith('rf_aio_locked_signals_v6_') || k === 'rf_aio_master_signal_log_v1' || k === 'rf_aio_signal_log_v1') {
+                    seenAioKeys.add(k);
                     const rawAio = localStorage.getItem(k);
                     if (!rawAio) continue;
+                    if (!force && ledgerRawFingerprints.get(k) === rawAio) continue;
+                    ledgerRawFingerprints.set(k, rawAio);
                     const parsed = JSON.parse(rawAio);
                     if (Array.isArray(parsed)) {
                         aioItems.push(...parsed);
@@ -2385,23 +2458,44 @@
                     chancePct: item.possibilityPct ?? item.chancePct ?? 74,
                     timestampMs: item.timestampMs || item.createdAtMs || (Number(item.signalTime) ? Number(item.signalTime) * 1000 : Date.now()),
                     sigId: item.id
-                }, { skipRender: true, preserveLiveLtp: true });
+                }, batchOpts);
+                if (__lastUpsertMutated) anyMutated = true;
+                if (__lastUpsertIsBrandNew) anyNew = true;
             }
-        } catch (_) {}
-
-        // 3. Also pull live in-memory All-in-One signals if exposed
-        try {
-            if (Array.isArray(global.RahulAllInOneTerminal?.getSignals?.())) {
-                for (const item of global.RahulAllInOneTerminal.getSignals()) {
-                    if (!item) continue;
-                    upsertSignal({ ...item, module: 'ALL-IN-ONE TERMINAL' }, { skipRender: true, preserveLiveLtp: true });
+            for (const fk of Array.from(ledgerRawFingerprints.keys())) {
+                if ((fk.startsWith('rf_aio_locked_signals_v6_') || fk === 'rf_aio_master_signal_log_v1' || fk === 'rf_aio_signal_log_v1') && !seenAioKeys.has(fk)) {
+                    ledgerRawFingerprints.delete(fk);
                 }
             }
         } catch (_) {}
 
-        enforceContractOverTransitions();
-        savePersisted();
-        scheduleRender();
+        // 3. Also pull live in-memory All-in-One signals if exposed (fingerprinted)
+        try {
+            const memSigs = global.RahulAllInOneTerminal?.getSignals?.();
+            if (Array.isArray(memSigs) && memSigs.length > 0) {
+                const memFp = memSigs.map(s => `${s?.id || ''}:${s?.status || ''}:${s?.entry || ''}:${s?.tgt1 || ''}:${s?.tgt2 || ''}:${s?.sl || s?.sl1 || ''}`).join('|');
+                if (force || ledgerRawFingerprints.get('__aio_mem__') !== memFp) {
+                    ledgerRawFingerprints.set('__aio_mem__', memFp);
+                    for (const item of memSigs) {
+                        if (!item) continue;
+                        upsertSignal({ ...item, module: 'ALL-IN-ONE TERMINAL' }, batchOpts);
+                        if (__lastUpsertMutated) anyMutated = true;
+                        if (__lastUpsertIsBrandNew) anyNew = true;
+                    }
+                }
+            }
+        } catch (_) {}
+
+        if (anyMutated || force) {
+            enforceContractOverTransitions();
+            if (anyMutated) savePersisted();
+            if (anyNew) {
+                queueImmediateOptionLtpPoll();
+                renderTable();
+            } else if (anyMutated) {
+                scheduleRender();
+            }
+        }
     }
 
     // Background Candle Chart Basic scanner using segment SuperTrend + VWAP + ADX(14)>22
@@ -2450,6 +2544,106 @@
         return bars;
     }
 
+    async function scanSingleCcbScript(sc, todayIso, eng) {
+        try {
+            const [yRes, oRes] = await Promise.all([
+                fetch(`/api/yahoo?symbol=${encodeURIComponent(sc.chart)}&interval=5m`, { cache: 'no-store' }),
+                fetch(`/api/option-chain?symbol=${encodeURIComponent(sc.oc)}&full=1`, { cache: 'no-store' })
+            ]);
+            if (!yRes.ok) return false;
+            const yData = await yRes.json();
+            const bars = parseYahooBars(yData);
+            if (bars.length < 32) return false;
+            let ocData = null;
+            if (oRes.ok) {
+                try {
+                    const parsed = await oRes.json();
+                    if (parsed && Array.isArray(parsed.rows) && parsed.rows.length > 0) ocData = parsed;
+                } catch (_) {}
+            }
+            const gen = eng.generateCandleChartBasicSignals(bars, { symbol: sc.chart, interval: '5m' });
+            if (!gen || !Array.isArray(gen.signals) || gen.signals.length === 0) return false;
+
+            const todaySigs = gen.signals.filter(s => getIstNowParts((s.signalTime || s.time) * 1000).isoDate === todayIso);
+            const picked = (todaySigs.length > 0 ? todaySigs : gen.signals.slice(-2));
+            const planMap = new Map();
+            let scriptMutated = false;
+            let scriptNew = false;
+
+            for (const sig of picked) {
+                const plan = (typeof eng.buildOptionSuggestionPlan === 'function')
+                    ? eng.buildOptionSuggestionPlan(sig, ocData, sc.chart, sc.oc, undefined, sig.entry)
+                    : null;
+                if (plan) planMap.set(sig.id, plan);
+                const entryVal = plan ? Number(plan.optEntry) : Number(sig.entry);
+                const t1Val = plan ? Number(plan.optTgt1) : Number(sig.tgt1);
+                const t2Val = plan ? Number(plan.optTgt2) : Number(sig.tgt2);
+                const slVal = plan ? Number(plan.optSl ?? plan.optSl1) : Number(sig.sl);
+                const liveVal = (plan && Number(plan.liveAtmPrice) > 0) ? Number(plan.liveAtmPrice) : entryVal;
+                const optStatus = (plan?.isLiveOc && Number(plan?.liveAtmPrice) > 0 && entryVal > 0)
+                    ? ((t2Val > entryVal && liveVal >= t2Val) ? 'TGT 2 HIT'
+                        : ((t1Val > entryVal && liveVal >= t1Val) ? 'TGT 1 HIT'
+                            : ((slVal > 0 && liveVal <= slVal && liveVal < entryVal) ? 'SL HIT' : 'OPEN')))
+                    : 'OPEN';
+                upsertSignal({
+                    id: `ccb_${sig.id}`,
+                    module: 'CANDLE CHART BASIC',
+                    symbol: sc.oc,
+                    symbolCode: sc.oc,
+                    contractLabel: plan?.unifiedContractLabel || plan?.contractLabel || `${sc.oc} ${sig.direction === 'SELL' ? 'PE' : 'CE'}`,
+                    direction: sig.direction,
+                    optionType: plan?.optType || (sig.direction === 'SELL' ? 'PE' : 'CE'),
+                    expiryTag: plan?.expiryTag,
+                    strike: plan?.atmStrike,
+                    lotSize: plan?.lotSize,
+                    entry: entryVal,
+                    liveLtp: liveVal,
+                    target1: t1Val,
+                    target2: t2Val,
+                    sl: slVal,
+                    status: optStatus,
+                    isLiveOcLtp: Boolean(plan?.isLiveOc && Number(plan?.liveAtmPrice) > 0),
+                    optOutcomeConfirmed: Boolean(plan?.isLiveOc && Number(plan?.liveAtmPrice) > 0 && optStatus !== 'OPEN'),
+                    chancePct: sig.strengthScore || 75,
+                    signalTimeSec: sig.signalTime || sig.time,
+                    interval: '5m',
+                    sigId: sig.id
+                }, {
+                    skipRender: true,
+                    skipSave: true,
+                    skipReconcileAll: true,
+                    skipPoll: true,
+                    preserveLiveLtp: !(plan?.isLiveOc && Number(plan?.liveAtmPrice) > 0)
+                });
+                if (__lastUpsertMutated) scriptMutated = true;
+                if (__lastUpsertIsBrandNew) scriptNew = true;
+            }
+
+            if (scriptMutated) {
+                enforceContractOverTransitions();
+                savePersisted();
+                if (scriptNew) {
+                    queueImmediateOptionLtpPoll();
+                    renderTable();
+                } else {
+                    scheduleRender();
+                }
+            }
+
+            if (typeof global.recordAiDigitalSignalsForLedger === 'function' && picked.length > 0) {
+                global.recordAiDigitalSignalsForLedger(sc.oc, picked, planMap, {
+                    source: 'candle_chart_basic',
+                    interval: '5m',
+                    silent: true,
+                    skipRender: true
+                });
+            }
+            return scriptMutated;
+        } catch (_) {
+            return false;
+        }
+    }
+
     async function scanCandleChartBasicSignals(force = false) {
         const eng = global.RfAiChartsEngine;
         if (!eng || typeof eng.generateCandleChartBasicSignals !== 'function') return;
@@ -2459,88 +2653,15 @@
         ccbScanInFlight = true;
         try {
             const todayIso = getIstNowParts().isoDate;
-            for (const sc of CCB_SCAN_SCRIPTS) {
-                try {
-                    const [yRes, oRes] = await Promise.all([
-                        fetch(`/api/yahoo?symbol=${encodeURIComponent(sc.chart)}&interval=5m`, { cache: 'no-store' }),
-                        fetch(`/api/option-chain?symbol=${encodeURIComponent(sc.oc)}&full=1`, { cache: 'no-store' })
-                    ]);
-                    if (!yRes.ok) continue;
-                    const yData = await yRes.json();
-                    const bars = parseYahooBars(yData);
-                    if (bars.length < 32) continue;
-                    let ocData = null;
-                    if (oRes.ok) {
-                        try {
-                            const parsed = await oRes.json();
-                            if (parsed && Array.isArray(parsed.rows) && parsed.rows.length > 0) ocData = parsed;
-                        } catch (_) {}
-                    }
-                    const gen = eng.generateCandleChartBasicSignals(bars, { symbol: sc.chart, interval: '5m' });
-                    if (!gen || !Array.isArray(gen.signals) || gen.signals.length === 0) continue;
-
-                    // Focus on today's signals (and latest 2 recent signals if none today)
-                    const todaySigs = gen.signals.filter(s => getIstNowParts((s.signalTime || s.time) * 1000).isoDate === todayIso);
-                    const picked = (todaySigs.length > 0 ? todaySigs : gen.signals.slice(-2));
-                    const planMap = new Map();
-
-                    for (const sig of picked) {
-                        const plan = (typeof eng.buildOptionSuggestionPlan === 'function')
-                            ? eng.buildOptionSuggestionPlan(sig, ocData, sc.chart, sc.oc, undefined, sig.entry)
-                            : null;
-                        if (plan) planMap.set(sig.id, plan);
-                        const entryVal = plan ? Number(plan.optEntry) : Number(sig.entry);
-                        const t1Val = plan ? Number(plan.optTgt1) : Number(sig.tgt1);
-                        const t2Val = plan ? Number(plan.optTgt2) : Number(sig.tgt2);
-                        const slVal = plan ? Number(plan.optSl ?? plan.optSl1) : Number(sig.sl);
-                        const liveVal = (plan && Number(plan.liveAtmPrice) > 0) ? Number(plan.liveAtmPrice) : entryVal;
-                        const optStatus = (plan?.isLiveOc && Number(plan?.liveAtmPrice) > 0 && entryVal > 0)
-                            ? ((t2Val > entryVal && liveVal >= t2Val) ? 'TGT 2 HIT'
-                                : ((t1Val > entryVal && liveVal >= t1Val) ? 'TGT 1 HIT'
-                                    : ((slVal > 0 && liveVal <= slVal && liveVal < entryVal) ? 'SL HIT' : 'OPEN')))
-                            : 'OPEN';
-                        upsertSignal({
-                            id: `ccb_${sig.id}`,
-                            module: 'CANDLE CHART BASIC',
-                            symbol: sc.oc,
-                            symbolCode: sc.oc,
-                            contractLabel: plan?.unifiedContractLabel || plan?.contractLabel || `${sc.oc} ${sig.direction === 'SELL' ? 'PE' : 'CE'}`,
-                            direction: sig.direction,
-                            optionType: plan?.optType || (sig.direction === 'SELL' ? 'PE' : 'CE'),
-                            expiryTag: plan?.expiryTag,
-                            strike: plan?.atmStrike,
-                            lotSize: plan?.lotSize,
-                            entry: entryVal,
-                            liveLtp: liveVal,
-                            target1: t1Val,
-                            target2: t2Val,
-                            sl: slVal,
-                            status: optStatus,
-                            isLiveOcLtp: Boolean(plan?.isLiveOc && Number(plan?.liveAtmPrice) > 0),
-                            optOutcomeConfirmed: Boolean(plan?.isLiveOc && Number(plan?.liveAtmPrice) > 0 && optStatus !== 'OPEN'),
-                            chancePct: sig.strengthScore || 75,
-                            signalTimeSec: sig.signalTime || sig.time,
-                            interval: '5m',
-                            sigId: sig.id
-                        }, { skipRender: true, preserveLiveLtp: !(plan?.isLiveOc && Number(plan?.liveAtmPrice) > 0) });
-                    }
-
-                    // Also record into AI DIGITAL LIST with flag 'Candle Chart Basic'
-                    if (typeof global.recordAiDigitalSignalsForLedger === 'function' && picked.length > 0) {
-                        global.recordAiDigitalSignalsForLedger(sc.oc, picked, planMap, {
-                            source: 'candle_chart_basic',
-                            interval: '5m',
-                            silent: true,
-                            skipRender: true
-                        });
-                    }
-                } catch (_) {}
+            const batchSize = 3;
+            let anyUpdated = false;
+            for (let i = 0; i < CCB_SCAN_SCRIPTS.length; i += batchSize) {
+                const batch = CCB_SCAN_SCRIPTS.slice(i, i + batchSize);
+                const results = await Promise.all(batch.map(sc => scanSingleCcbScript(sc, todayIso, eng)));
+                if (results.some(Boolean)) anyUpdated = true;
             }
             ccbLastScanAt = Date.now();
-            enforceContractOverTransitions();
-            savePersisted();
-            scheduleRender();
-            if (typeof global.renderAiDigitalListTable === 'function') {
+            if (anyUpdated && typeof global.renderAiDigitalListTable === 'function') {
                 global.renderAiDigitalListTable({ skipAutoScan: true, skipPaneSync: true });
             }
         } finally {
@@ -2549,7 +2670,7 @@
     }
 
     function triggerAllModuleScans(force = false) {
-        syncFromExistingLedgers();
+        syncFromExistingLedgers(Boolean(force));
         try {
             if (typeof global.scanAiDigitalScriptsForLedger === 'function') {
                 global.scanAiDigitalScriptsForLedger('indices', Boolean(force), { silent: true });
@@ -2653,9 +2774,13 @@
         el.classList.toggle('is-ltp-up', cls === 'is-ltp-up');
         el.classList.toggle('is-ltp-down', cls === 'is-ltp-down');
         if (flashDir !== 0) {
+            const flashCls = flashDir > 0 ? 'is-ltp-flash-up' : 'is-ltp-flash-down';
             el.classList.remove('is-ltp-flash-up', 'is-ltp-flash-down');
-            void el.offsetWidth;
-            el.classList.add(flashDir > 0 ? 'is-ltp-flash-up' : 'is-ltp-flash-down');
+            if (typeof requestAnimationFrame === 'function') {
+                requestAnimationFrame(() => el.classList.add(flashCls));
+            } else {
+                el.classList.add(flashCls);
+            }
         }
     }
 
@@ -2939,7 +3064,7 @@
             enforceContractOverTransitions();
             savePersisted();
             scheduleRender();
-        } else if (ltpChanged && (nowMs - (state.lastLtpSaveAt || 0)) >= 2500) {
+        } else if (ltpChanged && (nowMs - (state.lastLtpSaveAt || 0)) >= 10000) {
             state.lastLtpSaveAt = nowMs;
             savePersisted();
         }
@@ -4127,8 +4252,9 @@
 
     function onAuthSessionChanged() {
         ensurePersistedLoaded();
+        ledgerRawFingerprints.clear();
         loadPersisted();
-        syncFromExistingLedgers();
+        syncFromExistingLedgers(true);
         seedNotificationEventsIfNeeded();
         renderTable();
         hydrateFromDurableStores();
@@ -4146,14 +4272,15 @@
 
         // Unlock Web Audio on first user interaction so alert beeps play seamlessly
         const unlockAudio = () => {
-            getBeepAudioCtx();
+            userAudioUnlocked = true;
+            getBeepAudioCtx(true);
             document.removeEventListener('pointerdown', unlockAudio);
             document.removeEventListener('keydown', unlockAudio);
         };
         document.addEventListener('pointerdown', unlockAudio, { passive: true, once: true });
         document.addEventListener('keydown', unlockAudio, { passive: true, once: true });
 
-        syncFromExistingLedgers();
+        syncFromExistingLedgers(true);
         seedNotificationEventsIfNeeded();
         savePersisted();
         renderTable();
@@ -4163,14 +4290,14 @@
 
         // Trigger initial live scans & exact option LTP fetch immediately
         pollLiveOptionLtps(true);
-        setTimeout(() => { triggerAllModuleScans(false); }, 1800);
+        setTimeout(() => { triggerAllModuleScans(false); }, 150);
 
         if (!state.liveTimer) {
             state.liveTimer = setInterval(tickLivePricesFast, LIVE_TICK_MS);
         }
         if (!state.scanTimer) {
             state.scanTimer = setInterval(() => {
-                syncFromExistingLedgers();
+                syncFromExistingLedgers(false);
                 if ((Date.now() - ccbLastScanAt) >= 60000) {
                     scanCandleChartBasicSignals(false);
                 }
@@ -4182,7 +4309,7 @@
             global.addEventListener('storage', ev => {
                 const k = String(ev && ev.key || '');
                 if (k.startsWith('rf_ai_digital_') || k.startsWith('rf_aio_locked_signals_') || k.startsWith('rf_aio_master_signal_log')) {
-                    syncFromExistingLedgers();
+                    syncFromExistingLedgers(false);
                     queueImmediateOptionLtpPoll();
                 } else if (k === SEEN_KEY || k === PINNED_KEY || k === LOCKED_RECORDS_KEY || k === DELETED_KEY) {
                     loadPersisted();
@@ -4199,15 +4326,34 @@
     };
 
     global.syncAidLedgerToNotifHub = function (list) {
-        ingestAidLedgerArray(list);
+        return ingestAidLedgerArray(list);
     };
 
     global.syncAioSignalsToNotifHub = function (signals) {
-        if (!Array.isArray(signals)) return;
+        if (!Array.isArray(signals) || signals.length === 0) return;
+        let anyMutated = false;
+        let anyNew = false;
         for (const s of signals) {
-            upsertSignal({ ...s, module: 'ALL-IN-ONE TERMINAL' }, { skipRender: true, preserveLiveLtp: true });
+            upsertSignal({ ...s, module: 'ALL-IN-ONE TERMINAL' }, {
+                skipRender: true,
+                skipSave: true,
+                skipReconcileAll: true,
+                skipPoll: true,
+                preserveLiveLtp: true
+            });
+            if (__lastUpsertMutated) anyMutated = true;
+            if (__lastUpsertIsBrandNew) anyNew = true;
         }
-        scheduleRender();
+        if (anyMutated) {
+            enforceContractOverTransitions();
+            savePersisted();
+            if (anyNew) {
+                queueImmediateOptionLtpPoll();
+                renderTable();
+            } else {
+                scheduleRender();
+            }
+        }
     };
 
     function openNotificationMsgAllTab() {

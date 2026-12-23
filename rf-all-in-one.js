@@ -2190,9 +2190,13 @@
             ltpSpan.textContent = `₹${fmtNum(roundedLtp, d)}`;
             ltpSpan.classList.remove('is-closed');
             if (tickDir !== 0) {
+                const flashCls = tickDir > 0 ? 'flash-up' : 'flash-down';
                 ltpSpan.classList.remove('flash-up', 'flash-down');
-                void ltpSpan.offsetWidth;
-                ltpSpan.classList.add(tickDir > 0 ? 'flash-up' : 'flash-down');
+                if (typeof requestAnimationFrame === 'function') {
+                    requestAnimationFrame(() => ltpSpan.classList.add(flashCls));
+                } else {
+                    ltpSpan.classList.add(flashCls);
+                }
             }
         }
         if (statusChanged) {
