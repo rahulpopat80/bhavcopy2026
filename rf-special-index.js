@@ -174,7 +174,8 @@
         if (state.emittedKeys.has(dedupKey)) return false;
         if (!canEmitSpecialSignal(sig, Date.now())) return false;
 
-        const score = Math.round(Number(sig.confluenceScore ?? sig.chancePct ?? 0));
+        const rawScore = Math.round(Number(sig.confluenceScore ?? sig.chancePct ?? 0));
+        const score = Math.min(95, rawScore);
         // Sync seamlessly into Regular Master Table & Notification Tab with glowing gold ★ SPECIAL INDEX badge
         // Uses existing moduleId='ai_charts' so all 4 existing modules & columns stay 100% untouched.
         let pushedRecord = null;

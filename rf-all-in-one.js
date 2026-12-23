@@ -800,16 +800,22 @@
                 state.signalsById.set(sig.id, lockedNew);
                 newSignals[idx] = lockedNew;
                 addedAny = true;
+                const aioBarSec = Number(lockedNew.candleTime || lockedNew.signalTime) || 0;
+                const aioNowMs = Date.now();
+                const aioClosedOk = aioBarSec <= 0 || !(aioNowMs >= aioBarSec * 1000 && aioNowMs < (aioBarSec + 300) * 1000);
+                let pushedAio = null;
                 if (typeof window.appendNotificationMsgLog === 'function') {
-                    window.appendNotificationMsgLog({
+                    pushedAio = window.appendNotificationMsgLog({
                         ...lockedNew,
                         module: 'ALL-IN-ONE TERMINAL',
                         symbol: lockedNew.symbolCode,
                         contractLabel: lockedNew.scriptName,
-                        sl: lockedNew.sl ?? lockedNew.sl1
+                        sl: lockedNew.sl ?? lockedNew.sl1,
+                        signalTimeSec: aioBarSec || undefined,
+                        isConfirmedClosedCandle: aioClosedOk
                     });
                 }
-                if (idx === newSignals.length - 1 && window.RfPush && typeof window.RfPush.relayLiveSignal === 'function') {
+                if (pushedAio && idx === newSignals.length - 1 && window.RfPush && typeof window.RfPush.relayLiveSignal === 'function') {
                     window.RfPush.relayLiveSignal({
                         ...lockedNew,
                         segmentLabel: 'ALL-IN-ONE TERMINAL',

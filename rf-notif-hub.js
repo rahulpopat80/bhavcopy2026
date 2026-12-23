@@ -523,12 +523,37 @@
 
     const SIGNAL_COOLDOWN_MS = 15 * 60 * 1000;
     const MIN_SIGNAL_CHANCE_PCT = 85;
+    const MAX_SIGNAL_CHANCE_PCT = 95;
+
+    function parseIntervalSeconds(intervalStr) {
+        const s = String(intervalStr || '5m').trim().toLowerCase();
+        const m = s.match(/^(\d+)(s|m|h|d)$/);
+        if (!m) return 300;
+        const n = Number(m[1]) || 5;
+        if (m[2] === 's') return n;
+        if (m[2] === 'm') return n * 60;
+        if (m[2] === 'h') return n * 3600;
+        if (m[2] === 'd') return n * 86400;
+        return 300;
+    }
+
+    function isConfirmedClosedCandleBar(sigTimeSec, intervalStr, nowMs = Date.now()) {
+        const tSec = Number(sigTimeSec) || 0;
+        if (tSec <= 0) return true;
+        const startMs = tSec * 1000;
+        const closeMs = startMs + parseIntervalSeconds(intervalStr) * 1000;
+        // Reject ONLY when the bar is actively forming right now (mid-candle tick fluctuation)
+        if (nowMs >= startMs && nowMs < closeMs) return false;
+        return true;
+    }
 
     function normalizeCanonicalIndexBase(raw) {
         const base = cleanBaseScript(raw);
         if (base === 'NIFTY50' || base === 'NIFTY' || base === 'NSEI') return 'NIFTY';
         if (base === 'BANKNIFTY' || base === 'NSEBANK') return 'BANKNIFTY';
         if (base === 'SENSEX' || base === 'BSESN') return 'SENSEX';
+        if (base === 'GOLD' || base === 'GOLDM' || base === 'GOLDMINI') return 'GOLDM';
+        if (base === 'SILVER' || base === 'SILVERM' || base === 'SILVERMINI') return 'SILVERM';
         return base;
     }
 
@@ -1322,8 +1347,8 @@
         } else if (rec.status === 'SL_HIT') {
             rec.chancePct = 0;
         } else if (Number(rec.signalStrengthPct) >= MIN_SIGNAL_CHANCE_PCT) {
-            // Preserve verified >= 85% technical confluence score instead of overwriting with entry progress ratio
-            rec.chancePct = Math.min(99, Math.round(Number(rec.signalStrengthPct)));
+            // Preserve verified technical confluence score strictly within 85%-95% while OPEN
+            rec.chancePct = Math.min(MAX_SIGNAL_CHANCE_PCT, Math.max(MIN_SIGNAL_CHANCE_PCT, Math.round(Number(rec.signalStrengthPct))));
         } else if (entry > 0 && ltp > 0) {
             rec.chancePct = computeOpenChancePct(rec);
         }
@@ -2353,7 +2378,10 @@
                 mutated = true;
             }
         } else {
-            // RULE 2: Strict Technical Strength Filter (CHANCE % >= 85% only for brand-new OPEN signals & all Special Index signals)
+            // RULE 2: Strict Technical Strength Filter (CHANCE % 85%-95% only on confirmed closed candle)
+            if (!opts.bypassClosedCandle && raw.isConfirmedClosedCandle === false && rec.status === 'OPEN') {
+                return null;
+            }
             const hasExplicitScore = [raw.signalStrengthPct, raw.confluenceScore, raw.strengthScore, raw.chancePct, raw.possibilityPct]
                 .some(v => v !== undefined && v !== null && v !== '' && Number.isFinite(Number(v)));
             const incomingScore = hasExplicitScore
@@ -2451,6 +2479,7 @@
             silent: Boolean(opts.silent),
             preserveLiveLtp: opts.preserveLiveLtp !== false
         };
+        let latestNewRec = null;
         for (const item of list.slice(0, 600)) {
             if (!item || typeof item !== 'object') continue;
             const srcRaw = String(item.source || '').toLowerCase();
@@ -2459,7 +2488,9 @@
                 : (srcRaw.includes('chart') ? 'AI CHARTS' : 'AI DIGITAL');
             const entryNum = parsePriceNum(item.entry);
             if (entryNum <= 0) continue;
-            upsertSignal({
+            const sigTimeSec = Number(item.signalTimeSec) || (Number(item.timestamp) ? Math.floor(Number(item.timestamp) / 1000) : 0);
+            const tf = String(item.interval || '5m').toLowerCase();
+            const pushedRec = upsertSignal({
                 id: `aid_${srcRaw || 'ai'}_${item.id || item.sigId || ''}`,
                 module: modLabel,
                 symbol: item.scriptCode || item.symbol,
@@ -2480,20 +2511,30 @@
                 isLiveOcLtp: Boolean(item.isLiveOc && Number(item.liveLtp) > 0 && Number(item.liveLtp) !== entryNum),
                 optOutcomeConfirmed: Boolean(item.optOutcomeConfirmed),
                 chancePct: item.possibilityPct,
-                signalTimeSec: Number(item.signalTimeSec) || (Number(item.timestamp) ? Math.floor(Number(item.timestamp) / 1000) : 0),
+                signalTimeSec: sigTimeSec,
+                isConfirmedClosedCandle: isConfirmedClosedCandleBar(sigTimeSec, tf, Date.now()),
                 timestampMs: Number(item.timestamp || item.createdAt) || 0,
-                interval: item.interval || '5m',
+                interval: tf,
                 sigId: item.sigId || item.id
             }, batchOpts);
             if (__lastUpsertMutated) anyMutated = true;
-            if (__lastUpsertIsBrandNew) anyNew = true;
+            if (__lastUpsertIsBrandNew) {
+                anyNew = true;
+                if (pushedRec) latestNewRec = pushedRec;
+            }
         }
         if (anyMutated && !opts.skipRender) {
             enforceContractOverTransitions();
             savePersisted();
             if (anyNew) {
                 queueImmediateOptionLtpPoll();
-                renderTable();
+                if (state.hydrated && !opts.silent && latestNewRec) {
+                    playNewSuggestionBeep();
+                    updateLiveSignalAlertBar(latestNewRec);
+                    openNotificationMsgAllTab();
+                } else {
+                    renderTable();
+                }
             } else {
                 scheduleRender();
             }
@@ -2688,7 +2729,10 @@
             let scriptMutated = false;
             let scriptNew = false;
 
+            let latestNewCcbRec = null;
             for (const sig of picked) {
+                const sigTimeSec = Number(sig.signalTime || sig.time) || 0;
+                const closedOk = isConfirmedClosedCandleBar(sigTimeSec, '5m', Date.now());
                 const plan = (typeof eng.buildOptionSuggestionPlan === 'function')
                     ? eng.buildOptionSuggestionPlan(sig, ocData, sc.chart, sc.oc, undefined, sig.entry)
                     : null;
@@ -2703,7 +2747,7 @@
                         : ((t1Val > entryVal && liveVal >= t1Val) ? 'TGT 1 HIT'
                             : ((slVal > 0 && liveVal <= slVal && liveVal < entryVal) ? 'SL HIT' : 'OPEN')))
                     : 'OPEN';
-                upsertSignal({
+                const pushedRec = upsertSignal({
                     id: `ccb_${sig.id}`,
                     module: 'CANDLE CHART BASIC',
                     symbol: sc.oc,
@@ -2722,8 +2766,9 @@
                     status: optStatus,
                     isLiveOcLtp: Boolean(plan?.isLiveOc && Number(plan?.liveAtmPrice) > 0),
                     optOutcomeConfirmed: Boolean(plan?.isLiveOc && Number(plan?.liveAtmPrice) > 0 && optStatus !== 'OPEN'),
-                    chancePct: sig.strengthScore || 75,
-                    signalTimeSec: sig.signalTime || sig.time,
+                    chancePct: sig.strengthScore ?? 0,
+                    signalTimeSec: sigTimeSec,
+                    isConfirmedClosedCandle: closedOk,
                     interval: '5m',
                     sigId: sig.id
                 }, {
@@ -2734,7 +2779,10 @@
                     preserveLiveLtp: !(plan?.isLiveOc && Number(plan?.liveAtmPrice) > 0)
                 });
                 if (__lastUpsertMutated) scriptMutated = true;
-                if (__lastUpsertIsBrandNew) scriptNew = true;
+                if (__lastUpsertIsBrandNew) {
+                    scriptNew = true;
+                    if (pushedRec) latestNewCcbRec = pushedRec;
+                }
             }
 
             if (scriptMutated) {
@@ -2742,7 +2790,13 @@
                 savePersisted();
                 if (scriptNew) {
                     queueImmediateOptionLtpPoll();
-                    renderTable();
+                    if (state.hydrated && latestNewCcbRec) {
+                        playNewSuggestionBeep();
+                        updateLiveSignalAlertBar(latestNewCcbRec);
+                        openNotificationMsgAllTab();
+                    } else {
+                        renderTable();
+                    }
                 } else {
                     scheduleRender();
                 }
@@ -2766,7 +2820,7 @@
         const eng = global.RfAiChartsEngine;
         if (!eng || typeof eng.generateCandleChartBasicSignals !== 'function') return;
         if (ccbScanInFlight) return;
-        if (!force && (Date.now() - ccbLastScanAt) < 55000) return;
+        if (!force && (Date.now() - ccbLastScanAt) < 15000) return;
 
         ccbScanInFlight = true;
         try {
@@ -4465,7 +4519,7 @@
         if (!state.scanTimer) {
             state.scanTimer = setInterval(() => {
                 syncFromExistingLedgers(false);
-                if ((Date.now() - ccbLastScanAt) >= 60000) {
+                if ((Date.now() - ccbLastScanAt) >= 15000) {
                     scanCandleChartBasicSignals(false);
                 }
             }, 5000);
@@ -4500,8 +4554,15 @@
         if (!Array.isArray(signals) || signals.length === 0) return;
         let anyMutated = false;
         let anyNew = false;
+        let latestNewRec = null;
         for (const s of signals) {
-            upsertSignal({ ...s, module: 'ALL-IN-ONE TERMINAL' }, {
+            if (!s) continue;
+            const sigTimeSec = Number(s.signalTimeSec || s.candleTime || s.signalTime) || 0;
+            const pushedRec = upsertSignal({
+                ...s,
+                module: 'ALL-IN-ONE TERMINAL',
+                isConfirmedClosedCandle: isConfirmedClosedCandleBar(sigTimeSec, s.interval || '5m', Date.now())
+            }, {
                 skipRender: true,
                 skipSave: true,
                 skipReconcileAll: true,
@@ -4509,14 +4570,23 @@
                 preserveLiveLtp: true
             });
             if (__lastUpsertMutated) anyMutated = true;
-            if (__lastUpsertIsBrandNew) anyNew = true;
+            if (__lastUpsertIsBrandNew) {
+                anyNew = true;
+                if (pushedRec) latestNewRec = pushedRec;
+            }
         }
         if (anyMutated) {
             enforceContractOverTransitions();
             savePersisted();
             if (anyNew) {
                 queueImmediateOptionLtpPoll();
-                renderTable();
+                if (state.hydrated && latestNewRec) {
+                    playNewSuggestionBeep();
+                    updateLiveSignalAlertBar(latestNewRec);
+                    openNotificationMsgAllTab();
+                } else {
+                    renderTable();
+                }
             } else {
                 scheduleRender();
             }

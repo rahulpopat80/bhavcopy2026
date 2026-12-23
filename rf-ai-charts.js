@@ -4844,9 +4844,15 @@
                 const recTf = String(rec.interval || interval || '5m').toLowerCase();
                 const srcLabel = recSrc === 'candle_chart_basic' ? 'CANDLE CHART BASIC' : (recSrc === 'ai_charts' ? 'AI CHARTS' : 'AI DIGITAL');
 
-                // ALWAYS reflect every new/updated signal immediately in NOTIFICATION MSG -> ALL tab
+                // ALWAYS push every valid >= 85% closed-candle signal immediately (0ms) into NOTIFICATION MSG -> ALL tab
+                const sigTimeSec = Number(rec.signalTimeSec) || (Number(rec.timestamp || rec.createdAt) ? Math.floor(Number(rec.timestamp || rec.createdAt) / 1000) : 0);
+                const tfMatch = recTf.match(/^(\d+)(s|m|h|d)$/);
+                const tfSec = tfMatch ? (Number(tfMatch[1]) * (tfMatch[2] === 's' ? 1 : (tfMatch[2] === 'm' ? 60 : (tfMatch[2] === 'h' ? 3600 : 86400)))) : 300;
+                const nowMsCheck = Date.now();
+                const isClosedCandle = sigTimeSec <= 0 || !(nowMsCheck >= sigTimeSec * 1000 && nowMsCheck < (sigTimeSec + tfSec) * 1000);
+                let pushedHubRec = null;
                 if (typeof window.appendNotificationMsgLog === 'function') {
-                    window.appendNotificationMsgLog({
+                    pushedHubRec = window.appendNotificationMsgLog({
                         id: `aid_${recSrc}_${rec.id}`,
                         module: srcLabel,
                         symbol: rec.scriptCode || rec.symbol,
@@ -4867,16 +4873,18 @@
                         isLiveOcLtp: Boolean(rec.isLiveOc && Number(rec.liveLtp) > 0),
                         optOutcomeConfirmed: Boolean(rec.optOutcomeConfirmed),
                         chancePct: rec.possibilityPct,
-                        signalTimeSec: rec.signalTimeSec,
+                        signalTimeSec: sigTimeSec,
+                        isConfirmedClosedCandle: isClosedCandle,
                         timestampMs: Number(rec.timestamp || rec.createdAt) || 0,
                         interval: recTf,
                         sigId: rec.sigId
                     });
                 }
 
-                // STRICT RULE: Only pop up toast/push alerts for NEW suggestions (or Target/SL hits) formed AFTER the app was opened.
-                // Pre-existing / historical entries from earlier today or previous days NEVER burst as popups!
+                // STRICT RULE: Only pop up toast/push alerts for NEW suggestions (or Target/SL hits) accepted by Notification Hub
+                // Pre-existing / weak (< 85%) / mid-candle / duplicate entries NEVER burst as popups or Telegram relays!
                 if (silent) continue;
+                if (notif.type === 'NEW' && typeof window.appendNotificationMsgLog === 'function' && !pushedHubRec) continue;
                 const allowNotify = (api && typeof api.shouldEmitLiveLedgerNotification === 'function')
                     ? api.shouldEmitLiveLedgerNotification(notif, {
                         appOpenedAtSec: APP_SESSION_OPENED_SEC,

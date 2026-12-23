@@ -1001,7 +1001,7 @@ test('Batched ledger sync avoids localStorage write storms and skips unchanged l
         sl: 85 + i,
         possibilityPct: 88,
         status: 'OPEN',
-        timestamp: Date.now() - i * 1000
+        timestamp: Date.now() - 10 * 60 * 1000 - i * 1000
     }));
     rawStorage.set('rf_ai_digital_master_ledger_v2', JSON.stringify(items));
 
@@ -1207,3 +1207,93 @@ test('Weak signals below 85% CHANCE % are strictly blocked and discarded; settle
     });
     assert.ok(afterCooldown, 'New >= 85% signal after settlement + 15m cooldown must be allowed');
 });
+
+test('Global Active Trade Lock spans all 4 modules (incl. GOLD/GOLDM), caps OPEN CHANCE % strictly at 85%-95%, and blocks mid-candle signals', () => {
+    const { hub } = createNotifHubSandbox(new Map());
+    const baseMs = Date.now() - 10 * 60 * 1000;
+
+    // 1. Mid-candle forming signal must be strictly blocked across any module
+    const midCandle = hub.upsertSignal({
+        id: 'mid_candle_gold_1',
+        module: 'ALL-IN-ONE TERMINAL',
+        symbol: 'GOLD',
+        side: 'CALL',
+        strike: '123500',
+        expiryTag: '05FEB2027',
+        entry: 1600,
+        liveLtp: 1600,
+        target1: 1750,
+        target2: 1900,
+        sl: 1520,
+        chancePct: 92,
+        isConfirmedClosedCandle: false,
+        createdMs: baseMs
+    });
+    assert.equal(midCandle, null, 'Mid-candle unclosed bar signal must be rejected');
+
+    // 2. Confirmed closed-candle GOLD signal enters with chance capped strictly at 95% (even if raw score is 100)
+    const goldOpen = hub.upsertSignal({
+        id: 'aio_gold_lock_1',
+        module: 'ALL-IN-ONE TERMINAL',
+        symbol: 'GOLD',
+        side: 'CALL',
+        strike: '123500',
+        expiryTag: '05FEB2027',
+        entry: 1600,
+        liveLtp: 1600,
+        target1: 1750,
+        target2: 1900,
+        sl: 1520,
+        chancePct: 100,
+        confluenceScore: 100,
+        isConfirmedClosedCandle: true,
+        createdMs: baseMs
+    });
+    assert.ok(goldOpen);
+    assert.equal(goldOpen.chancePct, 95, 'OPEN CHANCE % must be strictly capped at 95%');
+
+    // 3. Cross-module duplicate GOLDM signals from CCB, AI DIGITAL, and AI CHARTS MUST all be blocked
+    for (const mod of ['CANDLE CHART BASIC', 'AI DIGITAL', 'AI CHARTS']) {
+        const dup = hub.upsertSignal({
+            id: `dup_${mod}_goldm`,
+            module: mod,
+            symbol: 'GOLDM',
+            side: 'CALL',
+            strike: '123500',
+            expiryTag: '05FEB2027',
+            entry: 1612,
+            liveLtp: 1612,
+            target1: 1765,
+            target2: 1920,
+            sl: 1530,
+            chancePct: 90,
+            isConfirmedClosedCandle: true,
+            createdMs: baseMs + 30000
+        });
+        assert.ok(dup, 'Expected merge/update return on exact OPEN strike match');
+    }
+    const goldRows = hub.getEntries().filter(r => r.symbolBase.includes('GOLD'));
+    assert.equal(goldRows.length, 1, 'Cross-module GOLD/GOLDM entries must collapse into strictly 1 locked row');
+    assert.equal(goldRows[0].entry, 1600, 'Locked Entry Price from first module must stay untouched');
+    assert.equal(goldRows[0].moduleLabel, 'ALL-IN-ONE TERMINAL', 'Original module tag must stay locked');
+
+    // 4. Shifted strike GOLDM 124000 from AI CHARTS while GOLD 123500 is OPEN must be strictly blocked
+    const shiftedGold = hub.upsertSignal({
+        id: 'shifted_goldm_124000',
+        module: 'AI CHARTS',
+        symbol: 'GOLDM',
+        side: 'CALL',
+        strike: '124000',
+        expiryTag: '05FEB2027',
+        entry: 1420,
+        liveLtp: 1420,
+        target1: 1580,
+        target2: 1740,
+        sl: 1340,
+        chancePct: 91,
+        isConfirmedClosedCandle: true,
+        createdMs: baseMs + 60000
+    });
+    assert.equal(shiftedGold, null, 'Cross-module shifted strike on same OPEN GOLD/GOLDM position must be blocked');
+});
+
