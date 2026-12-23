@@ -4085,6 +4085,38 @@
         });
     }
 
+    let __rfFsRibbonAnchor = null;
+    function syncFullscreenMarketRibbon(isFs) {
+        if (typeof document === 'undefined' || typeof document.querySelector !== 'function') return;
+        const strip = document.getElementById('notif-fs-ticker-strip');
+        const ribbon = document.querySelector('section.market-ribbon');
+        if (!strip || !ribbon) return;
+
+        if (isFs) {
+            if (!__rfFsRibbonAnchor && ribbon.parentNode) {
+                __rfFsRibbonAnchor = document.createComment('rf-market-ribbon-anchor');
+                ribbon.parentNode.insertBefore(__rfFsRibbonAnchor, ribbon);
+            }
+            if (typeof strip.querySelectorAll === 'function') {
+                strip.querySelectorAll('.notif-fs-tick').forEach(el => el.classList.add('hidden'));
+            }
+            strip.classList.add('is-live-ribbon-host');
+            if (ribbon.parentNode !== strip) {
+                strip.appendChild(ribbon);
+            }
+            strip.classList.remove('hidden');
+        } else {
+            if (__rfFsRibbonAnchor && __rfFsRibbonAnchor.parentNode && ribbon.parentNode === strip) {
+                __rfFsRibbonAnchor.parentNode.insertBefore(ribbon, __rfFsRibbonAnchor);
+            }
+            strip.classList.remove('is-live-ribbon-host');
+            if (typeof strip.querySelectorAll === 'function') {
+                strip.querySelectorAll('.notif-fs-tick').forEach(el => el.classList.remove('hidden'));
+            }
+            strip.classList.add('hidden');
+        }
+    }
+
     function setFullscreen(next) {
         state.isFullscreen = Boolean(next);
         const shell = document.getElementById('notification-msg-tab-content');
@@ -4094,7 +4126,10 @@
         if (shell) shell.classList.toggle('is-notif-fullscreen', state.isFullscreen);
         document.body.classList.toggle('notif-fullscreen-mode', state.isFullscreen);
         if (meter) meter.classList.toggle('hidden', state.isFullscreen);
-        if (strip) strip.classList.toggle('hidden', !state.isFullscreen);
+        syncFullscreenMarketRibbon(state.isFullscreen);
+        if (strip && !strip.classList.contains('is-live-ribbon-host')) {
+            strip.classList.toggle('hidden', !state.isFullscreen);
+        }
         if (btn) {
             btn.innerHTML = state.isFullscreen
                 ? '<i class="fa-solid fa-compress"></i> Minimize'

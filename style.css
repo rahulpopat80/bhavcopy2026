@@ -12783,8 +12783,9 @@ body.light-mode .notif-meter-card {
 .ot-num,
 .ot-metric-value,
 .summary-value {
-    font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace !important;
+    font-family: 'Plus Jakarta Sans', system-ui, -apple-system, 'Segoe UI', Roboto, Arial, sans-serif !important;
     font-variant-numeric: tabular-nums !important;
+    font-feature-settings: "tnum" 1, "zero" 0 !important;
 }
 
 .notif-td-date {
@@ -13209,8 +13210,9 @@ body.light-mode .notif-meter-card {
     .notif-tbl tbody td.notif-td-tgtpts,
     .notif-tbl tbody td.notif-td-pnl,
     .notif-tbl tbody td.notif-td-chance {
-        font-family: 'JetBrains Mono', ui-monospace, monospace !important;
+        font-family: 'Plus Jakarta Sans', system-ui, -apple-system, 'Segoe UI', Roboto, Arial, sans-serif !important;
         font-variant-numeric: tabular-nums !important;
+        font-feature-settings: "tnum" 1, "zero" 0 !important;
         font-size: 1rem !important;
         font-weight: 700 !important;
     }
@@ -13218,14 +13220,16 @@ body.light-mode .notif-meter-card {
         font-size: 0.875rem !important;
     }
     .header-indices-widget .index-val {
-        font-family: 'JetBrains Mono', ui-monospace, monospace !important;
+        font-family: 'Plus Jakarta Sans', system-ui, -apple-system, 'Segoe UI', Roboto, Arial, sans-serif !important;
         font-variant-numeric: tabular-nums !important;
+        font-feature-settings: "tnum" 1, "zero" 0 !important;
         font-size: 1.05rem !important;
         font-weight: 700 !important;
     }
     .header-indices-widget .index-chg {
-        font-family: 'JetBrains Mono', ui-monospace, monospace !important;
+        font-family: 'Plus Jakarta Sans', system-ui, -apple-system, 'Segoe UI', Roboto, Arial, sans-serif !important;
         font-variant-numeric: tabular-nums !important;
+        font-feature-settings: "tnum" 1, "zero" 0 !important;
         font-size: 0.875rem !important;
         font-weight: 600 !important;
     }
@@ -13233,14 +13237,16 @@ body.light-mode .notif-meter-card {
         font-size: 0.875rem !important;
     }
     .rf-lsb-price {
-        font-family: 'JetBrains Mono', ui-monospace, monospace !important;
+        font-family: 'Plus Jakarta Sans', system-ui, -apple-system, 'Segoe UI', Roboto, Arial, sans-serif !important;
         font-variant-numeric: tabular-nums !important;
+        font-feature-settings: "tnum" 1, "zero" 0 !important;
         font-size: 0.95rem !important;
         font-weight: 700 !important;
     }
     .aic-win-ltp {
-        font-family: 'JetBrains Mono', ui-monospace, monospace !important;
+        font-family: 'Plus Jakarta Sans', system-ui, -apple-system, 'Segoe UI', Roboto, Arial, sans-serif !important;
         font-variant-numeric: tabular-nums !important;
+        font-feature-settings: "tnum" 1, "zero" 0 !important;
         font-size: 1rem !important;
         font-weight: 700 !important;
     }
@@ -13249,3 +13255,129 @@ body.light-mode .notif-meter-card {
         min-height: 36px;
     }
 }
+
+/* =========================================================================
+   FULL-SCREEN LIVE MAIN-SCREEN TICKER + CLEAN READABLE NOTIFICATION FONTS
+   Uses plain Plus Jakarta Sans (open '0', never dotted/slashed like '8')
+   and slightly larger text sizes across desktop & full-screen tables.
+   ========================================================================= */
+.notif-fs-ticker-strip.is-live-ribbon-host {
+    display: block !important;
+    width: 100%;
+    margin-bottom: 0.55rem;
+}
+.notif-fs-ticker-strip.is-live-ribbon-host .market-ribbon {
+    display: block !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    background: transparent !important;
+    border: none !important;
+    box-shadow: none !important;
+}
+.notif-fs-ticker-strip .notif-fs-tick.hidden {
+    display: none !important;
+}
+.notif-hub-shell.is-notif-fullscreen {
+    display: flex;
+    flex-direction: column;
+    gap: 0.55rem;
+}
+.notif-hub-shell.is-notif-fullscreen .notif-table-wrap {
+    flex: 1 1 auto;
+    max-height: none !important;
+    min-height: 280px;
+}
+
+/* Clean, plain, slightly larger fonts for NOTIFICATION MSG table (image-2) */
+.notif-hub-shell,
+.notif-tbl,
+.notif-tbl th,
+.notif-tbl td,
+.notif-pipe-grid,
+.notif-pipe-grid span,
+.notif-total-row td,
+.notif-total-label,
+.notif-total-label strong,
+.notif-res-badge,
+.notif-mod-badge,
+.notif-lsb-price,
+.notif-lsb-time {
+    font-family: 'Plus Jakarta Sans', system-ui, -apple-system, 'Segoe UI', Roboto, Arial, sans-serif !important;
+    font-variant-numeric: tabular-nums !important;
+    font-feature-settings: "tnum" 1, "zero" 0 !important;
+}
+
+@media (min-width: 1024px) {
+    .notif-tbl {
+        font-size: 0.78rem !important;
+    }
+    .notif-tbl thead th {
+        font-size: 0.67rem !important;
+        padding: 0.45rem 0.25rem !important;
+        letter-spacing: 0.02em !important;
+    }
+    .notif-tbl tbody td {
+        padding: 0.42rem 0.24rem !important;
+        line-height: 1.28 !important;
+    }
+    .notif-tbl tbody td.notif-td-date,
+    .notif-tbl tbody td.notif-td-time {
+        font-size: 0.72rem !important;
+        font-weight: 500 !important;
+    }
+    .notif-tbl tbody td.notif-td-num,
+    .notif-tbl tbody td.notif-td-entry,
+    .notif-tbl tbody td.notif-td-ltp,
+    .notif-tbl tbody td.notif-td-sl,
+    .notif-tbl tbody td.notif-td-tgtpts,
+    .notif-tbl tbody td.notif-td-pnl,
+    .notif-tbl tbody td.notif-td-chance {
+        font-size: 0.79rem !important;
+        font-weight: 600 !important;
+        letter-spacing: 0.01em !important;
+    }
+    .notif-tbl tbody td.notif-td-tgts {
+        font-size: 0.73rem !important;
+        font-weight: 600 !important;
+    }
+    .notif-pipe-grid {
+        font-size: 0.76rem !important;
+        line-height: 1.28 !important;
+    }
+    .notif-pipe-grid .np-sym,
+    .notif-pipe-grid .np-strike,
+    .notif-pipe-grid .np-side {
+        font-weight: 700 !important;
+    }
+    .notif-mod-badge {
+        font-size: 0.66rem !important;
+        padding: 0.2rem 0.38rem !important;
+    }
+    .notif-res-badge {
+        font-size: 0.7rem !important;
+        font-weight: 700 !important;
+    }
+    .notif-tbl tfoot .notif-total-row td,
+    .notif-total-label,
+    .notif-total-label strong {
+        font-size: 0.86rem !important;
+        font-weight: 700 !important;
+    }
+    /* Slightly rebalance desktop column percentages so enlarged numbers never clip */
+    .notif-main-tbl col.col-date { width: 6.2%; }
+    .notif-main-tbl col.col-time { width: 8.1%; }
+    .notif-main-tbl col.col-mod { width: 8.5%; }
+    .notif-main-tbl col.col-script { width: 18.7%; }
+    .notif-main-tbl col.col-pin { width: 2.8%; }
+    .notif-main-tbl col.col-seen { width: 2.7%; }
+    .notif-main-tbl col.col-entry { width: 5.7%; }
+    .notif-main-tbl col.col-ltp { width: 5.7%; }
+    .notif-main-tbl col.col-tgts { width: 9.2%; }
+    .notif-main-tbl col.col-sl { width: 4.9%; }
+    .notif-main-tbl col.col-tgtpts { width: 8.0%; }
+    .notif-main-tbl col.col-pnl { width: 6.2%; }
+    .notif-main-tbl col.col-res { width: 5.8%; }
+    .notif-main-tbl col.col-chance { width: 4.8%; }
+    .notif-main-tbl col.col-sel { width: 2.7%; }
+}
+
