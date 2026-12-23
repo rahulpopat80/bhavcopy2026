@@ -38,7 +38,7 @@
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
     <meta name="apple-mobile-web-app-title" content="RahulFinance">
     <!-- Stylesheet -->
-    <link rel="stylesheet" href="/style.css?v=20261223i">
+    <link rel="stylesheet" href="/style.css?v=20261223demo2">
     <!-- Import Map for @tanstack/table-core v9 ESM -->
     <script type="importmap">
     {
@@ -171,6 +171,10 @@
                     <button class="nav-btn nav-btn-special-equities" id="tab-special-equities" data-workspace-title="★ Special Equities — NSE F&amp;O AI Scanner">
                         <i class="fa-solid fa-bolt rf-icon spe-nav-star" aria-hidden="true"></i>
                         <span>Special Equities</span>
+                    </button>
+                    <button class="nav-btn nav-btn-demo-trading" id="tab-demo-trading" data-workspace-title="Demo Trading — Live Paper Positions">
+                        <i class="fa-solid fa-briefcase rf-icon demo-nav-icon" aria-hidden="true"></i>
+                        <span>Demo Trading</span>
                     </button>
                     <button class="nav-btn" id="tab-all-in-one" data-workspace-title="Rahul All-in-One Trading Terminal">
                         <i data-lucide="terminal" class="rf-icon"></i>
@@ -697,6 +701,185 @@
                                 <tbody id="spe-history-tbody"></tbody>
                             </table>
                         </div>
+                    </div>
+                </section>
+
+                <!-- STANDALONE TAB: DEMO TRADING (Exact Live Position Card Replica) -->
+                <section id="demo-trading-tab-content" class="demo-shell hidden" aria-label="Demo Trading Live Positions">
+                    <div class="demo-header-bar">
+                        <div class="demo-header-left">
+                            <h2><i class="fa-solid fa-briefcase"></i> Demo Trading</h2>
+                            <p>NIFTY 50, BANK NIFTY, SENSEX, GOLD MINI, SILVER MINI &amp; તમામ NSE કંપનીઓ માટે લાઇવ ડેમો ટ્રેડીંગ — Buy/Sell ભાવ અને લોટ નાંખો એટલે બાકીની વિગતો ઓનલાઇન લાઇવ આવશે.</p>
+                        </div>
+                        <div class="demo-header-actions">
+                            <span id="demo-last-sync" class="demo-sync-pill">Live Ready</span>
+                            <button type="button" id="demo-refresh-all-btn" class="demo-hdr-btn">
+                                <i class="fa-solid fa-rotate"></i> Refresh
+                            </button>
+                            <button type="button" id="demo-clear-all-btn" class="demo-hdr-btn is-danger">
+                                <i class="fa-solid fa-trash-can"></i> Clear All
+                            </button>
+                        </div>
+                    </div>
+
+                    <!-- Portfolio Live Summary Bar -->
+                    <div class="demo-summary-strip">
+                        <div class="demo-sum-box">
+                            <span>Positions</span>
+                            <strong id="demo-sum-count">0</strong>
+                        </div>
+                        <div class="demo-sum-box">
+                            <span>Open / Closed</span>
+                            <strong><span id="demo-sum-open">0</span> / <span id="demo-sum-closed">0</span></strong>
+                        </div>
+                        <div class="demo-sum-box">
+                            <span>Open Capital</span>
+                            <strong id="demo-sum-invested">₹0</strong>
+                        </div>
+                        <div class="demo-sum-box">
+                            <span>Total P/L</span>
+                            <strong id="demo-sum-total-pnl" class="demo-sum-val">₹0.00</strong>
+                        </div>
+                        <div class="demo-sum-box">
+                            <span>Day P/L</span>
+                            <strong id="demo-sum-day-pnl" class="demo-sum-val">₹0.00</strong>
+                        </div>
+                    </div>
+
+                    <!-- Entry Form + Live Screenshot-Replica Preview Card -->
+                    <div class="demo-entry-grid" id="demo-entry-card">
+                        <form id="demo-trade-form" class="demo-form-card" autocomplete="off">
+                            <div class="demo-quick-scripts" id="demo-quick-scripts" aria-label="Quick Script Selection">
+                                <button type="button" class="demo-quick-pill" data-demo-sym="NIFTY" data-demo-inst="OPTION">NIFTY 50</button>
+                                <button type="button" class="demo-quick-pill active" data-demo-sym="BANKNIFTY" data-demo-inst="OPTION">BANKNIFTY</button>
+                                <button type="button" class="demo-quick-pill" data-demo-sym="SENSEX" data-demo-inst="OPTION">SENSEX</button>
+                                <button type="button" class="demo-quick-pill" data-demo-sym="GOLDM" data-demo-inst="OPTION">GOLD MINI</button>
+                                <button type="button" class="demo-quick-pill" data-demo-sym="SILVERM" data-demo-inst="OPTION">SILVER MINI</button>
+                                <button type="button" class="demo-quick-pill" data-demo-sym="RELIANCE" data-demo-inst="OPTION">RELIANCE</button>
+                                <button type="button" class="demo-quick-pill" data-demo-sym="TCS" data-demo-inst="OPTION">TCS</button>
+                                <button type="button" class="demo-quick-pill" data-demo-sym="HDFCBANK" data-demo-inst="OPTION">HDFCBANK</button>
+                                <button type="button" class="demo-quick-pill" data-demo-sym="INFY" data-demo-inst="OPTION">INFY</button>
+                                <button type="button" class="demo-quick-pill" data-demo-sym="SBIN" data-demo-inst="OPTION">SBIN</button>
+                            </div>
+
+                            <div class="demo-form-fields">
+                                <div class="demo-field demo-field-wide">
+                                    <label for="demo-sym-input">Script (સ્ક્રીપ્ટ)</label>
+                                    <div class="demo-input-inline">
+                                        <input type="text" id="demo-sym-input" list="demo-symbol-datalist" value="BANKNIFTY" placeholder="NIFTY50, BANKNIFTY, SENSEX, RELIANCE...">
+                                        <datalist id="demo-symbol-datalist"></datalist>
+                                        <button type="button" id="demo-load-sym-btn" class="demo-mini-btn" title="Fetch live details online">
+                                            <i class="fa-solid fa-magnifying-glass"></i>
+                                        </button>
+                                    </div>
+                                </div>
+
+                                <div class="demo-field">
+                                    <label for="demo-inst-type">Type</label>
+                                    <select id="demo-inst-type">
+                                        <option value="OPTION" selected>Option (CE / PE)</option>
+                                        <option value="EQUITY">Equity (Cash)</option>
+                                    </select>
+                                </div>
+
+                                <div class="demo-field">
+                                    <label for="demo-product-select">Product</label>
+                                    <select id="demo-product-select">
+                                        <option value="Overnight" selected>Overnight</option>
+                                        <option value="Intraday">Intraday</option>
+                                    </select>
+                                </div>
+
+                                <div class="demo-field demo-opt-only-field">
+                                    <label for="demo-opt-type">Option</label>
+                                    <select id="demo-opt-type">
+                                        <option value="PE" selected>PE (Put)</option>
+                                        <option value="CE">CE (Call)</option>
+                                    </select>
+                                </div>
+
+                                <div class="demo-field demo-opt-only-field">
+                                    <label for="demo-expiry-select">Expiry</label>
+                                    <select id="demo-expiry-select">
+                                        <option value="">Auto Live</option>
+                                    </select>
+                                </div>
+
+                                <div class="demo-field demo-opt-only-field">
+                                    <label for="demo-strike-select">Strike</label>
+                                    <select id="demo-strike-select">
+                                        <option value="62500">62500</option>
+                                    </select>
+                                    <input type="number" id="demo-strike-manual" class="hidden" placeholder="Strike Price">
+                                </div>
+
+                                <div class="demo-field">
+                                    <label for="demo-side-select">Entry Side</label>
+                                    <select id="demo-side-select">
+                                        <option value="BUY" selected>B — BUY</option>
+                                        <option value="SELL">S — SELL</option>
+                                    </select>
+                                </div>
+
+                                <div class="demo-field">
+                                    <label for="demo-buy-price">Buy Price (ખરીદીનો ભાવ ₹)</label>
+                                    <div class="demo-input-inline">
+                                        <input type="number" id="demo-buy-price" step="0.01" min="0" placeholder="860.31">
+                                        <button type="button" id="demo-fill-buy-ltp" class="demo-mini-btn is-ltp" title="Fill current live LTP">LTP</button>
+                                    </div>
+                                </div>
+
+                                <div class="demo-field">
+                                    <label for="demo-sell-price">Sell Price (વેચાણનો ભાવ ₹)</label>
+                                    <div class="demo-input-inline">
+                                        <input type="number" id="demo-sell-price" step="0.01" min="0" placeholder="Optional">
+                                        <button type="button" id="demo-fill-sell-ltp" class="demo-mini-btn is-ltp" title="Fill current live LTP">LTP</button>
+                                    </div>
+                                </div>
+
+                                <div class="demo-field">
+                                    <label for="demo-lots-input">Lots (લોટ)</label>
+                                    <input type="number" id="demo-lots-input" step="1" min="1" value="10">
+                                </div>
+
+                                <div class="demo-field">
+                                    <label for="demo-lotsize-input">Lot Size (1 Lot Qty)</label>
+                                    <input type="number" id="demo-lotsize-input" step="1" min="1" value="30">
+                                </div>
+                            </div>
+
+                            <div class="demo-form-footer">
+                                <div class="demo-form-meta">
+                                    <span id="demo-exch-badge" class="demo-exch-pill">NFO</span>
+                                    <strong id="demo-total-qty-readout">300 Qty</strong>
+                                    <span id="demo-live-ltp-readout" class="demo-ltp-hint">Fetching live quote...</span>
+                                </div>
+                                <div class="demo-form-btns">
+                                    <button type="button" id="demo-cancel-edit-btn" class="demo-hdr-btn hidden">Cancel</button>
+                                    <button type="submit" id="demo-submit-btn" class="demo-submit-btn">
+                                        <i class="fa-solid fa-plus"></i> Add Demo Position
+                                    </button>
+                                </div>
+                            </div>
+                            <div id="demo-form-status" class="demo-form-status">Select any script to fetch live expiry, strikes &amp; LTP online.</div>
+                        </form>
+
+                        <!-- Live Card Preview (Exact Screenshot Replica) -->
+                        <div class="demo-preview-col">
+                            <div class="demo-preview-label">
+                                <i class="fa-solid fa-eye"></i> Live Position Card Preview
+                            </div>
+                            <div id="demo-live-preview-host" class="demo-card-tray"></div>
+                        </div>
+                    </div>
+
+                    <!-- Saved Live Demo Positions Grid -->
+                    <div class="demo-positions-section">
+                        <div class="demo-positions-head">
+                            <h3><i class="fa-solid fa-layer-group"></i> Your Live Demo Positions</h3>
+                            <span class="demo-positions-note">Auto-updates live LTP, Change%, Total P/L &amp; Day P/L every 2s</span>
+                        </div>
+                        <div id="demo-positions-grid" class="demo-positions-grid"></div>
                     </div>
                 </section>
 
@@ -4183,6 +4366,8 @@
     <script src="/rf-special-mcx.js?v=20261223i" defer></script>
     <script src="/special-equities-engine.js?v=20261223g" defer></script>
     <script src="/rf-special-equities.js?v=20261223i" defer></script>
+    <script src="/demo-trading-engine.js?v=20261223demo2" defer></script>
+    <script src="/rf-demo-trading.js?v=20261223demo2" defer></script>
     <script src="/rf-net-health.js?v=20261214a" defer></script>
     <script src="/rf-terminal-ui.js?v=20261222m" defer></script>
     <script type="module" src="/rf-tanstack-grid.js"></script>
