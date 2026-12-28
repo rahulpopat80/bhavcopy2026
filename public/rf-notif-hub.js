@@ -18,7 +18,8 @@
         { id: 'aio', key: 'ALL-IN-ONE TERMINAL', label: 'ALL-IN-ONE TERMINAL', short: 'ALL-IN-ONE', color: '#38bdf8' },
         { id: 'candle_chart_basic', key: 'CANDLE CHART BASIC', label: 'CANDLE CHART BASIC', short: 'CANDLE BASIC', color: '#fbbf24' },
         { id: 'ai_digital', key: 'AI DIGITAL', label: 'AI DIGITAL', short: 'AI DIGITAL', color: '#a855f7' },
-        { id: 'ai_charts', key: 'AI CHARTS', label: 'AI CHARTS', short: 'AI CHARTS', color: '#34d399' }
+        { id: 'ai_charts', key: 'AI CHARTS', label: 'AI CHARTS', short: 'AI CHARTS', color: '#34d399' },
+        { id: 'special_equity', key: 'SPECIAL EQUITY', label: 'SPECIAL EQUITY', short: 'SP. EQUITY', color: '#06b6d4' }
     ];
 
     const MODULE_BY_KEY = Object.create(null);
@@ -34,7 +35,8 @@
         RELIANCE: 500, TCS: 175, HDFCBANK: 550, ICICIBANK: 700,
         INFY: 400, SBIN: 750, ITC: 1600, LT: 150,
         AXISBANK: 625, KOTAKBANK: 400, BHARTIARTL: 475,
-        TATAMOTORS: 550, MARUTI: 50, SUNPHARMA: 350, BAJFINANCE: 125
+        TATAMOTORS: 550, MARUTI: 50, SUNPHARMA: 350, BAJFINANCE: 125,
+        HCLTECH: 350, TRENT: 100
     };
 
     const FULLSCREEN_TICKERS = [
@@ -184,6 +186,7 @@
     function normalizeModuleId(raw) {
         const s = String(raw || '').trim().toUpperCase();
         if (!s) return 'ai_charts';
+        if (s.includes('SPECIAL EQUITY') || s === 'SPECIAL_EQUITY' || s.includes('NSE EQUITY CE-PE')) return 'special_equity';
         if (s.includes('ALL-IN-ONE') || s.includes('ALL IN ONE') || s === 'AIO' || s === 'MCX' || s === 'INDEX' || s === 'NSE') return 'aio';
         if (s.includes('CANDLE') || s === 'CANDLE_CHART_BASIC') return 'candle_chart_basic';
         if (s.includes('DIGITAL') || s === 'AI_DIGITAL') return 'ai_digital';
@@ -3082,7 +3085,7 @@
     }
 
     function setContractOverFilter(val = 'all') {
-        const valid = (val === 'aio' || val === 'candle_chart_basic' || val === 'ai_digital' || val === 'ai_charts') ? val : 'all';
+        const valid = (val === 'aio' || val === 'candle_chart_basic' || val === 'ai_digital' || val === 'ai_charts' || val === 'special_equity') ? val : 'all';
         state.contractOverFilter = valid;
         renderTable();
     }
@@ -3098,7 +3101,8 @@
             aio: state.archive.filter(r => r.moduleId === 'aio').length,
             candle_chart_basic: state.archive.filter(r => r.moduleId === 'candle_chart_basic').length,
             ai_digital: state.archive.filter(r => r.moduleId === 'ai_digital').length,
-            ai_charts: state.archive.filter(r => r.moduleId === 'ai_charts').length
+            ai_charts: state.archive.filter(r => r.moduleId === 'ai_charts').length,
+            special_equity: state.archive.filter(r => r.moduleId === 'special_equity').length
         };
         Object.keys(counts).forEach(k => {
             const el = document.getElementById(`notif-co-cnt-${k}`);
@@ -3565,6 +3569,7 @@
             candle_chart_basic: state.entries.filter(r => r.moduleId === 'candle_chart_basic').length,
             ai_digital: state.entries.filter(r => r.moduleId === 'ai_digital').length,
             ai_charts: state.entries.filter(r => r.moduleId === 'ai_charts').length,
+            special_equity: state.entries.filter(r => r.moduleId === 'special_equity').length,
             contract_over: state.archive.length,
             notifications: state.notifEvents.length
         };
