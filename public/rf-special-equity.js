@@ -150,6 +150,9 @@
                 isLiveOcLtp: true,
                 lastLtpAt: Date.now()
             }, { silent });
+            if (window.RfMasterHub && typeof window.RfMasterHub.onHubSignalUpdate === 'function') {
+                window.RfMasterHub.onHubSignalUpdate({ ...sig, segment: 'EQUITY', module: 'SPECIAL EQUITY' }, { isBrandNew: !silent && sig.status === 'OPEN', silent });
+            }
         } catch (_) {}
     }
 
@@ -242,8 +245,9 @@
             };
             state.scansBySym.set(stock.symbol, scanObj);
 
-            // Auto-emit signal ONLY if ALL 5/5 indicators are positive, Chance > 75% (85%–95%), active IST window, AND not duplicate-locked
-            if (ev.signal && ev.allFivePositive && ev.chancePct > 75 && ev.chancePct >= 85 && contract.strike > 0 && contract.ltp > 0) {
+            // Auto-emit signal ONLY if ALL 5/5 indicators are positive, Chance > 75% (85%–95%), active IST window, not paused by Daily Risk Guard, AND not duplicate-locked
+            const riskPaused = Boolean(window.RfMasterHub && typeof window.RfMasterHub.isNewSignalsPaused === 'function' && window.RfMasterHub.isNewSignalsPaused());
+            if (!riskPaused && ev.signal && ev.allFivePositive && ev.chancePct > 75 && ev.chancePct >= 85 && contract.strike > 0 && contract.ltp > 0) {
                 if (eng.canTriggerSignal(state.signals, stock.symbol, ev.signal)) {
                     const nowMs = Date.now();
                     const ist = eng.getIstParts(nowMs);

@@ -2280,6 +2280,9 @@
                 if (state.hydrated && !opts.silent) {
                     playNewSuggestionBeep();
                 }
+                if (global.RfMasterHub && typeof global.RfMasterHub.onHubSignalUpdate === 'function') {
+                    try { global.RfMasterHub.onHubSignalUpdate(existing, { isBrandNew: false, prevStatus, silent: Boolean(!state.hydrated || opts.silent) }); } catch (_) {}
+                }
             } else if (isSettledOrOutcomeStatus(existing) && !isExplicitlyUnseen(existing)) {
                 markRecordAutoSeen(existing);
             }
@@ -2287,6 +2290,10 @@
                 mutated = true;
             }
         } else {
+            // Daily Risk Guard Auto-Stop: pause brand-new INDEX/MCX/EQUITY signals while keeping open trade LTP tracking alive
+            if (state.hydrated && !opts.silent && global.RfMasterHub && typeof global.RfMasterHub.shouldBlockNewSignal === 'function' && global.RfMasterHub.shouldBlockNewSignal(rec)) {
+                return null;
+            }
             isBrandNew = true;
             mutated = true;
             applyOptionBatchQuoteToRecord(rec);
@@ -2299,6 +2306,9 @@
             recordNotificationEvent(rec, evTag, state.hydrated ? Date.now() : (rec.createdMs || Date.now()));
             if (state.hydrated && !opts.silent) {
                 playNewSuggestionBeep();
+            }
+            if (global.RfMasterHub && typeof global.RfMasterHub.onHubSignalUpdate === 'function') {
+                try { global.RfMasterHub.onHubSignalUpdate(rec, { isBrandNew: true, prevStatus: '', silent: Boolean(!state.hydrated || opts.silent) }); } catch (_) {}
             }
         }
 

@@ -1,0 +1,1017 @@
+// =========================================================================
+// Rahul Finance — Master Super-AI Command Hub UI Controller
+// Unifies SPECIAL INDEX (>75%), SPECIAL MCX (>=85%), SPECIAL EQUITY (>=85%)
+// with 0ms sync to SPECIAL MSG, Web Audio API Synthesizer, Cross-Device
+// Tombstone Sync, and DAILY MAX LOSS AUTO-STOP Capital Protection Shield.
+// =========================================================================
+(function () {
+    'use strict';
+
+    const STORAGE_KEY = 'rf_master_hub_state_v1';
+    const SOUND_KEY = 'rf_aio_sound_enabled_v1';
+    const CLOUD_DOC_ID = 'master_hub_v1';
+    const LTP_POLL_MS = 900;
+    const NEW_FLASH_MS = 5000;
+
+    // ---------------------------------------------------------------------
+    // Web Audio API Synthesizer (Zero External MP3s)
+    // ---------------------------------------------------------------------
+    const RfMasterAudio = (function () {
+        let ctx = null;
+        let lastPlayedAt = Object.create(null);
+
+        function isEnabled() {
+            try {
+                const raw = localStorage.getItem(SOUND_KEY);
+                return raw !== '0' && raw !== 'false';
+            } catch (_) {
+                return true;
+            }
+        }
+
+        function ensureCtx(allowCreate) {
+            try {
+                const Ctx = window.AudioContext || window.webkitAudioContext;
+                if (!Ctx) return null;
+                if (!ctx && allowCreate) ctx = new Ctx();
+                if (ctx && ctx.state === 'suspended') {
+                    ctx.resume().catch(() => {});
+                }
+                return ctx;
+            } catch (_) {
+                return null;
+            }
+        }
+
+        function unlock() {
+            const c = ensureCtx(true);
+            return Boolean(c);
+        }
+
+        function canPlay(kind, cooldownMs) {
+            const now = Date.now();
+            const prev = lastPlayedAt[kind] || 0;
+            if (now - prev < cooldownMs) return false;
+            lastPlayedAt[kind] = now;
+            return true;
+        }
+
+        function scheduleTone(c, { freqStart, freqEnd, startAt, dur, type = 'sine', gainPeak = 0.2 }) {
+            const osc = c.createOscillator();
+            const gain = c.createGain();
+            osc.type = type;
+            osc.frequency.setValueAtTime(freqStart, startAt);
+            if (freqEnd && freqEnd !== freqStart) {
+                osc.frequency.linearRampToValueAtTime(freqEnd, startAt + dur);
+            }
+            gain.gain.setValueAtTime(0.0001, startAt);
+            gain.gain.exponentialRampToValueAtTime(gainPeak, startAt + 0.015);
+            gain.gain.exponentialRampToValueAtTime(0.0001, startAt + dur);
+            osc.connect(gain);
+            gain.connect(c.destination);
+            osc.start(startAt);
+            osc.stop(startAt + dur + 0.02);
+        }
+
+        // Crisp Double High-Pitch Ascending Beep (880Hz -> 1174Hz) for BUY CALL (CE)
+        function playCallBeep(force = false) {
+            if (!force && (!isEnabled() || !canPlay('ce', 900))) return false;
+            const c = ensureCtx(true);
+            if (!c) return false;
+            const t0 = c.currentTime;
+            scheduleTone(c, { freqStart: 880, startAt: t0, dur: 0.11, type: 'triangle', gainPeak: 0.22 });
+            scheduleTone(c, { freqStart: 1174.66, startAt: t0 + 0.13, dur: 0.15, type: 'triangle', gainPeak: 0.24 });
+            scheduleTone(c, { freqStart: 880, startAt: t0 + 0.34, dur: 0.11, type: 'triangle', gainPeak: 0.22 });
+            scheduleTone(c, { freqStart: 1174.66, startAt: t0 + 0.47, dur: 0.18, type: 'triangle', gainPeak: 0.26 });
+            return true;
+        }
+
+        // Crisp Double Low-Pitch Descending Beep (660Hz -> 440Hz) for BUY PUT (PE)
+        function playPutBeep(force = false) {
+            if (!force && (!isEnabled() || !canPlay('pe', 900))) return false;
+            const c = ensureCtx(true);
+            if (!c) return false;
+            const t0 = c.currentTime;
+            scheduleTone(c, { freqStart: 660, startAt: t0, dur: 0.12, type: 'triangle', gainPeak: 0.22 });
+            scheduleTone(c, { freqStart: 440, startAt: t0 + 0.14, dur: 0.16, type: 'triangle', gainPeak: 0.24 });
+            scheduleTone(c, { freqStart: 660, startAt: t0 + 0.36, dur: 0.12, type: 'triangle', gainPeak: 0.22 });
+            scheduleTone(c, { freqStart: 440, startAt: t0 + 0.50, dur: 0.18, type: 'triangle', gainPeak: 0.26 });
+            return true;
+        }
+
+        // Celebratory Chime for TARGET-1 / TARGET-2 Hit
+        function playTargetChime(force = false) {
+            if (!force && (!isEnabled() || !canPlay('tgt', 1100))) return false;
+            const c = ensureCtx(true);
+            if (!c) return false;
+            const t0 = c.currentTime;
+            const notes = [523.25, 659.25, 783.99, 1046.5];
+            notes.forEach((f, idx) => {
+                scheduleTone(c, { freqStart: f, startAt: t0 + idx * 0.1, dur: idx === 3 ? 0.36 : 0.16, type: 'sine', gainPeak: 0.22 });
+            });
+            return true;
+        }
+
+        // Loud Warning Buzzer Alert for Daily Max Loss / Consecutive SL Auto-Stop
+        function playRiskBuzzer(force = false) {
+            if (!force && (!isEnabled() || !canPlay('risk', 2500))) return false;
+            const c = ensureCtx(true);
+            if (!c) return false;
+            const t0 = c.currentTime;
+            for (let i = 0; i < 3; i++) {
+                scheduleTone(c, { freqStart: 220, freqEnd: 185, startAt: t0 + i * 0.28, dur: 0.22, type: 'sawtooth', gainPeak: 0.2 });
+                scheduleTone(c, { freqStart: 277, freqEnd: 233, startAt: t0 + i * 0.28 + 0.01, dur: 0.2, type: 'square', gainPeak: 0.1 });
+            }
+            return true;
+        }
+
+        function testSound() {
+            unlock();
+            const ok = playCallBeep(true);
+            setTimeout(() => { playTargetChime(true); }, 720);
+            return ok;
+        }
+
+        return {
+            isEnabled,
+            unlock,
+            playCallBeep,
+            playPutBeep,
+            playTargetChime,
+            playRiskBuzzer,
+            testSound
+        };
+    })();
+
+    window.RfMasterAudio = RfMasterAudio;
+
+    // Unlock audio context on first user click/keydown anywhere
+    ['pointerdown', 'keydown'].forEach(evName => {
+        window.addEventListener(evName, () => { RfMasterAudio.unlock(); }, { once: true, passive: true });
+    });
+
+    // ---------------------------------------------------------------------
+    // Hub State
+    // ---------------------------------------------------------------------
+    const state = {
+        activeView: 'live',       // 'live' | 'special_msg'
+        segmentFilter: 'ALL',     // 'ALL' | 'INDEX' | 'MCX' | 'EQUITY'
+        signals: [],              // unified normalized master records
+        specialMsgs: [],          // 0ms notification feed events for Master Hub
+        tombstones: {},           // id / dedupKey -> deletedAtMs
+        clearedBeforeMs: 0,       // global clear-all watermark
+        pinnedKeys: {},           // id / dedupKey -> true
+        riskConfig: {
+            dailyMaxLoss: 5000,
+            dailyProfitLock: 15000,
+            maxConsecutiveSL: 3,
+            overrideDateKey: '',
+            overrideResetAt: 0
+        },
+        lastRiskStatus: 'ARMED',
+        lastCloudUpdatedAt: 0,
+        cloudUnsub: null,
+        cloudUid: '',
+        ltpTimer: null,
+        ltpPolling: false,
+        ocCache: new Map(),
+        confirmClearArmed: false,
+        confirmClearTimer: null,
+        newSignalTimestamps: new Map(),
+        hydrated: false
+    };
+
+    const getEngine = () => window.MasterHubEngine;
+
+    function esc(s) {
+        return String(s ?? '').replace(/[&<>"']/g, ch => (
+            ch === '&' ? '&amp;' : ch === '<' ? '&lt;' : ch === '>' ? '&gt;' : ch === '"' ? '&quot;' : '&#39;'
+        ));
+    }
+
+    function fmtNum(v, dec = 2) {
+        const n = Number(v);
+        if (!Number.isFinite(n)) return '--';
+        return n.toLocaleString('en-IN', { minimumFractionDigits: dec, maximumFractionDigits: dec });
+    }
+
+    function fmtSignedInr(v) {
+        const n = Math.round(Number(v) || 0);
+        const abs = Math.abs(n).toLocaleString('en-IN');
+        return `${n < 0 ? '-' : (n > 0 ? '+' : '')}₹${abs}`;
+    }
+
+    function isTabVisible() {
+        const pane = document.getElementById('master-hub-tab-content');
+        return Boolean(pane && !pane.classList.contains('hidden'));
+    }
+
+    // ---------------------------------------------------------------------
+    // Persistence: localStorage + real-time Firestore cross-device sync
+    // ---------------------------------------------------------------------
+    function loadLocal() {
+        const eng = getEngine();
+        try {
+            const raw = localStorage.getItem(STORAGE_KEY);
+            if (!raw) return;
+            const parsed = JSON.parse(raw);
+            if (!parsed || typeof parsed !== 'object') return;
+            if (parsed.riskConfig && eng) {
+                state.riskConfig = eng.sanitizeRiskConfig(parsed.riskConfig);
+            }
+            if (parsed.tombstones && typeof parsed.tombstones === 'object') {
+                state.tombstones = parsed.tombstones;
+            }
+            if (parsed.clearedBeforeMs) {
+                state.clearedBeforeMs = Number(parsed.clearedBeforeMs) || 0;
+            }
+            if (parsed.pinnedKeys && typeof parsed.pinnedKeys === 'object') {
+                state.pinnedKeys = parsed.pinnedKeys;
+            }
+            if (Array.isArray(parsed.signals) && eng) {
+                state.signals = parsed.signals
+                    .map(s => eng.normalizeMasterSignal(s))
+                    .filter(s => s && eng.passesSegmentGate(s) && !eng.isTombstoned(s, state.tombstones, state.clearedBeforeMs))
+                    .map(s => ({ ...s, pinned: Boolean(s.pinned || state.pinnedKeys[s.id] || state.pinnedKeys[s.dedupKey]) }));
+            }
+            if (Array.isArray(parsed.specialMsgs)) {
+                state.specialMsgs = parsed.specialMsgs
+                    .filter(m => m && !eng?.isTombstoned(m, state.tombstones, state.clearedBeforeMs))
+                    .slice(0, 200);
+            }
+            state.lastCloudUpdatedAt = Number(parsed.updatedAt) || 0;
+        } catch (_) {}
+    }
+
+    function buildPersistPayload() {
+        const updatedAt = Date.now();
+        state.lastCloudUpdatedAt = updatedAt;
+        return {
+            updatedAt,
+            riskConfig: state.riskConfig,
+            tombstones: state.tombstones,
+            clearedBeforeMs: state.clearedBeforeMs,
+            pinnedKeys: state.pinnedKeys,
+            signals: state.signals.slice(0, 250),
+            specialMsgs: state.specialMsgs.slice(0, 180)
+        };
+    }
+
+    let cloudSaveTimer = null;
+    function saveState({ pushImmediate = false } = {}) {
+        const payload = buildPersistPayload();
+        try {
+            localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
+        } catch (_) {}
+        if (pushImmediate) {
+            if (cloudSaveTimer) { clearTimeout(cloudSaveTimer); cloudSaveTimer = null; }
+            pushCloud(payload);
+        } else {
+            if (cloudSaveTimer) clearTimeout(cloudSaveTimer);
+            cloudSaveTimer = setTimeout(() => {
+                cloudSaveTimer = null;
+                pushCloud(payload);
+            }, 450);
+        }
+    }
+
+    async function pushCloud(payload) {
+        try {
+            if (!window.firebase || !window.firebase.auth || !window.firebase.firestore) return;
+            const user = window.firebase.auth().currentUser;
+            if (!user || !user.uid) return;
+            await window.firebase.firestore()
+                .collection('users').doc(user.uid)
+                .collection('appData').doc(CLOUD_DOC_ID)
+                .set(payload, { merge: false });
+        } catch (_) {}
+    }
+
+    function applyCloudSnapshot(data) {
+        const eng = getEngine();
+        if (!eng || !data || typeof data !== 'object') return;
+        const incomingTs = Number(data.updatedAt) || 0;
+        if (incomingTs > 0 && incomingTs <= state.lastCloudUpdatedAt) return;
+        state.lastCloudUpdatedAt = incomingTs;
+
+        // Merge tombstones monotonically (deletes always win across PC & Mobile)
+        if (data.tombstones && typeof data.tombstones === 'object') {
+            state.tombstones = { ...state.tombstones, ...data.tombstones };
+        }
+        state.clearedBeforeMs = Math.max(state.clearedBeforeMs, Number(data.clearedBeforeMs) || 0);
+        if (data.pinnedKeys && typeof data.pinnedKeys === 'object') {
+            state.pinnedKeys = data.pinnedKeys;
+        }
+        if (data.riskConfig) {
+            state.riskConfig = eng.sanitizeRiskConfig(data.riskConfig);
+            syncRiskInputsFromState();
+        }
+        if (Array.isArray(data.signals)) {
+            state.signals = data.signals
+                .map(s => eng.normalizeMasterSignal(s))
+                .filter(s => s && eng.passesSegmentGate(s) && !eng.isTombstoned(s, state.tombstones, state.clearedBeforeMs))
+                .map(s => ({ ...s, pinned: Boolean(state.pinnedKeys[s.id] || state.pinnedKeys[s.dedupKey] || s.pinned) }));
+        }
+        if (Array.isArray(data.specialMsgs)) {
+            state.specialMsgs = data.specialMsgs
+                .filter(m => m && !eng.isTombstoned(m, state.tombstones, state.clearedBeforeMs))
+                .slice(0, 200);
+        }
+        try {
+            localStorage.setItem(STORAGE_KEY, JSON.stringify({
+                updatedAt: state.lastCloudUpdatedAt,
+                riskConfig: state.riskConfig,
+                tombstones: state.tombstones,
+                clearedBeforeMs: state.clearedBeforeMs,
+                pinnedKeys: state.pinnedKeys,
+                signals: state.signals,
+                specialMsgs: state.specialMsgs
+            }));
+        } catch (_) {}
+        renderAll();
+    }
+
+    function subscribeCloud() {
+        try {
+            if (!window.firebase || !window.firebase.auth || !window.firebase.firestore) return;
+            const user = window.firebase.auth().currentUser;
+            if (!user || !user.uid || state.cloudUid === user.uid) return;
+            if (typeof state.cloudUnsub === 'function') {
+                try { state.cloudUnsub(); } catch (_) {}
+            }
+            state.cloudUid = user.uid;
+            state.cloudUnsub = window.firebase.firestore()
+                .collection('users').doc(user.uid)
+                .collection('appData').doc(CLOUD_DOC_ID)
+                .onSnapshot(snap => {
+                    if (snap && snap.exists) applyCloudSnapshot(snap.data());
+                }, () => {});
+        } catch (_) {}
+    }
+
+    // ---------------------------------------------------------------------
+    // Daily Risk Guard (Kill-Switch) Evaluation
+    // ---------------------------------------------------------------------
+    function getRiskEvaluation() {
+        const eng = getEngine();
+        if (!eng) return { paused: false, status: 'ARMED', reason: '', netPnl: 0, totalLoss: 0, lossUsedPct: 0, consecutiveSL: 0, config: state.riskConfig };
+        return eng.evaluateDailyRisk(state.signals, state.riskConfig, Date.now());
+    }
+
+    function isNewSignalsPaused() {
+        return Boolean(getRiskEvaluation().paused);
+    }
+
+    function shouldBlockNewSignal(raw) {
+        const eng = getEngine();
+        if (!eng) return false;
+        const risk = getRiskEvaluation();
+        if (!risk.paused) return false;
+        // Block ONLY brand-new qualifying signals for INDEX, MCX, EQUITY
+        const seg = eng.classifySegment(raw);
+        if (seg === 'INDEX' || seg === 'MCX' || seg === 'EQUITY') {
+            return true;
+        }
+        return false;
+    }
+
+    function checkRiskTransitionAndAlert() {
+        const risk = getRiskEvaluation();
+        if (risk.paused && state.lastRiskStatus !== risk.status) {
+            RfMasterAudio.playRiskBuzzer(false);
+        }
+        state.lastRiskStatus = risk.status;
+        return risk;
+    }
+
+    // ---------------------------------------------------------------------
+    // Real-Time 0ms Unified Ingestion Engine
+    // ---------------------------------------------------------------------
+    function upsertMasterSignal(raw, { isBrandNewEvent = false, prevStatus = '', silent = false } = {}) {
+        const eng = getEngine();
+        if (!eng || !raw) return null;
+
+        const norm = eng.normalizeMasterSignal(raw);
+        if (!norm) return null;
+
+        // Enforce strict probability gate per segment (INDEX >75%, MCX >=85%, EQUITY >=85%)
+        if (!eng.passesSegmentGate(norm)) return null;
+
+        // Never resurrect tombstoned or cleared records
+        if (eng.isTombstoned(norm, state.tombstones, state.clearedBeforeMs)) return null;
+
+        const existingIdx = state.signals.findIndex(s => s.id === norm.id || s.dedupKey === norm.dedupKey);
+        if (existingIdx !== -1) {
+            const ex = state.signals[existingIdx];
+            const prevSt = prevStatus || ex.status;
+            const prevLtp = ex.liveLtp;
+            const merged = {
+                ...ex,
+                liveLtp: norm.liveLtp > 0 ? norm.liveLtp : ex.liveLtp,
+                status: norm.status !== 'OPEN' ? norm.status : ex.status,
+                resultText: norm.status !== 'OPEN' ? norm.resultText : ex.resultText,
+                target1: norm.target1 > 0 ? norm.target1 : ex.target1,
+                target2: norm.target2 > 0 ? norm.target2 : ex.target2,
+                sl: norm.sl > 0 ? norm.sl : ex.sl,
+                chancePct: Math.max(ex.chancePct, norm.chancePct),
+                pinned: Boolean(ex.pinned || state.pinnedKeys[ex.id] || state.pinnedKeys[ex.dedupKey]),
+                settledAtMs: norm.settledAtMs || ex.settledAtMs || 0
+            };
+            const calc = eng.computePnlAndChange(merged.entry, merged.liveLtp, merged.lotSize);
+            merged.pnl = calc.pnl;
+            merged.changePct = calc.changePct;
+            state.signals[existingIdx] = merged;
+
+            // Celebratory chime on TARGET-1 / TARGET-2 hit
+            if (!silent && prevSt !== merged.status && (merged.status === 'TGT_1_HIT' || merged.status === 'TGT_2_HIT')) {
+                RfMasterAudio.playTargetChime(false);
+                pushSpecialMsgEntry(merged, merged.status === 'TGT_2_HIT' ? 'TGT 2 HIT' : 'TGT 1 HIT');
+            } else if (!silent && prevSt !== merged.status && merged.status === 'SL_HIT') {
+                pushSpecialMsgEntry(merged, 'SL HIT');
+            }
+
+            const risk = checkRiskTransitionAndAlert();
+            if (isTabVisible()) {
+                if (prevSt !== merged.status) renderAll();
+                else patchRowDom(merged, prevLtp);
+                renderRiskPanel(risk);
+            }
+            if (prevSt !== merged.status) saveState();
+            return merged;
+        }
+
+        // Brand-new signal: enforce Daily Risk Guard auto-stop kill-switch!
+        if (!silent && isNewSignalsPaused()) {
+            return null;
+        }
+
+        const isLiveArrival = Boolean(!silent && (isBrandNewEvent || state.hydrated));
+        if (isLiveArrival) {
+            norm.newUntilMs = Date.now() + NEW_FLASH_MS;
+            state.newSignalTimestamps.set(norm.id, norm.newUntilMs);
+        }
+        norm.pinned = Boolean(state.pinnedKeys[norm.id] || state.pinnedKeys[norm.dedupKey] || norm.pinned);
+        state.signals.unshift(norm);
+
+        if (isLiveArrival) {
+            pushSpecialMsgEntry(norm, 'NEW');
+            if (norm.optionType === 'PE') RfMasterAudio.playPutBeep(false);
+            else RfMasterAudio.playCallBeep(false);
+            // Schedule auto-removal of the 5s glowing NEW highlight
+            setTimeout(() => {
+                if (isTabVisible()) {
+                    const tr = document.querySelector(`#mh-table-tbody tr[data-mh-id="${CSS.escape(norm.id)}"]`);
+                    if (tr) {
+                        tr.classList.remove('mh-row-new');
+                        tr.querySelector('.mh-new-badge')?.remove();
+                    }
+                }
+            }, NEW_FLASH_MS + 150);
+        } else if (state.specialMsgs.findIndex(m => m.id === norm.id) === -1) {
+            pushSpecialMsgEntry(norm, norm.status === 'OPEN' ? 'NEW' : norm.resultText);
+        }
+
+        saveState();
+        checkRiskTransitionAndAlert();
+        if (isTabVisible()) renderAll();
+        return norm;
+    }
+
+    function pushSpecialMsgEntry(sig, tag) {
+        const entry = {
+            ...sig,
+            msgTag: tag || 'NEW',
+            msgKey: `${sig.id}_${tag || 'NEW'}`,
+            msgTimeMs: Date.now()
+        };
+        const idx = state.specialMsgs.findIndex(m => m.msgKey === entry.msgKey);
+        if (idx !== -1) state.specialMsgs[idx] = entry;
+        else state.specialMsgs.unshift(entry);
+        if (state.specialMsgs.length > 200) state.specialMsgs.length = 200;
+    }
+
+    function onHubSignalUpdate(rec, meta = {}) {
+        if (!rec) return;
+        upsertMasterSignal(rec, {
+            isBrandNewEvent: Boolean(meta.isBrandNew),
+            prevStatus: meta.prevStatus || '',
+            silent: Boolean(meta.silent)
+        });
+    }
+
+    function syncFromExistingSources() {
+        try {
+            if (window.RfNotifHub && typeof window.RfNotifHub.getEntries === 'function') {
+                const entries = window.RfNotifHub.getEntries();
+                for (const r of entries) {
+                    upsertMasterSignal(r, { silent: true });
+                }
+            }
+        } catch (_) {}
+        try {
+            if (window.RfSpecialEquity && typeof window.RfSpecialEquity.getSignals === 'function') {
+                const eqSigs = window.RfSpecialEquity.getSignals();
+                for (const r of eqSigs) {
+                    upsertMasterSignal({ ...r, segment: 'EQUITY', module: 'SPECIAL EQUITY' }, { silent: true });
+                }
+            }
+        } catch (_) {}
+        checkRiskTransitionAndAlert();
+    }
+
+    // ---------------------------------------------------------------------
+    // Sub-Second Live Option LTP Polling (Active trades keep tracking even when PAUSED!)
+    // ---------------------------------------------------------------------
+    async function fetchChainCached(sym) {
+        const now = Date.now();
+        const cached = state.ocCache.get(sym);
+        if (cached && (now - cached.ts) < 750) return cached.data;
+        try {
+            const res = await fetch(`/api/option-chain?symbol=${encodeURIComponent(sym)}&full=1`, { cache: 'no-store' });
+            if (!res.ok) return cached ? cached.data : null;
+            const data = await res.json();
+            state.ocCache.set(sym, { ts: now, data });
+            return data;
+        } catch (_) {
+            return cached ? cached.data : null;
+        }
+    }
+
+    function extractStrikeLtp(chain, strike, optType) {
+        if (!chain || !Array.isArray(chain.rows)) return 0;
+        const target = Number(strike);
+        if (!(target > 0)) return 0;
+        let best = null;
+        let diffMin = Infinity;
+        for (const r of chain.rows) {
+            const d = Math.abs(Number(r.strike) - target);
+            if (d < diffMin) { diffMin = d; best = r; }
+        }
+        if (!best || diffMin > Math.max(1, target * 0.008)) return 0;
+        const v = Number(optType === 'CE' ? best.ceLtp : best.peLtp);
+        return Number.isFinite(v) && v > 0 ? v : 0;
+    }
+
+    async function pollLiveLtps() {
+        const eng = getEngine();
+        if (!eng || state.ltpPolling || state.signals.length === 0) return;
+        state.ltpPolling = true;
+        try {
+            const openSyms = Array.from(new Set(
+                state.signals
+                    .filter(s => s.status === 'OPEN' || s.status === 'TGT_1_HIT')
+                    .map(s => s.symbol)
+            ));
+            if (openSyms.length === 0) return;
+            const chains = new Map();
+            await Promise.all(openSyms.map(async sym => {
+                const c = await fetchChainCached(sym);
+                if (c) chains.set(sym, c);
+            }));
+
+            let statusMutated = false;
+            for (let i = 0; i < state.signals.length; i++) {
+                const sig = state.signals[i];
+                if (sig.status === 'TGT_2_HIT' || sig.status === 'SL_HIT') continue;
+                const chain = chains.get(sig.symbol);
+                if (!chain) continue;
+                const ltp = extractStrikeLtp(chain, sig.strike, sig.optionType);
+                if (!(ltp > 0)) continue;
+
+                const prevLtp = sig.liveLtp;
+                const prevStatus = sig.status;
+                const updated = eng.reconcileMasterStatus(sig, ltp);
+                state.signals[i] = updated;
+
+                if (updated.status !== prevStatus) {
+                    statusMutated = true;
+                    if (updated.status === 'TGT_1_HIT' || updated.status === 'TGT_2_HIT') {
+                        RfMasterAudio.playTargetChime(false);
+                        pushSpecialMsgEntry(updated, updated.status === 'TGT_2_HIT' ? 'TGT 2 HIT' : 'TGT 1 HIT');
+                    } else if (updated.status === 'SL_HIT') {
+                        pushSpecialMsgEntry(updated, 'SL HIT');
+                    }
+                }
+                if (isTabVisible()) patchRowDom(updated, prevLtp);
+            }
+            const risk = checkRiskTransitionAndAlert();
+            if (statusMutated) {
+                saveState();
+                if (isTabVisible()) renderAll();
+            } else if (isTabVisible()) {
+                renderRiskPanel(risk);
+            }
+        } finally {
+            state.ltpPolling = false;
+        }
+    }
+
+    // ---------------------------------------------------------------------
+    // Row Actions (Pin, Delete, Clear All — cross-device tombstone synced!)
+    // ---------------------------------------------------------------------
+    function togglePin(id) {
+        const sig = state.signals.find(s => s.id === id);
+        if (!sig) return;
+        sig.pinned = !sig.pinned;
+        if (sig.pinned) {
+            state.pinnedKeys[sig.id] = true;
+            state.pinnedKeys[sig.dedupKey] = true;
+        } else {
+            delete state.pinnedKeys[sig.id];
+            delete state.pinnedKeys[sig.dedupKey];
+        }
+        saveState({ pushImmediate: true });
+        renderAll();
+    }
+
+    function deleteRow(id) {
+        const now = Date.now();
+        const sig = state.signals.find(s => s.id === id);
+        state.tombstones[id] = now;
+        if (sig && sig.dedupKey) state.tombstones[sig.dedupKey] = now;
+        delete state.pinnedKeys[id];
+        if (sig && sig.dedupKey) delete state.pinnedKeys[sig.dedupKey];
+        state.signals = state.signals.filter(s => s.id !== id);
+        state.specialMsgs = state.specialMsgs.filter(m => m.id !== id);
+        saveState({ pushImmediate: true });
+        checkRiskTransitionAndAlert();
+        renderAll();
+    }
+
+    function clearAllSignals() {
+        const btn = document.getElementById('mh-clear-all-btn');
+        if (!state.confirmClearArmed) {
+            state.confirmClearArmed = true;
+            if (btn) btn.innerHTML = '<i class="fa-solid fa-triangle-exclamation"></i> Confirm Clear All?';
+            if (btn) btn.classList.add('is-confirming');
+            if (state.confirmClearTimer) clearTimeout(state.confirmClearTimer);
+            state.confirmClearTimer = setTimeout(() => {
+                state.confirmClearArmed = false;
+                if (btn) {
+                    btn.innerHTML = '<i class="fa-solid fa-trash-can"></i> Clear All';
+                    btn.classList.remove('is-confirming');
+                }
+            }, 4000);
+            return;
+        }
+        state.confirmClearArmed = false;
+        if (state.confirmClearTimer) { clearTimeout(state.confirmClearTimer); state.confirmClearTimer = null; }
+        if (btn) {
+            btn.innerHTML = '<i class="fa-solid fa-trash-can"></i> Clear All';
+            btn.classList.remove('is-confirming');
+        }
+        const now = Date.now();
+        state.clearedBeforeMs = now;
+        for (const s of state.signals) {
+            state.tombstones[s.id] = now;
+            if (s.dedupKey) state.tombstones[s.dedupKey] = now;
+        }
+        state.signals = [];
+        state.specialMsgs = [];
+        state.pinnedKeys = {};
+        saveState({ pushImmediate: true });
+        checkRiskTransitionAndAlert();
+        renderAll();
+    }
+
+    function saveRiskLimitsFromUi() {
+        const eng = getEngine();
+        if (!eng) return;
+        const maxLossEl = document.getElementById('mh-risk-maxloss');
+        const profitLockEl = document.getElementById('mh-risk-profitlock');
+        const consecEl = document.getElementById('mh-risk-consecsl');
+        state.riskConfig = eng.sanitizeRiskConfig({
+            ...state.riskConfig,
+            dailyMaxLoss: maxLossEl ? maxLossEl.value : state.riskConfig.dailyMaxLoss,
+            dailyProfitLock: profitLockEl ? profitLockEl.value : state.riskConfig.dailyProfitLock,
+            maxConsecutiveSL: consecEl ? consecEl.value : state.riskConfig.maxConsecutiveSL
+        });
+        saveState({ pushImmediate: true });
+        checkRiskTransitionAndAlert();
+        renderAll();
+        const savedTag = document.getElementById('mh-risk-saved-tag');
+        if (savedTag) {
+            savedTag.textContent = 'Saved ✓';
+            savedTag.classList.add('is-visible');
+            setTimeout(() => savedTag.classList.remove('is-visible'), 2000);
+        }
+    }
+
+    function overrideAndResetRiskLock() {
+        const eng = getEngine();
+        if (!eng) return;
+        const now = Date.now();
+        state.riskConfig = {
+            ...state.riskConfig,
+            overrideDateKey: eng.getIstDateKey(now),
+            overrideResetAt: now
+        };
+        state.lastRiskStatus = 'ARMED';
+        saveState({ pushImmediate: true });
+        renderAll();
+    }
+
+    // ---------------------------------------------------------------------
+    // UI Rendering
+    // ---------------------------------------------------------------------
+    function syncRiskInputsFromState() {
+        const maxLossEl = document.getElementById('mh-risk-maxloss');
+        const profitLockEl = document.getElementById('mh-risk-profitlock');
+        const consecEl = document.getElementById('mh-risk-consecsl');
+        if (maxLossEl && document.activeElement !== maxLossEl) maxLossEl.value = String(state.riskConfig.dailyMaxLoss);
+        if (profitLockEl && document.activeElement !== profitLockEl) profitLockEl.value = String(state.riskConfig.dailyProfitLock);
+        if (consecEl && document.activeElement !== consecEl) consecEl.value = String(state.riskConfig.maxConsecutiveSL);
+    }
+
+    function syncSoundButtonsUi() {
+        const on = RfMasterAudio.isEnabled();
+        const hubBtn = document.getElementById('mh-sound-toggle-btn');
+        if (hubBtn) {
+            hubBtn.classList.toggle('is-muted', !on);
+            hubBtn.setAttribute('aria-pressed', on ? 'true' : 'false');
+            hubBtn.innerHTML = on
+                ? '<i class="fa-solid fa-volume-high"></i> SOUND ON'
+                : '<i class="fa-solid fa-volume-xmark"></i> MUTED';
+        }
+    }
+
+    function renderRiskPanel(risk) {
+        const r = risk || getRiskEvaluation();
+        syncRiskInputsFromState();
+        syncSoundButtonsUi();
+
+        const banner = document.getElementById('mh-risk-banner');
+        const bannerText = document.getElementById('mh-risk-banner-text');
+        if (banner && bannerText) {
+            banner.classList.toggle('hidden', !r.paused);
+            banner.classList.toggle('is-profit', Boolean(r.profitLockTriggered && !r.maxLossTriggered && !r.consecutiveSlTriggered));
+            bannerText.textContent = r.reason || '';
+        }
+
+        const pill = document.getElementById('mh-status-pill');
+        if (pill) {
+            pill.className = `mh-status-pill ${r.paused ? (r.profitLockTriggered && !r.maxLossTriggered && !r.consecutiveSlTriggered ? 'is-profit' : 'is-paused') : 'is-live'}`;
+            pill.textContent = r.paused ? 'AUTO-PAUSED' : 'LIVE SYNC · 0ms';
+        }
+
+        const shieldEl = document.getElementById('mh-risk-shield-state');
+        if (shieldEl) {
+            shieldEl.textContent = r.status === 'ARMED' ? 'ARMED' : (r.status === 'PROFIT_LOCKED' ? 'PROFIT LOCKED' : 'PAUSED');
+            shieldEl.className = `mh-risk-val ${r.paused ? (r.profitLockTriggered && !r.maxLossTriggered ? 'is-cyan' : 'is-neg') : 'is-pos'}`;
+        }
+
+        const pnlEl = document.getElementById('mh-risk-daily-pnl');
+        if (pnlEl) {
+            pnlEl.textContent = fmtSignedInr(r.netPnl);
+            pnlEl.className = `mh-risk-val ${r.netPnl > 0 ? 'is-pos' : (r.netPnl < 0 ? 'is-neg' : '')}`;
+        }
+
+        const lossEl = document.getElementById('mh-risk-loss-used');
+        if (lossEl) {
+            lossEl.textContent = `₹${r.totalLoss.toLocaleString('en-IN')} / ₹${r.config.dailyMaxLoss.toLocaleString('en-IN')} (${r.lossUsedPct}%)`;
+        }
+        const barFill = document.getElementById('mh-risk-bar-fill');
+        if (barFill) {
+            barFill.style.width = `${r.lossUsedPct}%`;
+            barFill.className = `mh-risk-bar-fill ${r.lossUsedPct >= 85 ? 'is-danger' : (r.lossUsedPct >= 50 ? 'is-warn' : 'is-ok')}`;
+        }
+
+        const streakEl = document.getElementById('mh-risk-streak');
+        if (streakEl) {
+            streakEl.textContent = `${r.consecutiveSL} / ${r.config.maxConsecutiveSL}`;
+            streakEl.className = `mh-risk-val ${r.consecutiveSL >= r.config.maxConsecutiveSL ? 'is-neg' : (r.consecutiveSL > 0 ? 'is-warn' : '')}`;
+        }
+    }
+
+    function getVisibleRows() {
+        const eng = getEngine();
+        if (!eng) return [];
+        const base = state.activeView === 'special_msg' ? state.specialMsgs : state.signals;
+        const filtered = state.segmentFilter === 'ALL'
+            ? base
+            : base.filter(s => s.segment === state.segmentFilter);
+        return eng.sortMasterRows(filtered);
+    }
+
+    function patchRowDom(sig, prevLtp) {
+        const tr = document.querySelector(`#mh-table-tbody tr[data-mh-id="${CSS.escape(sig.id)}"]`);
+        if (!tr) return;
+        const ltpEl = tr.querySelector('[data-f="ltp"]');
+        if (ltpEl) {
+            const nextTxt = `₹${fmtNum(sig.liveLtp, 2)}`;
+            if (ltpEl.textContent !== nextTxt) {
+                ltpEl.textContent = nextTxt;
+                if (prevLtp > 0 && Math.abs(sig.liveLtp - prevLtp) > 0.005) {
+                    const cls = sig.liveLtp > prevLtp ? 'mh-flash-up' : 'mh-flash-down';
+                    ltpEl.classList.remove('mh-flash-up', 'mh-flash-down');
+                    requestAnimationFrame(() => ltpEl.classList.add(cls));
+                }
+            }
+        }
+        const pnlEl = tr.querySelector('[data-f="pnl"]');
+        if (pnlEl) {
+            pnlEl.textContent = fmtSignedInr(sig.pnl);
+            pnlEl.className = `mh-num ${sig.pnl > 0 ? 'is-pos' : (sig.pnl < 0 ? 'is-neg' : '')}`;
+        }
+        const chgEl = tr.querySelector('[data-f="chg"]');
+        if (chgEl) {
+            chgEl.textContent = `${sig.changePct > 0 ? '+' : ''}${Number(sig.changePct || 0).toFixed(2)}%`;
+            chgEl.className = `mh-num ${sig.changePct > 0 ? 'is-pos' : (sig.changePct < 0 ? 'is-neg' : '')}`;
+        }
+        const resEl = tr.querySelector('[data-f="res"]');
+        if (resEl) {
+            resEl.textContent = sig.resultText || 'OPEN';
+            resEl.className = `mh-res-badge ${(sig.status === 'TGT_2_HIT' || sig.status === 'TGT_1_HIT') ? 'is-win' : (sig.status === 'SL_HIT' ? 'is-loss' : 'is-open')}`;
+        }
+    }
+
+    function renderCounts() {
+        const base = state.activeView === 'special_msg' ? state.specialMsgs : state.signals;
+        const set = (id, v) => { const el = document.getElementById(id); if (el) el.textContent = String(v); };
+        set('mh-cnt-live', state.signals.length);
+        set('mh-cnt-msg', state.specialMsgs.length);
+        set('mh-cnt-all', base.length);
+        set('mh-cnt-index', base.filter(s => s.segment === 'INDEX').length);
+        set('mh-cnt-mcx', base.filter(s => s.segment === 'MCX').length);
+        set('mh-cnt-equity', base.filter(s => s.segment === 'EQUITY').length);
+    }
+
+    function renderTable() {
+        const tbody = document.getElementById('mh-table-tbody');
+        if (!tbody) return;
+        renderCounts();
+        const rows = getVisibleRows();
+        const countBadge = document.getElementById('mh-table-count');
+        if (countBadge) countBadge.textContent = `${rows.length} ${state.activeView === 'special_msg' ? 'Msgs' : 'Signals'}`;
+
+        if (rows.length === 0) {
+            tbody.innerHTML = `<tr><td colspan="16" class="mh-empty-row">No qualifying signals yet. Active gates: <strong>INDEX &gt; 75%</strong> · <strong>MCX ≥ 85%</strong> · <strong>EQUITY ≥ 85%</strong>. Instant 0ms sync with audio alerts &amp; Daily Risk Guard protection.</td></tr>`;
+            return;
+        }
+
+        const now = Date.now();
+        tbody.innerHTML = rows.map(sig => {
+            const sideCls = sig.optionType === 'PE' ? 'is-pe' : 'is-ce';
+            const segCls = sig.segment === 'INDEX' ? 'is-index' : (sig.segment === 'MCX' ? 'is-mcx' : 'is-equity');
+            const resCls = (sig.status === 'TGT_2_HIT' || sig.status === 'TGT_1_HIT') ? 'is-win' : (sig.status === 'SL_HIT' ? 'is-loss' : 'is-open');
+            const pnlCls = sig.pnl > 0 ? 'is-pos' : (sig.pnl < 0 ? 'is-neg' : '');
+            const chgCls = sig.changePct > 0 ? 'is-pos' : (sig.changePct < 0 ? 'is-neg' : '');
+            const isNew = Boolean((sig.newUntilMs || state.newSignalTimestamps.get(sig.id) || 0) > now);
+            const rowCls = [sig.pinned ? 'is-pinned' : '', isNew ? 'mh-row-new' : ''].filter(Boolean).join(' ');
+
+            return `
+                <tr data-mh-id="${esc(sig.id)}" class="${rowCls}">
+                    <td class="mh-num">${esc(sig.dateStr || '--')}</td>
+                    <td class="mh-num">${esc(sig.timeStr || '--')}</td>
+                    <td><span class="mh-side-pill ${sideCls}">${esc(sig.optionType === 'PE' ? 'PUT (PE)' : 'CALL (CE)')}</span></td>
+                    <td class="mh-sym-cell">
+                        <span class="mh-seg-badge ${segCls}">${esc(sig.segment)}</span>
+                        <strong>${esc(sig.symbol)}</strong>
+                        ${isNew ? '<span class="mh-new-badge">NEW</span>' : ''}
+                    </td>
+                    <td class="mh-num">${esc(sig.expiryTag || '--')}</td>
+                    <td class="mh-num">${esc(sig.strike || '--')}</td>
+                    <td class="mh-num">${esc(sig.lotSize || '--')}</td>
+                    <td class="mh-chk-cell">
+                        <input type="checkbox" class="mh-pin-chk" data-mh-pin="${esc(sig.id)}" ${sig.pinned ? 'checked' : ''} aria-label="Pin ${esc(sig.symbol)} ${esc(sig.strike)} ${esc(sig.optionType)}">
+                    </td>
+                    <td class="mh-num">₹${fmtNum(sig.entry, 2)}</td>
+                    <td class="mh-num" data-f="ltp">₹${fmtNum(sig.liveLtp, 2)}</td>
+                    <td class="mh-num ${pnlCls}" data-f="pnl">${fmtSignedInr(sig.pnl)}</td>
+                    <td class="mh-num is-t1">₹${fmtNum(sig.target1, 2)}</td>
+                    <td class="mh-num is-t2">₹${fmtNum(sig.target2, 2)}</td>
+                    <td class="mh-num is-sl">₹${fmtNum(sig.sl, 2)}</td>
+                    <td><span class="mh-res-badge ${resCls}" data-f="res">${esc(sig.resultText || 'OPEN')}</span></td>
+                    <td class="mh-num mh-chg-del-cell">
+                        <span class="${chgCls}" data-f="chg">${sig.changePct > 0 ? '+' : ''}${Number(sig.changePct || 0).toFixed(2)}%</span>
+                        <button type="button" class="mh-del-row-btn" data-mh-del="${esc(sig.id)}" title="Delete row permanently across devices" aria-label="Delete ${esc(sig.symbol)} row">
+                            <i class="fa-solid fa-xmark" aria-hidden="true"></i>
+                        </button>
+                    </td>
+                </tr>
+            `;
+        }).join('');
+    }
+
+    function renderAll() {
+        renderRiskPanel();
+        renderTable();
+    }
+
+    // ---------------------------------------------------------------------
+    // Tab Navigation & Event Wiring
+    // ---------------------------------------------------------------------
+    function openMasterHubTab() {
+        document.querySelectorAll('.nav-btn').forEach(b => b.classList.remove('active'));
+        document.getElementById('tab-master-hub')?.classList.add('active');
+        document.querySelectorAll('#main-app div[id$="-tab-content"], #main-app section[id$="-tab-content"]').forEach(el => {
+            el.classList.add('hidden');
+        });
+        document.getElementById('master-hub-tab-content')?.classList.remove('hidden');
+        const wsTitle = document.getElementById('workspace-title');
+        if (wsTitle) wsTitle.textContent = 'Master Super-AI Command Hub';
+        syncFromExistingSources();
+        renderAll();
+    }
+
+    function wireEvents() {
+        document.getElementById('tab-master-hub')?.addEventListener('click', openMasterHubTab);
+
+        // Hide Master Hub pane when switching to any other sidebar tab
+        document.addEventListener('click', ev => {
+            const navBtn = ev.target.closest('.nav-btn');
+            if (navBtn && navBtn.id && navBtn.id !== 'tab-master-hub') {
+                document.getElementById('master-hub-tab-content')?.classList.add('hidden');
+                document.getElementById('tab-master-hub')?.classList.remove('active');
+            }
+        });
+
+        // Sound test & mute toggle (top bar + hub header)
+        const triggerTestSound = () => {
+            RfMasterAudio.testSound();
+        };
+        document.getElementById('topbar-test-sound-btn')?.addEventListener('click', triggerTestSound);
+        document.getElementById('mh-test-sound-btn')?.addEventListener('click', triggerTestSound);
+        document.getElementById('mh-sound-toggle-btn')?.addEventListener('click', () => {
+            document.getElementById('topbar-sound-toggle')?.click();
+            setTimeout(syncSoundButtonsUi, 40);
+        });
+        window.addEventListener('rf:sound-changed', syncSoundButtonsUi);
+
+        // Risk Guard controls
+        document.getElementById('mh-risk-save-btn')?.addEventListener('click', saveRiskLimitsFromUi);
+        document.getElementById('mh-risk-override-btn')?.addEventListener('click', overrideAndResetRiskLock);
+        document.getElementById('mh-banner-override-btn')?.addEventListener('click', overrideAndResetRiskLock);
+        document.getElementById('mh-clear-all-btn')?.addEventListener('click', clearAllSignals);
+
+        // View tabs (MASTER LIVE SIGNALS vs SPECIAL MSG)
+        document.getElementById('mh-view-tabs')?.addEventListener('click', ev => {
+            const btn = ev.target.closest('button[data-mh-view]');
+            if (!btn) return;
+            state.activeView = btn.dataset.mhView || 'live';
+            document.querySelectorAll('#mh-view-tabs button[data-mh-view]').forEach(b => b.classList.toggle('active', b === btn));
+            renderTable();
+        });
+
+        // Segment filter pills
+        document.getElementById('mh-segment-filters')?.addEventListener('click', ev => {
+            const btn = ev.target.closest('button[data-mh-seg]');
+            if (!btn) return;
+            state.segmentFilter = btn.dataset.mhSeg || 'ALL';
+            document.querySelectorAll('#mh-segment-filters button[data-mh-seg]').forEach(b => b.classList.toggle('active', b === btn));
+            renderTable();
+        });
+
+        // Table pin & delete delegation
+        document.getElementById('mh-table-tbody')?.addEventListener('change', ev => {
+            const chk = ev.target.closest('input[data-mh-pin]');
+            if (chk) togglePin(chk.dataset.mhPin);
+        });
+        document.getElementById('mh-table-tbody')?.addEventListener('click', ev => {
+            const del = ev.target.closest('button[data-mh-del]');
+            if (del) deleteRow(del.dataset.mhDel);
+        });
+
+        // Real-time custom event hook for 0ms dispatch from any segment
+        window.addEventListener('rf:master-signal', ev => {
+            if (ev && ev.detail) onHubSignalUpdate(ev.detail, { isBrandNew: true, silent: false });
+        });
+    }
+
+    function init() {
+        loadLocal();
+        wireEvents();
+        syncFromExistingSources();
+        state.hydrated = true;
+        renderAll();
+
+        if (!state.ltpTimer) {
+            state.ltpTimer = setInterval(() => {
+                pollLiveLtps();
+                subscribeCloud();
+            }, LTP_POLL_MS);
+        }
+        setTimeout(subscribeCloud, 1800);
+    }
+
+    window.RfMasterHub = {
+        openTab: openMasterHubTab,
+        upsertSignal: upsertMasterSignal,
+        onHubSignalUpdate,
+        isNewSignalsPaused,
+        shouldBlockNewSignal,
+        getRiskEvaluation,
+        overrideAndResetRiskLock,
+        deleteRow,
+        clearAllSignals,
+        getSignals: () => [...state.signals],
+        getSpecialMsgs: () => [...state.specialMsgs],
+        audio: RfMasterAudio
+    };
+
+    if (document.readyState === 'loading') {
+        document.addEventListener('DOMContentLoaded', init);
+    } else {
+        setTimeout(init, 60);
+    }
+})();

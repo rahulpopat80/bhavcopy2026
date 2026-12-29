@@ -1,0 +1,425 @@
+// =========================================================================
+// Rahul Finance — Master Super-AI Command Hub Engine
+// Pure UMD module: works in browser (window.MasterHubEngine) & Node tests.
+// Handles:
+//   1. Segment classification (INDEX, MCX, EQUITY) & strict probability gates
+//      - INDEX  (NIFTY, BANKNIFTY, SENSEX):  Probability % >  75%
+//      - MCX    (GOLDM, SILVERM):            Probability % >= 85%
+//      - EQUITY (NSE F&O Stocks):            Probability % >= 85%
+//   2. Unified 16-column normalization, P/L & % change math, pin-first sorting
+//   3. Cross-device Tombstone + Clear-All anti-resurrection guards
+//   4. Daily Max Loss Auto-Stop & Consecutive SL Kill-Switch Engine
+// =========================================================================
+(function (root, factory) {
+    if (typeof module === 'object' && module.exports) {
+        module.exports = factory();
+    } else {
+        root.MasterHubEngine = factory();
+    }
+})(typeof globalThis !== 'undefined' ? globalThis : this, function () {
+    'use strict';
+
+    const IST_OFFSET_MS = 5.5 * 3600 * 1000;
+    const MONTHS_SHORT = ['JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN', 'JUL', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC'];
+
+    const DEFAULT_RISK_CONFIG = Object.freeze({
+        dailyMaxLoss: 5000,
+        dailyProfitLock: 15000,
+        maxConsecutiveSL: 3,
+        overrideDateKey: '',
+        overrideResetAt: 0
+    });
+
+    const INDEX_SYMBOLS = new Set(['NIFTY', 'NIFTY50', 'NIFTY 50', '^NSEI', 'BANKNIFTY', 'BANK NIFTY', '^NSEBANK', 'SENSEX', '^BSESN', 'FINNIFTY', 'MIDCPNIFTY']);
+    const MCX_SYMBOLS = new Set(['GOLDM', 'GOLDMINI', 'GOLD MINI', 'GOLDM_INR', 'GOLD', 'GOLD_INR', 'SILVERM', 'SILVERMINI', 'SILVER MINI', 'SILVERM_INR', 'SILVER', 'SILVER_INR']);
+
+    function round2(v) {
+        const n = Number(v);
+        if (!Number.isFinite(n)) return 0;
+        return Math.round((n + Number.EPSILON) * 100) / 100;
+    }
+
+    function parseNum(v) {
+        if (typeof v === 'number') return Number.isFinite(v) ? v : 0;
+        const cleaned = String(v ?? '').replace(/[^0-9.-]/g, '');
+        if (!cleaned) return 0;
+        const n = Number(cleaned);
+        return Number.isFinite(n) ? n : 0;
+    }
+
+    function getIstParts(epochMs) {
+        const ms = Number(epochMs);
+        const safeMs = Number.isFinite(ms) && ms > 0 ? ms : Date.now();
+        const d = new Date(safeMs + IST_OFFSET_MS);
+        const yyyy = d.getUTCFullYear();
+        const mm = String(d.getUTCMonth() + 1).padStart(2, '0');
+        const dd = String(d.getUTCDate()).padStart(2, '0');
+        const h24 = d.getUTCHours();
+        const min = String(d.getUTCMinutes()).padStart(2, '0');
+        const ampm = h24 >= 12 ? 'PM' : 'AM';
+        const h12 = String(h24 % 12 || 12).padStart(2, '0');
+        return {
+            dateKey: `${yyyy}-${mm}-${dd}`,
+            dateShort: `${dd} ${MONTHS_SHORT[d.getUTCMonth()]}`,
+            time12: `${h12}:${min} ${ampm}`
+        };
+    }
+
+    function getIstDateKey(epochMs) {
+        return getIstParts(epochMs).dateKey;
+    }
+
+    function normalizeSymbol(raw) {
+        const s = String(raw || '').trim().toUpperCase();
+        if (!s) return '';
+        if (s === '^NSEI' || s === 'NIFTY 50' || s === 'NIFTY50') return 'NIFTY';
+        if (s === '^NSEBANK' || s === 'BANK NIFTY') return 'BANKNIFTY';
+        if (s === '^BSESN') return 'SENSEX';
+        if (s === 'GOLDM_INR' || s === 'GOLD MINI' || s === 'GOLDMINI') return 'GOLDM';
+        if (s === 'SILVERM_INR' || s === 'SILVER MINI' || s === 'SILVERMINI') return 'SILVERM';
+        if (s === 'GOLD_INR') return 'GOLD';
+        if (s === 'SILVER_INR') return 'SILVER';
+        return s.replace(/\.NS$/i, '').replace(/\.BO$/i, '');
+    }
+
+    function classifySegment(record) {
+        if (!record || typeof record !== 'object') return 'EQUITY';
+        const segExplicit = String(record.segment || '').trim().toUpperCase();
+        if (segExplicit === 'INDEX' || segExplicit === 'MCX' || segExplicit === 'EQUITY') return segExplicit;
+
+        const modRaw = String(record.module || record.moduleLabel || record.moduleId || '').toUpperCase();
+        const symRaw = String(record.symbol || record.script || '').toUpperCase();
+        const sym = normalizeSymbol(symRaw);
+
+        if (modRaw.includes('SPECIAL INDEX') || INDEX_SYMBOLS.has(sym) || INDEX_SYMBOLS.has(symRaw)) return 'INDEX';
+        if (modRaw.includes('SPECIAL MCX') || MCX_SYMBOLS.has(sym) || MCX_SYMBOLS.has(symRaw) || modRaw === 'MCX') return 'MCX';
+        if (modRaw.includes('SPECIAL EQUITY') || modRaw.includes('EQUITY')) return 'EQUITY';
+        return 'EQUITY';
+    }
+
+    /**
+     * Strict probability gates per segment:
+     *   INDEX  (NIFTY, BANKNIFTY, SENSEX):  probability >  75%
+     *   MCX    (GOLDM, SILVERM):            probability >= 85%
+     *   EQUITY (NSE F&O Stocks):            probability >= 85%
+     */
+    function getSegmentMinRule(segment) {
+        if (segment === 'INDEX') return { operator: '>', threshold: 75, label: '> 75%' };
+        if (segment === 'MCX') return { operator: '>=', threshold: 85, label: '≥ 85%' };
+        return { operator: '>=', threshold: 85, label: '≥ 85%' };
+    }
+
+    function passesSegmentGate(record) {
+        const seg = classifySegment(record);
+        const rawProb = record.chancePct ?? record.probability ?? record.confidence ?? record.score ?? 0;
+        const prob = parseNum(rawProb);
+        if (!Number.isFinite(prob) || prob <= 0) return false;
+        if (seg === 'INDEX') return prob > 75;
+        if (seg === 'MCX') return prob >= 85;
+        return prob >= 85;
+    }
+
+    function normalizeOptionType(raw) {
+        const s = String(raw || '').trim().toUpperCase();
+        if (s.includes('PE') || s.includes('PUT') || s === 'SELL') return 'PE';
+        return 'CE';
+    }
+
+    function normalizeStatus(rawStatus, rawResultText) {
+        const st = String(rawStatus || '').trim().toUpperCase();
+        const rt = String(rawResultText || '').trim().toUpperCase();
+        if (st === 'TGT_2_HIT' || st === 'TGT2_HIT' || rt.includes('TGT 2') || rt.includes('TGT-2') || rt.includes('TARGET 2')) return 'TGT_2_HIT';
+        if (st === 'TGT_1_HIT' || st === 'TGT1_HIT' || rt.includes('TGT 1') || rt.includes('TGT-1') || rt.includes('TARGET 1')) return 'TGT_1_HIT';
+        if (st === 'SL_HIT' || st === 'STOPLOSS' || rt.includes('SL HIT') || rt.includes('STOP LOSS')) return 'SL_HIT';
+        return 'OPEN';
+    }
+
+    function statusToResultText(status) {
+        if (status === 'TGT_2_HIT') return 'TGT 2 HIT';
+        if (status === 'TGT_1_HIT') return 'TGT 1 HIT';
+        if (status === 'SL_HIT') return 'SL HIT';
+        return 'OPEN';
+    }
+
+    function computePnlAndChange(entry, liveLtp, lotSize) {
+        const e = parseNum(entry);
+        const l = parseNum(liveLtp);
+        const qty = Math.max(1, Math.round(parseNum(lotSize) || 1));
+        if (!(e > 0) || !(l > 0)) return { pnl: 0, changePct: 0 };
+        const pts = l - e;
+        return {
+            pnl: Math.round(pts * qty),
+            changePct: round2((pts / e) * 100)
+        };
+    }
+
+    function buildDedupKey(rec) {
+        const seg = classifySegment(rec);
+        const sym = normalizeSymbol(rec.symbol || rec.script);
+        const side = normalizeOptionType(rec.optionType || rec.side || rec.callPut);
+        const strike = String(rec.strike ?? '--').trim().toUpperCase() || '--';
+        const exp = String(rec.expiryTag || rec.expiry || '--').trim().toUpperCase() || '--';
+        const entryBucket = round2(parseNum(rec.entry)).toFixed(1);
+        return `${seg}|${sym}|${side}|${strike}|${exp}|${entryBucket}`;
+    }
+
+    function normalizeMasterSignal(raw) {
+        if (!raw || typeof raw !== 'object') return null;
+        const symbol = normalizeSymbol(raw.symbol || raw.script);
+        if (!symbol) return null;
+        const segment = classifySegment({ ...raw, symbol });
+        const optionType = normalizeOptionType(raw.optionType || raw.side || raw.callPut);
+        const entry = round2(parseNum(raw.entry));
+        if (!(entry > 0)) return null;
+        const liveLtpRaw = parseNum(raw.liveLtp || raw.ltp || entry);
+        const liveLtp = liveLtpRaw > 0 ? round2(liveLtpRaw) : entry;
+        const lotSize = Math.max(1, Math.round(parseNum(raw.lotSize || raw.lot) || 1));
+        const target1 = round2(parseNum(raw.target1 || raw.t1));
+        const target2 = round2(parseNum(raw.target2 || raw.t2));
+        const sl = round2(parseNum(raw.sl || raw.stopLoss));
+        const chancePct = round2(parseNum(raw.chancePct ?? raw.probability ?? raw.confidence ?? 0));
+        const status = normalizeStatus(raw.status, raw.resultText || raw.result);
+        const tsRaw = Number(raw.timestampMs || raw.createdMs || raw.updatedAt || 0);
+        const timestampMs = Number.isFinite(tsRaw) && tsRaw > 0 ? tsRaw : Date.now();
+        const ist = getIstParts(timestampMs);
+        const calc = computePnlAndChange(entry, liveLtp, lotSize);
+        const dedupKey = buildDedupKey({
+            segment,
+            symbol,
+            optionType,
+            strike: raw.strike,
+            expiryTag: raw.expiryTag || raw.expiry,
+            entry
+        });
+        const id = String(raw.id || `mh_${dedupKey.replace(/[^A-Z0-9_|.-]/g, '')}_${ist.dateKey}`);
+
+        return {
+            id,
+            dedupKey,
+            segment,
+            moduleLabel: String(raw.moduleLabel || raw.module || `SPECIAL ${segment}`).toUpperCase(),
+            timestampMs,
+            dateKey: String(raw.dateKey || ist.dateKey),
+            dateStr: String(raw.dateStr || ist.dateShort),
+            timeStr: String(raw.timeStr || ist.time12),
+            optionType,
+            symbol,
+            expiry: String(raw.expiry || ''),
+            expiryTag: String(raw.expiryTag || raw.expiry || '--'),
+            strike: raw.strike !== undefined && raw.strike !== null && raw.strike !== '' ? String(raw.strike) : '--',
+            lotSize,
+            pinned: Boolean(raw.pinned || raw.locked),
+            entry,
+            liveLtp,
+            pnl: calc.pnl,
+            target1,
+            target2,
+            sl,
+            status,
+            resultText: statusToResultText(status),
+            changePct: calc.changePct,
+            chancePct,
+            settledAtMs: Number(raw.settledAtMs || (status === 'TGT_2_HIT' || status === 'SL_HIT' ? timestampMs : 0)) || 0,
+            newUntilMs: Number(raw.newUntilMs || 0) || 0
+        };
+    }
+
+    function reconcileMasterStatus(sig, liveLtp) {
+        const ltp = round2(parseNum(liveLtp));
+        if (!(ltp > 0)) return sig;
+        const entry = parseNum(sig.entry);
+        const t1 = parseNum(sig.target1);
+        const t2 = parseNum(sig.target2);
+        const sl = parseNum(sig.sl);
+        let status = normalizeStatus(sig.status, sig.resultText);
+        let settledAtMs = Number(sig.settledAtMs || 0);
+
+        if (status !== 'TGT_2_HIT' && status !== 'SL_HIT') {
+            if (t2 > 0 && ltp >= t2) {
+                status = 'TGT_2_HIT';
+                settledAtMs = Date.now();
+            } else if (sl > 0 && ltp <= sl) {
+                status = 'SL_HIT';
+                settledAtMs = Date.now();
+            } else if (t1 > 0 && ltp >= t1) {
+                status = 'TGT_1_HIT';
+            }
+        }
+        const calc = computePnlAndChange(entry, ltp, sig.lotSize);
+        return {
+            ...sig,
+            liveLtp: ltp,
+            status,
+            resultText: statusToResultText(status),
+            pnl: calc.pnl,
+            changePct: calc.changePct,
+            settledAtMs
+        };
+    }
+
+    function sortMasterRows(rows) {
+        return (Array.isArray(rows) ? [...rows] : []).sort((a, b) => {
+            const pa = a && a.pinned ? 1 : 0;
+            const pb = b && b.pinned ? 1 : 0;
+            if (pa !== pb) return pb - pa;
+            return (Number(b?.timestampMs) || 0) - (Number(a?.timestampMs) || 0);
+        });
+    }
+
+    function isTombstoned(sig, tombstones, clearedBeforeMs) {
+        if (!sig) return true;
+        const clearTs = Number(clearedBeforeMs) || 0;
+        if (clearTs > 0 && (Number(sig.timestampMs) || 0) <= clearTs) return true;
+        if (tombstones && typeof tombstones === 'object') {
+            if (tombstones[sig.id]) return true;
+            if (sig.dedupKey && tombstones[sig.dedupKey]) return true;
+        }
+        return false;
+    }
+
+    function sanitizeRiskConfig(raw) {
+        const src = raw && typeof raw === 'object' ? raw : {};
+        const maxLossRaw = parseNum(src.dailyMaxLoss);
+        const profitLockRaw = parseNum(src.dailyProfitLock);
+        const consecRaw = Math.round(parseNum(src.maxConsecutiveSL));
+        return {
+            dailyMaxLoss: maxLossRaw > 0 ? Math.round(maxLossRaw) : DEFAULT_RISK_CONFIG.dailyMaxLoss,
+            dailyProfitLock: profitLockRaw >= 0 ? Math.round(profitLockRaw) : DEFAULT_RISK_CONFIG.dailyProfitLock,
+            maxConsecutiveSL: consecRaw >= 1 ? consecRaw : DEFAULT_RISK_CONFIG.maxConsecutiveSL,
+            overrideDateKey: String(src.overrideDateKey || ''),
+            overrideResetAt: Number(src.overrideResetAt) || 0
+        };
+    }
+
+    /**
+     * Evaluate the Daily Risk Guard (Capital Protection Shield).
+     * Sums realized + unrealized P/L (Lot Size * Points) across active/checked/settled
+     * trades for the current IST trading date (after any manual override today).
+     */
+    function evaluateDailyRisk(signals, rawConfig, nowMs = Date.now()) {
+        const cfg = sanitizeRiskConfig(rawConfig);
+        const todayKey = getIstDateKey(nowMs);
+        const resetAt = cfg.overrideDateKey === todayKey ? cfg.overrideResetAt : 0;
+
+        const list = Array.isArray(signals) ? signals : [];
+        let netPnl = 0;
+        let realizedPnl = 0;
+        let unrealizedPnl = 0;
+        let activeCount = 0;
+        let winsToday = 0;
+        let lossesToday = 0;
+
+        const settledForStreak = [];
+
+        for (const s of list) {
+            if (!s) continue;
+            const dateKey = s.dateKey || getIstDateKey(s.timestampMs || nowMs);
+            if (dateKey !== todayKey) continue;
+
+            const status = normalizeStatus(s.status, s.resultText);
+            const isActive = status === 'OPEN' || status === 'TGT_1_HIT';
+            const isSettled = status === 'TGT_2_HIT' || status === 'SL_HIT';
+            const eventTs = isSettled ? (Number(s.settledAtMs) || Number(s.timestampMs) || 0) : (Number(s.timestampMs) || 0);
+
+            // After a manual Override & Reset today, only count trades created/settled after overrideResetAt
+            if (resetAt > 0 && eventTs <= resetAt) continue;
+
+            // Count checked/pinned trades, active trades, and today's settled trades
+            const included = Boolean(s.pinned || isActive || isSettled);
+            if (!included) continue;
+
+            const pnl = Number.isFinite(Number(s.pnl))
+                ? Math.round(Number(s.pnl))
+                : computePnlAndChange(s.entry, s.liveLtp, s.lotSize).pnl;
+
+            netPnl += pnl;
+            if (isActive) {
+                unrealizedPnl += pnl;
+                activeCount += 1;
+            } else if (isSettled) {
+                realizedPnl += pnl;
+                settledForStreak.push({ status, ts: eventTs });
+                if (status === 'TGT_2_HIT') winsToday += 1;
+                else if (status === 'SL_HIT') lossesToday += 1;
+            }
+            if (status === 'TGT_1_HIT') {
+                winsToday += 1;
+                settledForStreak.push({ status, ts: Number(s.timestampMs) || 0 });
+            }
+        }
+
+        // Compute consecutive SLs from most recent settled events
+        settledForStreak.sort((a, b) => a.ts - b.ts);
+        let consecutiveSL = 0;
+        for (let i = settledForStreak.length - 1; i >= 0; i--) {
+            if (settledForStreak[i].status === 'SL_HIT') consecutiveSL += 1;
+            else break;
+        }
+
+        const totalLoss = netPnl < 0 ? Math.abs(netPnl) : 0;
+        const lossUsedPct = cfg.dailyMaxLoss > 0 ? Math.min(100, Math.round((totalLoss / cfg.dailyMaxLoss) * 100)) : 0;
+
+        const maxLossTriggered = cfg.dailyMaxLoss > 0 && totalLoss >= cfg.dailyMaxLoss;
+        const consecutiveSlTriggered = cfg.maxConsecutiveSL > 0 && consecutiveSL >= cfg.maxConsecutiveSL;
+        const profitLockTriggered = cfg.dailyProfitLock > 0 && netPnl >= cfg.dailyProfitLock;
+
+        let status = 'ARMED';
+        let reason = '';
+        let paused = false;
+
+        if (maxLossTriggered) {
+            status = 'MAX_LOSS_STOP';
+            reason = 'DAILY MAX LOSS LIMIT REACHED — NEW SIGNALS AUTO-PAUSED FOR TODAY';
+            paused = true;
+        } else if (consecutiveSlTriggered) {
+            status = 'CONSEC_SL_STOP';
+            reason = `MAX CONSECUTIVE STOP-LOSSES (${consecutiveSL}/${cfg.maxConsecutiveSL}) REACHED — NEW SIGNALS AUTO-PAUSED FOR TODAY`;
+            paused = true;
+        } else if (profitLockTriggered) {
+            status = 'PROFIT_LOCKED';
+            reason = `DAILY PROFIT LOCK TARGET (₹${cfg.dailyProfitLock.toLocaleString('en-IN')}) REACHED — GREEN DAY LOCKED`;
+            paused = true;
+        }
+
+        return {
+            todayKey,
+            config: cfg,
+            netPnl: Math.round(netPnl),
+            realizedPnl: Math.round(realizedPnl),
+            unrealizedPnl: Math.round(unrealizedPnl),
+            totalLoss: Math.round(totalLoss),
+            lossUsedPct,
+            activeCount,
+            winsToday,
+            lossesToday,
+            consecutiveSL,
+            maxLossTriggered,
+            consecutiveSlTriggered,
+            profitLockTriggered,
+            paused,
+            status,
+            reason
+        };
+    }
+
+    return {
+        DEFAULT_RISK_CONFIG,
+        getIstParts,
+        getIstDateKey,
+        normalizeSymbol,
+        classifySegment,
+        getSegmentMinRule,
+        passesSegmentGate,
+        normalizeOptionType,
+        normalizeStatus,
+        statusToResultText,
+        computePnlAndChange,
+        buildDedupKey,
+        normalizeMasterSignal,
+        reconcileMasterStatus,
+        sortMasterRows,
+        isTombstoned,
+        sanitizeRiskConfig,
+        evaluateDailyRisk
+    };
+});

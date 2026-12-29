@@ -4,9 +4,9 @@
 // read-only market API snapshots for genuine offline viewing, and supports
 // Periodic Background Sync / Background Sync when online.
 // =========================================================================
-const SHELL_CACHE = 'rahul-finance-shell-v104-20261228seq4';
-const API_CACHE = 'rahul-finance-api-v104-20261228seq4';
-const ASSET_CACHE = 'rahul-finance-assets-v104-20261228seq4';
+const SHELL_CACHE = 'rahul-finance-shell-v106-20261228mh1';
+const API_CACHE = 'rahul-finance-api-v106-20261228mh1';
+const ASSET_CACHE = 'rahul-finance-assets-v106-20261228mh1';
 const ACTIVE_CACHES = [SHELL_CACHE, API_CACHE, ASSET_CACHE];
 
 const SHELL_ASSETS = [
@@ -24,6 +24,8 @@ const SHELL_ASSETS = [
   '/rf-push.js',
   '/demo-trading-engine.js',
   '/rf-demo-trading.js',
+  '/master-hub-engine.js',
+  '/rf-master-hub.js',
   '/special-equity-engine.js',
   '/rf-special-equity.js',
   '/rf-tradingview-charts.js',
