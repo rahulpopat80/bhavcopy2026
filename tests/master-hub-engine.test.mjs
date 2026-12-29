@@ -209,3 +209,19 @@ test('formatDurationLabel formats completion times and live LTP updates preserve
     assert.equal(updated.pnl, (6350 - 5600) * 5);
 });
 
+test('formatNarration returns combined SCRIPTNAME CE/PE EXPIRYDATE STRIKEPRICE label', () => {
+    assert.equal(
+        Engine.formatNarration({ symbol: 'ICICIBANK', optionType: 'CE', expiryTag: '29DEC2026', strike: '1630' }),
+        'ICICIBANK CE 29DEC2026 1630'
+    );
+    assert.equal(
+        Engine.formatNarration({ symbol: 'BANK NIFTY', optionType: 'PUT (PE)', expiryTag: '29dec2026', strike: 62700 }),
+        'BANKNIFTY PE 29DEC2026 62700'
+    );
+    assert.equal(
+        Engine.formatNarration({ symbol: 'SILVERM', optionType: 'CE', expiryTag: '--', strike: 149000 }),
+        'SILVERM CE 149000'
+    );
+    assert.equal(Engine.formatNarration(null), '--');
+});
+

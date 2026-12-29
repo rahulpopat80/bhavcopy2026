@@ -1066,7 +1066,7 @@
             const emptyMsg = state.activeView === 'contract_over'
                 ? 'No settled trades yet. <strong>TGT 2 HIT</strong>, <strong>SL HIT</strong>, and <strong>AUTO SQ-OFF</strong> entries move here automatically from <strong>MASTER LIVE SIGNALS</strong>.'
                 : 'No open qualifying signals right now. Active gates: <strong>INTRADAY (≥80%)</strong> · <strong>INDEX &gt; 75%</strong> · <strong>MCX ≥ 85%</strong> · <strong>EQUITY ≥ 85%</strong>.';
-            tbody.innerHTML = `<tr><td colspan="17" class="mh-empty-row">${emptyMsg}</td></tr>`;
+            tbody.innerHTML = `<tr><td colspan="18" class="mh-empty-row">${emptyMsg}</td></tr>`;
             return;
         }
 
@@ -1086,6 +1086,9 @@
                 : '';
             const agoText = (!isOver && eng) ? eng.formatMinAgoSuffix(sig.timestampMs, now) : '';
             const shortSide = sig.optionType === 'PE' ? 'PE' : 'CE';
+            const narration = (eng && typeof eng.formatNarration === 'function')
+                ? eng.formatNarration(sig)
+                : [sig.symbol, shortSide, sig.expiryTag !== '--' ? sig.expiryTag : '', sig.strike !== '--' ? sig.strike : ''].filter(Boolean).join(' ') || '--';
 
             return `
                 <tr data-mh-id="${esc(sig.id)}" class="${rowCls}" title="Double-click to open fullscreen strike chart (${esc(sig.symbol)} ${esc(sig.strike)} ${shortSide})">
@@ -1105,6 +1108,7 @@
                     </td>
                     <td class="mh-num">${esc(sig.expiryTag || '--')}</td>
                     <td class="mh-num">${esc(sig.strike || '--')}</td>
+                    <td class="mh-narration-cell" title="${esc(narration)}">${esc(narration)}</td>
                     <td class="mh-num">${esc(sig.lotSize || '--')}</td>
                     <td class="mh-chk-cell">
                         <input type="checkbox" class="mh-pin-chk" data-mh-pin="${esc(sig.id)}" ${sig.pinned ? 'checked' : ''} aria-label="Pin ${esc(sig.symbol)} ${esc(sig.strike)} ${shortSide}">

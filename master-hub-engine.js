@@ -156,6 +156,18 @@
         return s.replace(/\.NS$/i, '').replace(/\.BO$/i, '');
     }
 
+    function formatNarration(sig) {
+        if (!sig || typeof sig !== 'object') return '--';
+        const sym = normalizeSymbol(sig.symbol || sig.script);
+        const side = normalizeOptionType(sig.optionType || sig.side || sig.callPut);
+        const expRaw = String(sig.expiryTag || sig.expiry || '').trim().toUpperCase();
+        const exp = (expRaw && expRaw !== '--') ? expRaw : '';
+        const strikeRaw = (sig.strike !== undefined && sig.strike !== null) ? String(sig.strike).trim() : '';
+        const strike = (strikeRaw && strikeRaw !== '--') ? strikeRaw : '';
+        const parts = [sym, side, exp, strike].filter(Boolean);
+        return parts.length ? parts.join(' ') : '--';
+    }
+
     function classifySegment(record) {
         if (!record || typeof record !== 'object') return 'EQUITY';
         const segExplicit = String(record.segment || '').trim().toUpperCase();
@@ -593,6 +605,7 @@
         formatMinAgoSuffix,
         formatDurationLabel,
         normalizeSymbol,
+        formatNarration,
         classifySegment,
         getSegmentMinRule,
         passesSegmentGate,
