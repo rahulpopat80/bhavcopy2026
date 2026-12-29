@@ -2849,15 +2849,24 @@
         if (!force && (now - optBatchLastAt) < 195) return;
 
         const keySet = new Set();
+        const mhEng = global.MasterHubEngine;
+        const canPollRec = r => {
+            if (!r) return false;
+            if (!mhEng || typeof mhEng.isSegmentMarketOpen !== 'function') return true;
+            const seg = mhEng.classifySegment(r);
+            if (!mhEng.isSegmentMarketOpen(seg, now)) return false;
+            if (typeof mhEng.isContractExpired === 'function' && mhEng.isContractExpired(r.expiryTag, now)) return false;
+            return true;
+        };
         const collectSource = state.entries.slice(0, 60);
         for (const r of collectSource) {
-            if (!r) continue;
+            if (!canPollRec(r)) continue;
             keySet.add(getOptionBatchKey(r));
             if (keySet.size >= 60) break;
         }
         if (state.activeView === 'notifications' && keySet.size < 60) {
             for (const ev of state.notifEvents.slice(0, 40)) {
-                if (!ev) continue;
+                if (!canPollRec(ev)) continue;
                 keySet.add(getOptionBatchKey(ev));
                 if (keySet.size >= 60) break;
             }

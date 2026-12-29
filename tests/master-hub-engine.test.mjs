@@ -149,3 +149,27 @@ test('formatMinAgoSuffix returns clean human-readable Min Ago labels', () => {
     assert.equal(Engine.formatMinAgoSuffix(now - 26 * 3600 * 1000, now), '(1 D 2 H Ago)');
 });
 
+test('market-hours freeze guard and strict expiry matching block stale/mismatched LTP updates', () => {
+    // 2026-12-29 is Tuesday
+    const nseOpen = Date.UTC(2026, 11, 29, 5, 30, 0);   // 11:00 IST
+    const nseClosed = Date.UTC(2026, 11, 29, 10, 0, 0); // 15:30 IST
+    const mcxLate = Date.UTC(2026, 11, 29, 17, 59, 0);  // 23:29 IST
+    const mcxClosed = Date.UTC(2026, 11, 29, 18, 0, 0); // 23:30 IST
+    const sunday = Date.UTC(2026, 11, 27, 6, 0, 0);
+
+    assert.equal(Engine.isSegmentMarketOpen('INDEX', nseOpen), true);
+    assert.equal(Engine.isSegmentMarketOpen('EQUITY', nseOpen), true);
+    assert.equal(Engine.isSegmentMarketOpen('INDEX', nseClosed), false);
+    assert.equal(Engine.isSegmentMarketOpen('EQUITY', nseClosed), false);
+    assert.equal(Engine.isSegmentMarketOpen('MCX', mcxLate), true);
+    assert.equal(Engine.isSegmentMarketOpen('MCX', mcxClosed), false);
+    assert.equal(Engine.isSegmentMarketOpen('MCX', sunday), false);
+
+    // Strictly reject stamping 25JAN2027 chain price onto 29DEC2026 ICICI 1630 CE row
+    assert.equal(Engine.expiryTagToIso('29DEC2026'), '2026-12-29');
+    assert.equal(Engine.doesExpiryMatch('29DEC2026', '2027-01-25'), false);
+    assert.equal(Engine.doesExpiryMatch('25JAN2027', '2027-01-25'), true);
+    assert.equal(Engine.doesExpiryMatch('29DEC2026', ''), false);
+    assert.equal(Engine.isContractExpired('28DEC2026', nseOpen), true);
+    assert.equal(Engine.isContractExpired('29DEC2026', nseOpen), false);
+});

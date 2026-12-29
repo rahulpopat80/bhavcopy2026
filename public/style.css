@@ -15207,7 +15207,7 @@ body.light-mode .mh-view-btn.is-archive {
 
 /* Distinct P/L column background band in Master Command Hub */
 .mh-tbl thead th.mh-th-pnl,
-.mh-tbl thead th:nth-child(11) {
+.mh-tbl thead th:nth-child(12) {
     background: #1e3a8a;
     color: #dbeafe;
     border-left: 1px solid rgba(96, 165, 250, 0.45);
@@ -15226,7 +15226,7 @@ body.light-mode .mh-view-btn.is-archive {
     background: rgba(30, 64, 175, 0.38);
 }
 body.light-mode .mh-tbl thead th.mh-th-pnl,
-body.light-mode .mh-tbl thead th:nth-child(11) {
+body.light-mode .mh-tbl thead th:nth-child(12) {
     background: #bfdbfe;
     color: #1e3a8a;
     border-left: 1px solid #93c5fd;
@@ -15472,5 +15472,96 @@ body.light-mode .mh-intra-status.is-active {
     background: #d1fae5;
     border-color: #10b981;
     color: #065f46;
+}
+
+/* Dedicated TAB column & 4 Distinct High-Contrast Tab Badge Colors */
+.mh-tab-cell {
+    white-space: nowrap;
+}
+.mh-tab-cell .mh-intraday-badge {
+    margin-left: 3px;
+}
+.mh-side-cell {
+    white-space: nowrap;
+}
+.mh-seg-badge.is-index {
+    background: rgba(14, 165, 233, 0.22);
+    border-color: rgba(56, 189, 248, 0.8);
+    color: #7dd3fc;
+}
+.mh-seg-badge.is-mcx {
+    background: rgba(245, 158, 11, 0.22);
+    border-color: rgba(251, 191, 36, 0.85);
+    color: #fcd34d;
+}
+.mh-seg-badge.is-equity {
+    background: rgba(16, 185, 129, 0.22);
+    border-color: rgba(52, 211, 153, 0.8);
+    color: #6ee7b7;
+}
+.mh-intraday-badge {
+    background: rgba(192, 38, 211, 0.22);
+    border-color: rgba(232, 121, 249, 0.85);
+    color: #f0abfc;
+}
+.mh-seg-btn.is-index.active {
+    border-color: #38bdf8;
+    background: rgba(14, 165, 233, 0.22);
+    color: #7dd3fc;
+}
+.mh-seg-btn.is-mcx.active {
+    border-color: #fbbf24;
+    background: rgba(245, 158, 11, 0.22);
+    color: #fde68a;
+}
+.mh-seg-btn.is-equity.active {
+    border-color: #34d399;
+    background: rgba(16, 185, 129, 0.22);
+    color: #6ee7b7;
+}
+.mh-seg-btn.is-intraday.active {
+    border-color: #e879f9;
+    background: rgba(192, 38, 211, 0.22);
+    color: #f5d0fe;
+}
+.mh-status-pill.is-closed {
+    background: rgba(100, 116, 139, 0.25);
+    border: 1px solid rgba(148, 163, 184, 0.55);
+    color: #cbd5e1;
+}
+body.light-mode .mh-seg-badge.is-index {
+    background: #e0f2fe;
+    border-color: #0284c7;
+    color: #075985;
+}
+body.light-mode .mh-seg-badge.is-mcx {
+    background: #fef3c7;
+    border-color: #d97706;
+    color: #92400e;
+}
+body.light-mode .mh-seg-badge.is-equity {
+    background: #d1fae5;
+    border-color: #059669;
+    color: #065f46;
+}
+body.light-mode .mh-intraday-badge {
+    background: #fae8ff;
+    border-color: #c026d3;
+    color: #86198f;
+}
+body.light-mode .mh-seg-btn.is-equity.active {
+    background: #d1fae5;
+    border-color: #059669;
+    color: #065f46;
+}
+body.light-mode .mh-seg-btn.is-intraday.active {
+    background: #fae8ff;
+    border-color: #c026d3;
+    color: #86198f;
+}
+body.light-mode .mh-status-pill.is-closed {
+    background: #e2e8f0;
+    border-color: #94a3b8;
+    color: #334155;
 }
 

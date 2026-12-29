@@ -513,6 +513,8 @@
                 target2: norm.target2 > 0 ? norm.target2 : ex.target2,
                 sl: norm.sl > 0 ? norm.sl : ex.sl,
                 chancePct: Math.max(ex.chancePct, norm.chancePct),
+                isIntraday: Boolean(ex.isIntraday || norm.isIntraday),
+                tradeType: (ex.isIntraday || norm.isIntraday || String(ex.tradeType || '').toUpperCase() === 'INTRADAY' || String(norm.tradeType || '').toUpperCase() === 'INTRADAY') ? 'INTRADAY' : (ex.tradeType || norm.tradeType || ''),
                 pinned: Boolean(ex.pinned || state.pinnedKeys[ex.id] || state.pinnedKeys[ex.dedupKey]),
                 settledAtMs: Math.max(ex.settledAtMs || 0, norm.settledAtMs || 0)
             };
@@ -676,23 +678,31 @@
     // ---------------------------------------------------------------------
     // Sub-Second Live Option LTP Polling (Active trades keep tracking even when PAUSED!)
     // ---------------------------------------------------------------------
-    async function fetchChainCached(sym) {
+    async function fetchChainCached(sym, expiryIso = '') {
         const now = Date.now();
-        const cached = state.ocCache.get(sym);
+        const cacheKey = `${sym}::${expiryIso || 'NEAR'}`;
+        const cached = state.ocCache.get(cacheKey);
         if (cached && (now - cached.ts) < 750) return cached.data;
         try {
-            const res = await fetch(`/api/option-chain?symbol=${encodeURIComponent(sym)}&full=1`, { cache: 'no-store' });
+            const qs = new URLSearchParams({ symbol: sym, full: '1' });
+            if (expiryIso) qs.set('expiry', expiryIso);
+            const res = await fetch(`/api/option-chain?${qs.toString()}`, { cache: 'no-store' });
             if (!res.ok) return cached ? cached.data : null;
             const data = await res.json();
-            state.ocCache.set(sym, { ts: now, data });
+            state.ocCache.set(cacheKey, { ts: now, data });
             return data;
         } catch (_) {
             return cached ? cached.data : null;
         }
     }
 
-    function extractStrikeLtp(chain, strike, optType) {
+    function extractStrikeLtp(chain, strike, optType, signalExpiryTag = '') {
+        const eng = getEngine();
         if (!chain || !Array.isArray(chain.rows)) return 0;
+        // Strictly reject mismatched expiry (e.g., never stamp 25JAN2027 onto 29DEC2026!)
+        if (eng && signalExpiryTag && !eng.doesExpiryMatch(signalExpiryTag, chain.expiry || chain.expiryTag)) {
+            return 0;
+        }
         const target = Number(strike);
         if (!(target > 0)) return 0;
         let best = null;
@@ -709,27 +719,40 @@
     async function pollLiveLtps() {
         const eng = getEngine();
         if (!eng || state.ltpPolling || state.signals.length === 0) return;
+        const now = Date.now();
+        // STRICT FREEZE: only poll open signals whose segment market is CURRENTLY OPEN & contract not expired
+        const eligibleSignals = state.signals.filter(s => {
+            if (!s || (s.status !== 'OPEN' && s.status !== 'TGT_1_HIT')) return false;
+            if (!eng.isSegmentMarketOpen(s.segment, now)) return false;
+            if (eng.isContractExpired(s.expiryTag, now)) return false;
+            return true;
+        });
+        if (eligibleSignals.length === 0) return;
+
         state.ltpPolling = true;
         try {
-            const openSyms = Array.from(new Set(
-                state.signals
-                    .filter(s => s.status === 'OPEN' || s.status === 'TGT_1_HIT')
-                    .map(s => s.symbol)
-            ));
-            if (openSyms.length === 0) return;
+            const fetchTargets = new Map();
+            for (const s of eligibleSignals) {
+                const expIso = eng.expiryTagToIso(s.expiryTag);
+                const key = `${s.symbol}::${expIso || 'NEAR'}`;
+                if (!fetchTargets.has(key)) fetchTargets.set(key, { sym: s.symbol, expIso });
+            }
             const chains = new Map();
-            await Promise.all(openSyms.map(async sym => {
-                const c = await fetchChainCached(sym);
-                if (c) chains.set(sym, c);
+            await Promise.all(Array.from(fetchTargets.entries()).map(async ([key, t]) => {
+                const c = await fetchChainCached(t.sym, t.expIso);
+                if (c) chains.set(key, c);
             }));
 
             let statusMutated = false;
             for (let i = 0; i < state.signals.length; i++) {
                 const sig = state.signals[i];
                 if (sig.status === 'TGT_2_HIT' || sig.status === 'SL_HIT' || sig.status === 'AUTO_SQ_OFF') continue;
-                const chain = chains.get(sig.symbol);
+                if (!eng.isSegmentMarketOpen(sig.segment, now)) continue;
+                if (eng.isContractExpired(sig.expiryTag, now)) continue;
+                const expIso = eng.expiryTagToIso(sig.expiryTag);
+                const chain = chains.get(`${sig.symbol}::${expIso || 'NEAR'}`);
                 if (!chain) continue;
-                const ltp = extractStrikeLtp(chain, sig.strike, sig.optionType);
+                const ltp = extractStrikeLtp(chain, sig.strike, sig.optionType, sig.expiryTag);
                 if (!(ltp > 0)) continue;
 
                 const prevLtp = sig.liveLtp;
@@ -905,8 +928,11 @@
 
         const pill = document.getElementById('mh-status-pill');
         if (pill) {
-            pill.className = `mh-status-pill ${r.paused ? (r.profitLockTriggered && !r.maxLossTriggered && !r.consecutiveSlTriggered ? 'is-profit' : 'is-paused') : 'is-live'}`;
-            pill.textContent = r.paused ? 'AUTO-PAUSED' : 'LIVE SYNC · 0ms';
+            const eng = getEngine();
+            const now = Date.now();
+            const anyOpenMkt = !eng || eng.isSegmentMarketOpen('INDEX', now) || eng.isSegmentMarketOpen('MCX', now);
+            pill.className = `mh-status-pill ${r.paused ? (r.profitLockTriggered && !r.maxLossTriggered && !r.consecutiveSlTriggered ? 'is-profit' : 'is-paused') : (anyOpenMkt ? 'is-live' : 'is-closed')}`;
+            pill.textContent = r.paused ? 'AUTO-PAUSED' : (anyOpenMkt ? 'LIVE SYNC · 0ms' : 'MARKET CLOSED · LTP FROZEN');
         }
 
         const shieldEl = document.getElementById('mh-risk-shield-state');
@@ -1087,7 +1113,7 @@
             const emptyMsg = state.activeView === 'contract_over'
                 ? 'No settled trades yet. <strong>TGT 2 HIT</strong>, <strong>SL HIT</strong>, and <strong>AUTO SQ-OFF</strong> entries move here automatically from <strong>MASTER LIVE SIGNALS</strong>.'
                 : 'No open qualifying signals right now. Active gates: <strong>INTRADAY (≥80%)</strong> · <strong>INDEX &gt; 75%</strong> · <strong>MCX ≥ 85%</strong> · <strong>EQUITY ≥ 85%</strong>.';
-            tbody.innerHTML = `<tr><td colspan="16" class="mh-empty-row">${emptyMsg}</td></tr>`;
+            tbody.innerHTML = `<tr><td colspan="17" class="mh-empty-row">${emptyMsg}</td></tr>`;
             return;
         }
 
@@ -1102,6 +1128,7 @@
             const isIntra = Boolean(sig.isIntraday || String(sig.tradeType || '').toUpperCase() === 'INTRADAY');
             const rowCls = [sig.pinned ? 'is-pinned' : '', isNew ? 'mh-row-new' : ''].filter(Boolean).join(' ');
             const agoText = eng ? eng.formatMinAgoSuffix(sig.timestampMs, now) : '';
+            const shortSide = sig.optionType === 'PE' ? 'PE' : 'CE';
 
             return `
                 <tr data-mh-id="${esc(sig.id)}" class="${rowCls}">
@@ -1110,10 +1137,12 @@
                         <span class="mh-time-main">${esc(sig.timeStr || '--')}</span>
                         ${agoText ? `<span class="mh-min-ago" data-f="ago" data-ts="${Number(sig.timestampMs) || 0}">${esc(agoText)}</span>` : ''}
                     </td>
-                    <td><span class="mh-side-pill ${sideCls}">${esc(sig.optionType === 'PE' ? 'PUT (PE)' : 'CALL (CE)')}</span></td>
-                    <td class="mh-sym-cell">
+                    <td class="mh-tab-cell">
                         <span class="mh-seg-badge ${segCls}">${esc(sig.segment)}</span>
                         ${isIntra ? '<span class="mh-intraday-badge">INTRADAY</span>' : ''}
+                    </td>
+                    <td class="mh-side-cell"><span class="mh-side-pill ${sideCls}">${shortSide}</span></td>
+                    <td class="mh-sym-cell">
                         <strong>${esc(sig.symbol)}</strong>
                         ${isNew ? '<span class="mh-new-badge">NEW</span>' : ''}
                     </td>
@@ -1121,7 +1150,7 @@
                     <td class="mh-num">${esc(sig.strike || '--')}</td>
                     <td class="mh-num">${esc(sig.lotSize || '--')}</td>
                     <td class="mh-chk-cell">
-                        <input type="checkbox" class="mh-pin-chk" data-mh-pin="${esc(sig.id)}" ${sig.pinned ? 'checked' : ''} aria-label="Pin ${esc(sig.symbol)} ${esc(sig.strike)} ${esc(sig.optionType)}">
+                        <input type="checkbox" class="mh-pin-chk" data-mh-pin="${esc(sig.id)}" ${sig.pinned ? 'checked' : ''} aria-label="Pin ${esc(sig.symbol)} ${esc(sig.strike)} ${shortSide}">
                     </td>
                     <td class="mh-num">₹${fmtNum(sig.entry, 2)}</td>
                     <td class="mh-num" data-f="ltp">₹${fmtNum(sig.liveLtp, 2)}</td>

@@ -69,6 +69,49 @@
         return getIstParts(epochMs).dateKey;
     }
 
+    function expiryTagToIso(tag) {
+        const s = String(tag || '').trim().toUpperCase();
+        if (!s || s === '--') return '';
+        if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
+        const m = s.match(/^(\d{1,2})([A-Z]{3})(\d{2,4})$/);
+        if (!m) return '';
+        const idx = MONTHS_SHORT.indexOf(m[2]);
+        if (idx === -1) return '';
+        const yr = m[3].length === 2 ? `20${m[3]}` : m[3];
+        return `${yr}-${String(idx + 1).padStart(2, '0')}-${m[1].padStart(2, '0')}`;
+    }
+
+    function doesExpiryMatch(signalExpiryTag, chainExpiry) {
+        const sigIso = expiryTagToIso(signalExpiryTag);
+        const chIso = expiryTagToIso(chainExpiry);
+        // Reject when both exist and differ (prevents stamping JAN2027 price onto DEC2026 row)
+        if (sigIso && chIso) return sigIso === chIso;
+        // If signal specifies an expiry tag and chain omits expiry, reject for safety
+        if (sigIso && !chIso) return false;
+        return true;
+    }
+
+    function isContractExpired(signalExpiryTag, epochMs = Date.now()) {
+        const expIso = expiryTagToIso(signalExpiryTag);
+        if (!expIso) return false;
+        const todayIso = getIstDateKey(epochMs);
+        return expIso < todayIso;
+    }
+
+    function isSegmentMarketOpen(segment, epochMs = Date.now()) {
+        const ms = Number.isFinite(Number(epochMs)) ? Number(epochMs) : Date.now();
+        const d = new Date(ms + IST_OFFSET_MS);
+        const day = d.getUTCDay(); // 0=Sun, 6=Sat
+        if (day === 0 || day === 6) return false;
+        const mins = d.getUTCHours() * 60 + d.getUTCMinutes();
+        const seg = String(segment || 'EQUITY').trim().toUpperCase();
+        if (seg === 'MCX') {
+            return mins >= 9 * 60 && mins < 23 * 60 + 30;
+        }
+        // NSE/BSE INDEX & EQUITY: 09:15 AM – 03:30 PM IST
+        return mins >= 9 * 60 + 15 && mins < 15 * 60 + 30;
+    }
+
     function formatMinAgoSuffix(createdMs, nowMs = Date.now()) {
         const ts = Number(createdMs);
         if (!Number.isFinite(ts) || ts <= 0) return '';
@@ -527,6 +570,10 @@
         DEFAULT_RISK_CONFIG,
         getIstParts,
         getIstDateKey,
+        expiryTagToIso,
+        doesExpiryMatch,
+        isContractExpired,
+        isSegmentMarketOpen,
         formatMinAgoSuffix,
         normalizeSymbol,
         classifySegment,
