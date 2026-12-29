@@ -57,12 +57,13 @@ export function validateTargetUrl(rawUrl, allowWs = false) {
 function isCacheableStaticAsset(urlObj) {
     const h = urlObj.hostname.toLowerCase();
     const p = urlObj.pathname.toLowerCase();
-    if (p.endsWith('.html') || p === '/' || p.includes('/graphql')) return false;
+    if (p.endsWith('.html') || p === '/' || p.includes('/graphql') || p.includes('/api/')) return false;
     return (
         h.startsWith('cdn') ||
         p.startsWith('/static/') ||
         p.startsWith('/assets/') ||
-        /\.(js|css|woff2?|ttf|otf|png|jpg|jpeg|webp|svg|ico|wasm)$/i.test(p)
+        p.includes('/charting_library/') ||
+        /\.(js|mjs|css|woff2?|ttf|otf|png|jpg|jpeg|webp|svg|ico|wasm)$/i.test(p)
     );
 }
 
@@ -240,23 +241,36 @@ function rewriteHtmlForProxy(html, baseUrlObj, appOrigin) {
     }
     return resolved;
   }
+  var __proxyCache=Object.create(null);
+  var __proxyCacheCount=0;
   function toProxy(u){
     if(u==null)return u;
     var s=String(u);
-    if(!s||s.startsWith('#')||s.startsWith('data:')||s.startsWith('blob:')||s.startsWith('javascript:')||s.indexOf('/api/samco-proxy')!==-1)return s;
+    if(!s)return s;
+    var c0=s.charCodeAt(0);
+    if(c0===35||s.indexOf('/api/samco-proxy')!==-1||s.indexOf('data:')===0||s.indexOf('blob:')===0||s.indexOf('javascript:')===0)return s;
+    var cached=__proxyCache[s];
+    if(cached!==undefined)return cached;
+    var out=s;
     try{
-      var resolved=new URL(s, s.startsWith('/') ? BASE_ORIGIN : BASE_HREF);
+      var resolved=new URL(s, c0===47 ? BASE_ORIGIN : BASE_HREF);
       resolved=normalizeAppUrl(resolved);
       if((resolved.protocol==='https:'||resolved.protocol==='http:')&&isAllowedHost(resolved.hostname)){
-        return (APP_ORIGIN||'')+'/api/samco-proxy?url='+encodeURIComponent(resolved.href);
+        out=(APP_ORIGIN||'')+'/api/samco-proxy?url='+encodeURIComponent(resolved.href);
       }
     }catch(e){}
-    return s;
+    if(__proxyCacheCount<600){__proxyCache[s]=out;__proxyCacheCount++;}
+    return out;
   }
+  var __wsCache=Object.create(null);
+  var __wsCacheCount=0;
   function toWsProxy(u){
     if(u==null)return u;
     var s=String(u);
     if(!s||s.indexOf('/api/samco-ws')!==-1)return s;
+    var cached=__wsCache[s];
+    if(cached!==undefined)return cached;
+    var out=s;
     try{
       var resolved=new URL(s, BASE_HREF);
       if(APP_ORIGIN&&resolved.host===window.location.host&&resolved.pathname.indexOf('/api/samco-ws')!==0){
@@ -266,10 +280,11 @@ function rewriteHtmlForProxy(html, baseUrlObj, appOrigin) {
       }
       if((resolved.protocol==='wss:'||resolved.protocol==='ws:')&&isAllowedHost(resolved.hostname)){
         var proto=window.location.protocol==='https:'?'wss://':'ws://';
-        return proto+window.location.host+'/api/samco-ws?url='+encodeURIComponent(resolved.href);
+        out=proto+window.location.host+'/api/samco-ws?url='+encodeURIComponent(resolved.href);
       }
     }catch(e){}
-    return s;
+    if(__wsCacheCount<100){__wsCache[s]=out;__wsCacheCount++;}
+    return out;
   }
   ${virtualCookieJarCode}
   // Align window.location.pathname to Samco's real SPA route BEFORE React Router mounts
@@ -323,17 +338,17 @@ function rewriteHtmlForProxy(html, baseUrlObj, appOrigin) {
         var ck=__readVirtualCookies();
         if(typeof input==='string'){
           var pu=toProxy(input);
-          if(pu!==input&&pu.indexOf('/api/samco-proxy')!==-1){
+          if(ck&&pu!==input&&pu.indexOf('/api/samco-proxy')!==-1){
             var h=new Headers((init&&init.headers)||{});
-            if(ck&&!h.has('X-RF-Proxy-Cookie'))h.set('X-RF-Proxy-Cookie',ck);
+            if(!h.has('X-RF-Proxy-Cookie'))h.set('X-RF-Proxy-Cookie',ck);
             init=Object.assign({},init,{headers:h,credentials:'same-origin'});
           }
           input=pu;
         }else if(input&&typeof URL!=='undefined'&&input instanceof URL){
           var pu2=toProxy(input.href);
-          if(pu2!==input.href&&pu2.indexOf('/api/samco-proxy')!==-1){
+          if(ck&&pu2!==input.href&&pu2.indexOf('/api/samco-proxy')!==-1){
             var h2=new Headers((init&&init.headers)||{});
-            if(ck&&!h2.has('X-RF-Proxy-Cookie'))h2.set('X-RF-Proxy-Cookie',ck);
+            if(!h2.has('X-RF-Proxy-Cookie'))h2.set('X-RF-Proxy-Cookie',ck);
             init=Object.assign({},init,{headers:h2,credentials:'same-origin'});
           }
           input=pu2;
@@ -495,10 +510,15 @@ function rewriteHtmlForProxy(html, baseUrlObj, appOrigin) {
   }
   var origSetAttr=Element.prototype.setAttribute;
   Element.prototype.setAttribute=function(name,val){
-    var lname=String(name||'').toLowerCase();
-    if(lname==='integrity')return;
-    if((lname==='src'||lname==='href'||lname==='action'||lname==='poster')&&typeof val==='string'){
-      val=toProxy(val);
+    if(typeof name==='string'){
+      var c=name.charCodeAt(0);
+      if(c===115||c===104||c===97||c===112||c===105||c===83||c===72||c===65||c===80||c===73){
+        var lname=name.toLowerCase();
+        if(lname==='integrity')return;
+        if((lname==='src'||lname==='href'||lname==='action'||lname==='poster')&&typeof val==='string'){
+          val=toProxy(val);
+        }
+      }
     }
     return origSetAttr.call(this,name,val);
   };
@@ -607,9 +627,10 @@ export default async function handler(req, res) {
     const reqHost = req.headers?.host ? String(req.headers.host) : '';
     const appOrigin = reqHost ? `${isHttps ? 'https' : 'http'}://${reqHost}` : '';
 
-    // Fast path: serve pre-compressed static SAMCO bundle from memory LRU cache
-    const cacheKey = `samco:${currentUrl.href}`;
-    if (method === 'GET' && !isWorkerReq && isCacheableStaticAsset(currentUrl)) {
+    // Fast path: serve pre-compressed static SAMCO bundle or shimmed worker JS from memory LRU cache
+    const cacheKey = isWorkerReq ? `samco-w:${appOrigin}:${currentUrl.href}` : `samco:${currentUrl.href}`;
+    const canLookupCache = method === 'GET' && isCacheableStaticAsset(currentUrl);
+    if (canLookupCache) {
         const cached = sharedAssetCache.get(cacheKey);
         if (cached) {
             res.status(cached.status);
@@ -636,6 +657,7 @@ export default async function handler(req, res) {
             'Referer': `${upstreamOrigin}/`
         };
 
+        const allowConditional = method === 'GET' && !isWorkerReq && currentUrl.pathname !== '/' && !currentUrl.pathname.endsWith('.html');
         for (const [k, v] of Object.entries(req.headers || {})) {
             const lk = k.toLowerCase();
             if (
@@ -646,8 +668,7 @@ export default async function handler(req, res) {
                 lk === 'x-cloud-trace-context' ||
                 lk === 'traceparent' ||
                 lk === 'tracestate' ||
-                lk === 'if-none-match' ||
-                lk === 'if-modified-since'
+                (!allowConditional && (lk === 'if-none-match' || lk === 'if-modified-since'))
             ) {
                 continue;
             }
@@ -664,12 +685,13 @@ export default async function handler(req, res) {
             forwardHeaders['Cookie'] = isolatedCookies;
         }
 
-        const bodyBuf = await readRequestBodyBuffer(req);
+        let reqMethod = method;
+        let bodyBuf = await readRequestBodyBuffer(req);
 
         let upstreamRes = null;
         for (let hop = 0; hop < 4; hop++) {
             upstreamRes = await fetch(currentUrl.href, {
-                method,
+                method: reqMethod,
                 headers: forwardHeaders,
                 body: bodyBuf,
                 redirect: 'manual',
@@ -688,6 +710,12 @@ export default async function handler(req, res) {
                 const validated = validateTargetUrl(nextUrl.href, false);
                 if (!validated) {
                     return res.status(403).json({ error: 'Blocked redirect outside Samco domain' });
+                }
+                if (upstreamRes.status === 303 || ((upstreamRes.status === 301 || upstreamRes.status === 302) && reqMethod === 'POST')) {
+                    reqMethod = 'GET';
+                    bodyBuf = undefined;
+                    delete forwardHeaders['content-type'];
+                    delete forwardHeaders['Content-Type'];
                 }
                 currentUrl = validated;
                 continue;
@@ -756,6 +784,15 @@ export default async function handler(req, res) {
         if (isWorkerReq && (lowerCt.includes('javascript') || lowerCt.includes('ecmascript'))) {
             const js = await upstreamRes.text();
             const workerBuf = Buffer.from(buildWorkerProxyShim(appOrigin) + js, 'utf8');
+            if (method === 'GET' && upstreamRes.status === 200 && setCookies.length === 0 && isCacheableStaticAsset(currentUrl)) {
+                const gz = await maybeCompressBuffer(workerBuf, contentType);
+                const entry = sharedAssetCache.set(cacheKey, workerBuf, gz, contentType, upstreamRes.status);
+                res.setHeader('Cache-Control', 'public, max-age=86400, immutable');
+                return sendOptimizedBuffer(req, res, workerBuf, contentType, {
+                    etag: entry?.etag,
+                    preGzipped: gz
+                });
+            }
             return sendOptimizedBuffer(req, res, workerBuf, contentType);
         }
 

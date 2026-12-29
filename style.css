@@ -15120,15 +15120,65 @@ body.light-mode .seq-hdr-btn {
 }
 .mh-tbl tbody td.mh-narration-cell {
     font-family: var(--font-mono);
-    font-size: 0.61rem;
+    font-size: 0.62rem;
     font-weight: 700;
     letter-spacing: -0.01em;
     color: #e2e8f0;
     font-variant-numeric: tabular-nums;
     user-select: text;
 }
+.mh-narr-wrap {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.34rem;
+    max-width: 100%;
+}
+.mh-narr-txt {
+    white-space: nowrap;
+}
+.mh-copy-narr-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 20px;
+    height: 20px;
+    padding: 0;
+    border-radius: 4px;
+    border: 1px solid rgba(148, 163, 184, 0.3);
+    background: rgba(30, 41, 59, 0.72);
+    color: #cbd5e1;
+    font-size: 0.62rem;
+    cursor: pointer;
+    flex-shrink: 0;
+    transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+.mh-copy-narr-btn:hover {
+    background: rgba(56, 189, 248, 0.22);
+    border-color: rgba(56, 189, 248, 0.6);
+    color: #e0f2fe;
+}
+.mh-copy-narr-btn.is-copied {
+    background: rgba(16, 185, 129, 0.22);
+    border-color: rgba(16, 185, 129, 0.65);
+    color: #34d399;
+}
 body.light-mode .mh-tbl tbody td.mh-narration-cell {
     color: #0f172a;
+}
+body.light-mode .mh-copy-narr-btn {
+    background: #f1f5f9;
+    border-color: #cbd5e1;
+    color: #334155;
+}
+body.light-mode .mh-copy-narr-btn:hover {
+    background: #dbeafe;
+    border-color: #60a5fa;
+    color: #1e40af;
+}
+body.light-mode .mh-copy-narr-btn.is-copied {
+    background: #d1fae5;
+    border-color: #34d399;
+    color: #047857;
 }
 .mh-tbl thead th.mh-th-sl,
 .mh-tbl tbody td.is-sl {

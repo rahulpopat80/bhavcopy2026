@@ -191,7 +191,9 @@ app.use((req, res, next) => {
 });
 
 const server = http.createServer(app);
-const wss = new WebSocketServer({ noServer: true, maxPayload: 64 * 1024 * 1024 });
+server.keepAliveTimeout = 65000;
+server.headersTimeout = 66000;
+const wss = new WebSocketServer({ noServer: true, maxPayload: 64 * 1024 * 1024, perMessageDeflate: false });
 const marketStreamClients = new Set();
 let marketBroadcastTimer = null;
 let marketBroadcastRunning = false;
@@ -302,10 +304,15 @@ server.on('upgrade', (req, socket, head) => {
   }
 
   wss.handleUpgrade(req, socket, head, (clientWs) => {
+    try { clientWs._socket?.setNoDelay?.(true); } catch (_) {}
     const upstreamWs = new WebSocket(targetUrl.href, subProtocols, {
       headers: upstreamHeaders,
       maxPayload: 64 * 1024 * 1024,
-      handshakeTimeout: 12000
+      handshakeTimeout: 12000,
+      perMessageDeflate: false
+    });
+    upstreamWs.on('upgrade', () => {
+      try { upstreamWs._socket?.setNoDelay?.(true); } catch (_) {}
     });
 
     const pendingMessages = [];

@@ -87,7 +87,8 @@ export function acceptsGzip(req) {
 
 export async function sendOptimizedBuffer(req, res, buf, contentType, options = {}) {
     const lowerCt = String(contentType || '').toLowerCase();
-    const canGzip = acceptsGzip(req) && buf.length >= 1024 && isCompressibleContentType(lowerCt);
+    const minBytes = options.preGzipped ? 1024 : 2048;
+    const canGzip = acceptsGzip(req) && buf.length >= minBytes && isCompressibleContentType(lowerCt);
 
     if (options.etag) {
         res.setHeader('ETag', options.etag);
@@ -101,7 +102,7 @@ export async function sendOptimizedBuffer(req, res, buf, contentType, options = 
     res.setHeader('Vary', 'Accept-Encoding');
 
     if (canGzip) {
-        const gz = options.preGzipped || await gzipAsync(buf, { level: 4 });
+        const gz = options.preGzipped || await gzipAsync(buf, { level: 1 });
         res.setHeader('Content-Encoding', 'gzip');
         res.removeHeader('Content-Length');
         return res.send(gz);
@@ -205,6 +206,9 @@ export function buildVirtualCookieJarSnippet(storageKey) {
     return `
   var __ckJarKey=${JSON.stringify(storageKey)};
   var __ckMem={};
+  var __ckHeaderCache='';
+  var __ckDirty=true;
+  var __ckNextExp=0;
   try{
     var __rawJar=localStorage.getItem(__ckJarKey);
     if(__rawJar){
@@ -212,24 +216,29 @@ export function buildVirtualCookieJarSnippet(storageKey) {
       if(__parsed&&typeof __parsed==='object')__ckMem=__parsed;
     }
   }catch(e){}
-  function __pruneAndGetJar(){
-    var now=Date.now(),changed=false;
+  function __rebuildCookieCache(){
+    var now=Date.now(),changed=false,nextExp=0,arr=[];
     for(var k in __ckMem){
       if(Object.prototype.hasOwnProperty.call(__ckMem,k)){
         var rec=__ckMem[k];
         if(!rec||typeof rec.v!=='string'||(rec.exp&&now>rec.exp)){
           delete __ckMem[k];
           changed=true;
+        }else{
+          if(rec.exp&&(!nextExp||rec.exp<nextExp))nextExp=rec.exp;
+          arr.push(k+'='+rec.v);
         }
       }
     }
     if(changed){try{localStorage.setItem(__ckJarKey,JSON.stringify(__ckMem));}catch(e){}}
-    return __ckMem;
+    __ckHeaderCache=arr.join('; ');
+    __ckNextExp=nextExp;
+    __ckDirty=false;
+    return __ckHeaderCache;
   }
   function __readVirtualCookies(){
-    var j=__pruneAndGetJar(),arr=[];
-    for(var k in j){if(Object.prototype.hasOwnProperty.call(j,k))arr.push(k+'='+j[k].v);}
-    return arr.join('; ');
+    if(!__ckDirty&&(!__ckNextExp||Date.now()<=__ckNextExp))return __ckHeaderCache;
+    return __rebuildCookieCache();
   }
   function __writeVirtualCookie(raw){
     try{
@@ -251,8 +260,15 @@ export function buildVirtualCookieJarSnippet(storageKey) {
           if(!isNaN(ts))exp=ts;
         }
       }
-      if(exp&&exp<=Date.now()){delete __ckMem[name];}
-      else{__ckMem[name]={v:val,exp:exp};}
+      var prev=__ckMem[name];
+      if(exp&&exp<=Date.now()){
+        if(!prev)return;
+        delete __ckMem[name];
+      }else{
+        if(prev&&prev.v===val&&prev.exp===exp)return;
+        __ckMem[name]={v:val,exp:exp};
+      }
+      __ckDirty=true;
       try{localStorage.setItem(__ckJarKey,JSON.stringify(__ckMem));}catch(e){}
     }catch(e){}
   }

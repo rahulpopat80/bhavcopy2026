@@ -160,11 +160,9 @@
         if (!sig || typeof sig !== 'object') return '--';
         const sym = normalizeSymbol(sig.symbol || sig.script);
         const side = normalizeOptionType(sig.optionType || sig.side || sig.callPut);
-        const expRaw = String(sig.expiryTag || sig.expiry || '').trim().toUpperCase();
-        const exp = (expRaw && expRaw !== '--') ? expRaw : '';
         const strikeRaw = (sig.strike !== undefined && sig.strike !== null) ? String(sig.strike).trim() : '';
         const strike = (strikeRaw && strikeRaw !== '--') ? strikeRaw : '';
-        const parts = [sym, side, exp, strike].filter(Boolean);
+        const parts = [sym, side, strike].filter(Boolean);
         return parts.length ? parts.join(' ') : '--';
     }
 

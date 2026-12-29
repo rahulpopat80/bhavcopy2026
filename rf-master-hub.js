@@ -1088,7 +1088,7 @@
             const shortSide = sig.optionType === 'PE' ? 'PE' : 'CE';
             const narration = (eng && typeof eng.formatNarration === 'function')
                 ? eng.formatNarration(sig)
-                : [sig.symbol, shortSide, sig.expiryTag !== '--' ? sig.expiryTag : '', sig.strike !== '--' ? sig.strike : ''].filter(Boolean).join(' ') || '--';
+                : [sig.symbol, shortSide, sig.strike !== '--' ? sig.strike : ''].filter(Boolean).join(' ') || '--';
 
             return `
                 <tr data-mh-id="${esc(sig.id)}" class="${rowCls}" title="Double-click to open fullscreen strike chart (${esc(sig.symbol)} ${esc(sig.strike)} ${shortSide})">
@@ -1108,7 +1108,12 @@
                     </td>
                     <td class="mh-num">${esc(sig.expiryTag || '--')}</td>
                     <td class="mh-num">${esc(sig.strike || '--')}</td>
-                    <td class="mh-narration-cell" title="${esc(narration)}">${esc(narration)}</td>
+                    <td class="mh-narration-cell">
+                        <div class="mh-narr-wrap">
+                            <span class="mh-narr-txt" title="${esc(narration)}">${esc(narration)}</span>
+                            ${narration !== '--' ? `<button type="button" class="mh-copy-narr-btn" data-mh-copy="${esc(narration)}" title="Copy Narration" aria-label="Copy ${esc(narration)}"><i class="fa-regular fa-copy" aria-hidden="true"></i></button>` : ''}
+                        </div>
+                    </td>
                     <td class="mh-num">${esc(sig.lotSize || '--')}</td>
                     <td class="mh-chk-cell">
                         <input type="checkbox" class="mh-pin-chk" data-mh-pin="${esc(sig.id)}" ${sig.pinned ? 'checked' : ''} aria-label="Pin ${esc(sig.symbol)} ${esc(sig.strike)} ${shortSide}">
@@ -1129,6 +1134,42 @@
                 </tr>
             `;
         }).join('');
+    }
+
+    function copyNarrationText(text, btn) {
+        if (!text) return;
+        const markCopied = () => {
+            if (!btn) return;
+            btn.classList.add('is-copied');
+            btn.setAttribute('title', 'Copied!');
+            btn.innerHTML = '<i class="fa-solid fa-check" aria-hidden="true"></i>';
+            if (btn.__copyTimer) clearTimeout(btn.__copyTimer);
+            btn.__copyTimer = setTimeout(() => {
+                btn.classList.remove('is-copied');
+                btn.setAttribute('title', 'Copy Narration');
+                btn.innerHTML = '<i class="fa-regular fa-copy" aria-hidden="true"></i>';
+            }, 1200);
+        };
+        const fallbackCopy = () => {
+            try {
+                const ta = document.createElement('textarea');
+                ta.value = text;
+                ta.setAttribute('readonly', '');
+                ta.style.position = 'fixed';
+                ta.style.left = '-9999px';
+                ta.style.opacity = '0';
+                document.body.appendChild(ta);
+                ta.select();
+                const ok = document.execCommand('copy');
+                document.body.removeChild(ta);
+                if (ok) markCopied();
+            } catch (_) {}
+        };
+        if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+            navigator.clipboard.writeText(text).then(markCopied).catch(fallbackCopy);
+        } else {
+            fallbackCopy();
+        }
     }
 
     function renderAll() {
@@ -1205,11 +1246,17 @@
             if (chk) togglePin(chk.dataset.mhPin);
         });
         tbodyEl?.addEventListener('click', ev => {
+            const copyBtn = ev.target.closest('button[data-mh-copy]');
+            if (copyBtn) {
+                ev.stopPropagation();
+                copyNarrationText(copyBtn.dataset.mhCopy || '', copyBtn);
+                return;
+            }
             const del = ev.target.closest('button[data-mh-del]');
             if (del) deleteRow(del.dataset.mhDel);
         });
         tbodyEl?.addEventListener('dblclick', ev => {
-            if (ev.target.closest('input[data-mh-pin], button[data-mh-del], .mh-chk-cell')) return;
+            if (ev.target.closest('input[data-mh-pin], button[data-mh-del], button[data-mh-copy], .mh-chk-cell')) return;
             const tr = ev.target.closest('tr[data-mh-id]');
             if (!tr) return;
             const id = tr.dataset.mhId;
