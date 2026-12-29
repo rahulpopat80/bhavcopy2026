@@ -436,37 +436,23 @@
     }
 
     // ---------------------------------------------------------------------
-    // Daily Risk Guard (Kill-Switch) Evaluation
+    // Risk Guard removed per user request (non-blocking pass-through)
     // ---------------------------------------------------------------------
     function getRiskEvaluation() {
-        const eng = getEngine();
-        if (!eng) return { paused: false, status: 'ARMED', reason: '', netPnl: 0, totalLoss: 0, lossUsedPct: 0, consecutiveSL: 0, config: state.riskConfig };
-        return eng.evaluateDailyRisk(state.signals, state.riskConfig, Date.now());
+        return { paused: false, status: 'ARMED', reason: '', netPnl: 0, totalLoss: 0, lossUsedPct: 0, consecutiveSL: 0, profitLockTriggered: false, maxLossTriggered: false, consecutiveSlTriggered: false, config: state.riskConfig };
     }
 
     function isNewSignalsPaused() {
-        return Boolean(getRiskEvaluation().paused);
+        return false;
     }
 
-    function shouldBlockNewSignal(raw) {
-        const eng = getEngine();
-        if (!eng) return false;
-        const risk = getRiskEvaluation();
-        if (!risk.paused) return false;
-        // Block ONLY brand-new qualifying signals for INDEX, MCX, EQUITY
-        const seg = eng.classifySegment(raw);
-        if (seg === 'INDEX' || seg === 'MCX' || seg === 'EQUITY') {
-            return true;
-        }
+    function shouldBlockNewSignal() {
         return false;
     }
 
     function checkRiskTransitionAndAlert() {
         const risk = getRiskEvaluation();
-        if (risk.paused && state.lastRiskStatus !== risk.status) {
-            RfMasterAudio.playRiskBuzzer(false);
-        }
-        state.lastRiskStatus = risk.status;
+        state.lastRiskStatus = 'ARMED';
         return risk;
     }
 
@@ -913,54 +899,15 @@
         }
     }
 
-    function renderRiskPanel(risk) {
-        const r = risk || getRiskEvaluation();
-        syncRiskInputsFromState();
+    function renderRiskPanel() {
         syncSoundButtonsUi();
-
-        const banner = document.getElementById('mh-risk-banner');
-        const bannerText = document.getElementById('mh-risk-banner-text');
-        if (banner && bannerText) {
-            banner.classList.toggle('hidden', !r.paused);
-            banner.classList.toggle('is-profit', Boolean(r.profitLockTriggered && !r.maxLossTriggered && !r.consecutiveSlTriggered));
-            bannerText.textContent = r.reason || '';
-        }
-
         const pill = document.getElementById('mh-status-pill');
         if (pill) {
             const eng = getEngine();
             const now = Date.now();
             const anyOpenMkt = !eng || eng.isSegmentMarketOpen('INDEX', now) || eng.isSegmentMarketOpen('MCX', now);
-            pill.className = `mh-status-pill ${r.paused ? (r.profitLockTriggered && !r.maxLossTriggered && !r.consecutiveSlTriggered ? 'is-profit' : 'is-paused') : (anyOpenMkt ? 'is-live' : 'is-closed')}`;
-            pill.textContent = r.paused ? 'AUTO-PAUSED' : (anyOpenMkt ? 'LIVE SYNC · 0ms' : 'MARKET CLOSED · LTP FROZEN');
-        }
-
-        const shieldEl = document.getElementById('mh-risk-shield-state');
-        if (shieldEl) {
-            shieldEl.textContent = r.status === 'ARMED' ? 'ARMED' : (r.status === 'PROFIT_LOCKED' ? 'PROFIT LOCKED' : 'PAUSED');
-            shieldEl.className = `mh-risk-val ${r.paused ? (r.profitLockTriggered && !r.maxLossTriggered ? 'is-cyan' : 'is-neg') : 'is-pos'}`;
-        }
-
-        const pnlEl = document.getElementById('mh-risk-daily-pnl');
-        if (pnlEl) {
-            pnlEl.textContent = fmtSignedInr(r.netPnl);
-            pnlEl.className = `mh-risk-val ${r.netPnl > 0 ? 'is-pos' : (r.netPnl < 0 ? 'is-neg' : '')}`;
-        }
-
-        const lossEl = document.getElementById('mh-risk-loss-used');
-        if (lossEl) {
-            lossEl.textContent = `₹${r.totalLoss.toLocaleString('en-IN')} / ₹${r.config.dailyMaxLoss.toLocaleString('en-IN')} (${r.lossUsedPct}%)`;
-        }
-        const barFill = document.getElementById('mh-risk-bar-fill');
-        if (barFill) {
-            barFill.style.width = `${r.lossUsedPct}%`;
-            barFill.className = `mh-risk-bar-fill ${r.lossUsedPct >= 85 ? 'is-danger' : (r.lossUsedPct >= 50 ? 'is-warn' : 'is-ok')}`;
-        }
-
-        const streakEl = document.getElementById('mh-risk-streak');
-        if (streakEl) {
-            streakEl.textContent = `${r.consecutiveSL} / ${r.config.maxConsecutiveSL}`;
-            streakEl.className = `mh-risk-val ${r.consecutiveSL >= r.config.maxConsecutiveSL ? 'is-neg' : (r.consecutiveSL > 0 ? 'is-warn' : '')}`;
+            pill.className = `mh-status-pill ${anyOpenMkt ? 'is-live' : 'is-closed'}`;
+            pill.textContent = anyOpenMkt ? 'LIVE SYNC · 0ms' : 'MARKET CLOSED · LTP FROZEN';
         }
     }
 
@@ -1131,7 +1078,7 @@
             const shortSide = sig.optionType === 'PE' ? 'PE' : 'CE';
 
             return `
-                <tr data-mh-id="${esc(sig.id)}" class="${rowCls}">
+                <tr data-mh-id="${esc(sig.id)}" class="${rowCls}" title="Double-click to open fullscreen strike chart (${esc(sig.symbol)} ${esc(sig.strike)} ${shortSide})">
                     <td class="mh-num">${esc(sig.dateStr || '--')}</td>
                     <td class="mh-num mh-time-cell">
                         <span class="mh-time-main">${esc(sig.timeStr || '--')}</span>
@@ -1216,10 +1163,7 @@
         });
         window.addEventListener('rf:sound-changed', syncSoundButtonsUi);
 
-        // Risk Guard controls
-        document.getElementById('mh-risk-save-btn')?.addEventListener('click', saveRiskLimitsFromUi);
-        document.getElementById('mh-risk-override-btn')?.addEventListener('click', overrideAndResetRiskLock);
-        document.getElementById('mh-banner-override-btn')?.addEventListener('click', overrideAndResetRiskLock);
+        // Clear All button
         document.getElementById('mh-clear-all-btn')?.addEventListener('click', clearAllSignals);
 
         // View tabs (MASTER LIVE SIGNALS vs SPECIAL MSG)
@@ -1240,14 +1184,26 @@
             renderTable();
         });
 
-        // Table pin & delete delegation
-        document.getElementById('mh-table-tbody')?.addEventListener('change', ev => {
+        // Table pin, delete & double-click fullscreen strike chart delegation
+        const tbodyEl = document.getElementById('mh-table-tbody');
+        tbodyEl?.addEventListener('change', ev => {
             const chk = ev.target.closest('input[data-mh-pin]');
             if (chk) togglePin(chk.dataset.mhPin);
         });
-        document.getElementById('mh-table-tbody')?.addEventListener('click', ev => {
+        tbodyEl?.addEventListener('click', ev => {
             const del = ev.target.closest('button[data-mh-del]');
             if (del) deleteRow(del.dataset.mhDel);
+        });
+        tbodyEl?.addEventListener('dblclick', ev => {
+            if (ev.target.closest('input[data-mh-pin], button[data-mh-del], .mh-chk-cell')) return;
+            const tr = ev.target.closest('tr[data-mh-id]');
+            if (!tr) return;
+            const id = tr.dataset.mhId;
+            const sig = state.signals.find(s => s.id === id)
+                || state.specialMsgs.find(s => s.id === id);
+            if (sig && window.RfStrikeChart && typeof window.RfStrikeChart.open === 'function') {
+                window.RfStrikeChart.open(sig);
+            }
         });
 
         // Real-time custom event hook for 0ms dispatch from any segment
