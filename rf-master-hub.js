@@ -11,7 +11,10 @@
     const SOUND_KEY = 'rf_aio_sound_enabled_v1';
     const CLOUD_DOC_ID = 'master_hub_v1';
     const LTP_POLL_MS = 900;
+    const FAST_SYNC_MS = 250;
+    const CLOUD_DEBOUNCE_MS = 80;
     const NEW_FLASH_MS = 5000;
+    const LIVE_CHANNEL_NAME = 'rf_master_hub_live_v1';
 
     // ---------------------------------------------------------------------
     // Web Audio API Synthesizer (Zero External MP3s)
@@ -173,6 +176,9 @@
         cloudUnsub: null,
         cloudUid: '',
         ltpTimer: null,
+        fastSyncTimer: null,
+        lastSourceFp: '',
+        liveChannel: null,
         ltpPolling: false,
         ocCache: new Map(),
         confirmClearArmed: false,
@@ -260,11 +266,22 @@
     }
 
     let cloudSaveTimer = null;
-    function saveState({ pushImmediate = false } = {}) {
+    function broadcastLiveMessage(msg) {
+        try {
+            if (state.liveChannel && typeof state.liveChannel.postMessage === 'function') {
+                state.liveChannel.postMessage(msg);
+            }
+        } catch (_) {}
+    }
+
+    function saveState({ pushImmediate = false, skipBroadcast = false } = {}) {
         const payload = buildPersistPayload();
         try {
             localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
         } catch (_) {}
+        if (!skipBroadcast) {
+            broadcastLiveMessage({ type: 'state', payload });
+        }
         if (pushImmediate) {
             if (cloudSaveTimer) { clearTimeout(cloudSaveTimer); cloudSaveTimer = null; }
             pushCloud(payload);
@@ -273,7 +290,7 @@
             cloudSaveTimer = setTimeout(() => {
                 cloudSaveTimer = null;
                 pushCloud(payload);
-            }, 450);
+            }, CLOUD_DEBOUNCE_MS);
         }
     }
 
@@ -289,53 +306,115 @@
         } catch (_) {}
     }
 
-    function applyCloudSnapshot(data) {
+    function mergeSignalLists(localList, incomingList, eng) {
+        const byId = new Map();
+        const combined = [...(Array.isArray(localList) ? localList : []), ...(Array.isArray(incomingList) ? incomingList : [])];
+        for (const raw of combined) {
+            const n = eng.normalizeMasterSignal(raw);
+            if (!n || !eng.passesSegmentGate(n)) continue;
+            if (eng.isTombstoned(n, state.tombstones, state.clearedBeforeMs)) continue;
+            const pinned = Boolean(state.pinnedKeys[n.id] || state.pinnedKeys[n.dedupKey] || n.pinned);
+            const prev = byId.get(n.id);
+            if (!prev) {
+                byId.set(n.id, { ...n, pinned });
+                continue;
+            }
+            const prevRank = eng.statusRank(prev.status);
+            const nextRank = eng.statusRank(n.status);
+            const keepStatus = nextRank >= prevRank ? n.status : prev.status;
+            const keepResultText = nextRank >= prevRank ? n.resultText : prev.resultText;
+            const merged = {
+                ...prev,
+                ...n,
+                status: keepStatus,
+                resultText: keepResultText,
+                liveLtp: n.liveLtp > 0 ? n.liveLtp : prev.liveLtp,
+                target1: n.target1 > 0 ? n.target1 : prev.target1,
+                target2: n.target2 > 0 ? n.target2 : prev.target2,
+                sl: n.sl > 0 ? n.sl : prev.sl,
+                chancePct: Math.max(prev.chancePct || 0, n.chancePct || 0),
+                pinned: Boolean(prev.pinned || pinned),
+                settledAtMs: Math.max(prev.settledAtMs || 0, n.settledAtMs || 0)
+            };
+            const calc = eng.computePnlAndChange(merged.entry, merged.liveLtp, merged.lotSize);
+            merged.pnl = calc.pnl;
+            merged.changePct = calc.changePct;
+            byId.set(n.id, merged);
+        }
+        return eng.dedupeMasterSignals(Array.from(byId.values()));
+    }
+
+    function applyCloudSnapshot(data, { fromLocalChannel = false } = {}) {
         const eng = getEngine();
         if (!eng || !data || typeof data !== 'object') return;
         const incomingTs = Number(data.updatedAt) || 0;
-        if (incomingTs > 0 && incomingTs <= state.lastCloudUpdatedAt) return;
-        state.lastCloudUpdatedAt = incomingTs;
+        const isNewerMeta = incomingTs > state.lastCloudUpdatedAt;
+        if (isNewerMeta) state.lastCloudUpdatedAt = incomingTs;
 
         // Merge tombstones monotonically (deletes always win across PC & Mobile)
         if (data.tombstones && typeof data.tombstones === 'object') {
             state.tombstones = { ...state.tombstones, ...data.tombstones };
         }
         state.clearedBeforeMs = Math.max(state.clearedBeforeMs, Number(data.clearedBeforeMs) || 0);
-        if (data.pinnedKeys && typeof data.pinnedKeys === 'object') {
+
+        if (isNewerMeta && data.pinnedKeys && typeof data.pinnedKeys === 'object') {
             state.pinnedKeys = data.pinnedKeys;
         }
-        if (data.riskConfig) {
+        if (isNewerMeta && data.riskConfig) {
             state.riskConfig = eng.sanitizeRiskConfig(data.riskConfig);
             syncRiskInputsFromState();
         }
+
+        const prevSigCount = state.signals.length;
+        const prevTopId = state.signals[0]?.id || '';
+        const prevMsgCount = state.specialMsgs.length;
+        const prevRiskStatus = state.lastRiskStatus;
+
+        // Always merge non-tombstoned signals even under minor cross-device clock skew
         if (Array.isArray(data.signals)) {
-            const rawNorm = data.signals
-                .map(s => eng.normalizeMasterSignal(s))
-                .filter(s => s && eng.passesSegmentGate(s) && !eng.isTombstoned(s, state.tombstones, state.clearedBeforeMs))
-                .map(s => ({ ...s, pinned: Boolean(state.pinnedKeys[s.id] || state.pinnedKeys[s.dedupKey] || s.pinned) }));
-            state.signals = eng.dedupeMasterSignals(rawNorm);
+            if (isNewerMeta && fromLocalChannel && data.signals.length === 0) {
+                state.signals = [];
+            } else {
+                state.signals = mergeSignalLists(state.signals, data.signals, eng);
+            }
         }
         if (Array.isArray(data.specialMsgs)) {
-            const rawMsgs = data.specialMsgs
-                .map(m => {
-                    const n = eng.normalizeMasterSignal(m);
-                    return n ? { ...n, msgTag: m.msgTag, msgKey: m.msgKey, msgTimeMs: m.msgTimeMs } : null;
-                })
-                .filter(m => m && eng.passesSegmentGate(m) && !eng.isTombstoned(m, state.tombstones, state.clearedBeforeMs));
-            state.specialMsgs = eng.dedupeMasterSignals(rawMsgs).slice(0, 200);
+            if (isNewerMeta && fromLocalChannel && data.specialMsgs.length === 0) {
+                state.specialMsgs = [];
+            } else {
+                const rawMsgs = [...state.specialMsgs, ...data.specialMsgs]
+                    .map(m => {
+                        const n = eng.normalizeMasterSignal(m);
+                        return n ? { ...n, msgTag: m.msgTag, msgKey: m.msgKey, msgTimeMs: m.msgTimeMs } : null;
+                    })
+                    .filter(m => m && eng.passesSegmentGate(m) && !eng.isTombstoned(m, state.tombstones, state.clearedBeforeMs));
+                state.specialMsgs = eng.dedupeMasterSignals(rawMsgs).slice(0, 200);
+            }
         }
-        try {
-            localStorage.setItem(STORAGE_KEY, JSON.stringify({
-                updatedAt: state.lastCloudUpdatedAt,
-                riskConfig: state.riskConfig,
-                tombstones: state.tombstones,
-                clearedBeforeMs: state.clearedBeforeMs,
-                pinnedKeys: state.pinnedKeys,
-                signals: state.signals,
-                specialMsgs: state.specialMsgs
-            }));
-        } catch (_) {}
-        renderAll();
+
+        if (!fromLocalChannel) {
+            try {
+                localStorage.setItem(STORAGE_KEY, JSON.stringify({
+                    updatedAt: state.lastCloudUpdatedAt,
+                    riskConfig: state.riskConfig,
+                    tombstones: state.tombstones,
+                    clearedBeforeMs: state.clearedBeforeMs,
+                    pinnedKeys: state.pinnedKeys,
+                    signals: state.signals,
+                    specialMsgs: state.specialMsgs
+                }));
+            } catch (_) {}
+        }
+
+        const changed = isNewerMeta
+            || state.signals.length !== prevSigCount
+            || (state.signals[0]?.id || '') !== prevTopId
+            || state.specialMsgs.length !== prevMsgCount
+            || state.lastRiskStatus !== prevRiskStatus;
+        if (changed) {
+            checkRiskTransitionAndAlert();
+            renderAll();
+        }
     }
 
     function subscribeCloud() {
@@ -453,12 +532,16 @@
             }
 
             const risk = checkRiskTransitionAndAlert();
+            const statusChanged = prevSt !== merged.status;
             if (isTabVisible()) {
-                if (prevSt !== merged.status) renderAll();
+                const rowExists = Boolean(document.querySelector(`#mh-table-tbody tr[data-mh-id="${CSS.escape(merged.id)}"]`));
+                if (statusChanged || !rowExists) renderAll();
                 else patchRowDom(merged, prevLtp);
                 renderRiskPanel(risk);
             }
-            if (prevSt !== merged.status) saveState();
+            if (statusChanged) {
+                saveState({ pushImmediate: true });
+            }
             return merged;
         }
 
@@ -493,7 +576,7 @@
             pushSpecialMsgEntry(norm, norm.status === 'OPEN' ? 'NEW' : norm.resultText);
         }
 
-        saveState();
+        saveState({ pushImmediate: isLiveArrival });
         checkRiskTransitionAndAlert();
         if (isTabVisible()) renderAll();
         return norm;
@@ -534,24 +617,60 @@
         });
     }
 
-    function syncFromExistingSources() {
+    function buildSourceFingerprint(entries, eqSigs) {
+        const parts = [`n:${entries.length}`, `e:${eqSigs.length}`];
+        const maxScan = Math.min(entries.length, 40);
+        for (let i = 0; i < maxScan; i++) {
+            const r = entries[i];
+            if (!r) continue;
+            parts.push(`${r.id || ''}:${r.status || ''}:${r.liveLtp || 0}:${r.chancePct ?? r.possibilityPct ?? ''}:${r.pinned ? 1 : 0}`);
+        }
+        const eqScan = Math.min(eqSigs.length, 25);
+        for (let i = 0; i < eqScan; i++) {
+            const r = eqSigs[i];
+            if (!r) continue;
+            parts.push(`eq:${r.id || ''}:${r.status || ''}:${r.liveLtp || 0}:${r.chancePct ?? r.possibilityPct ?? ''}`);
+        }
+        return parts.join('|');
+    }
+
+    function syncFromExistingSources({ silent = true, force = false } = {}) {
+        let entries = [];
+        let eqSigs = [];
         try {
             if (window.RfNotifHub && typeof window.RfNotifHub.getEntries === 'function') {
-                const entries = window.RfNotifHub.getEntries();
-                for (const r of entries) {
-                    upsertMasterSignal(r, { silent: true });
-                }
+                entries = window.RfNotifHub.getEntries() || [];
             }
         } catch (_) {}
         try {
             if (window.RfSpecialEquity && typeof window.RfSpecialEquity.getSignals === 'function') {
-                const eqSigs = window.RfSpecialEquity.getSignals();
-                for (const r of eqSigs) {
-                    upsertMasterSignal({ ...r, segment: 'EQUITY', module: 'SPECIAL EQUITY' }, { silent: true });
-                }
+                eqSigs = window.RfSpecialEquity.getSignals() || [];
             }
         } catch (_) {}
-        checkRiskTransitionAndAlert();
+
+        const fp = buildSourceFingerprint(entries, eqSigs);
+        if (!force && fp === state.lastSourceFp) {
+            return false;
+        }
+        state.lastSourceFp = fp;
+
+        const existingIds = new Set(state.signals.map(s => s.id));
+        let changed = false;
+        for (const r of entries) {
+            const res = upsertMasterSignal(r, { silent: silent || existingIds.has(r?.id) });
+            if (res) changed = true;
+        }
+        for (const r of eqSigs) {
+            const res = upsertMasterSignal({ ...r, segment: 'EQUITY', module: 'SPECIAL EQUITY' }, { silent: silent || existingIds.has(r?.id) });
+            if (res) changed = true;
+        }
+        if (changed) checkRiskTransitionAndAlert();
+        return changed;
+    }
+
+    function fastSyncFromSources() {
+        syncFromExistingSources({ silent: !state.hydrated, force: false });
+        if (!state.cloudUid) subscribeCloud();
     }
 
     // ---------------------------------------------------------------------
@@ -607,7 +726,7 @@
             let statusMutated = false;
             for (let i = 0; i < state.signals.length; i++) {
                 const sig = state.signals[i];
-                if (sig.status === 'TGT_2_HIT' || sig.status === 'SL_HIT') continue;
+                if (sig.status === 'TGT_2_HIT' || sig.status === 'SL_HIT' || sig.status === 'AUTO_SQ_OFF') continue;
                 const chain = chains.get(sig.symbol);
                 if (!chain) continue;
                 const ltp = extractStrikeLtp(chain, sig.strike, sig.optionType);
@@ -829,14 +948,60 @@
         return eng.dedupeMasterSignals(state.signals).filter(s => !eng.isContractOver(s));
     }
 
+    function autoSquareOffIntraday(nowMs = Date.now()) {
+        const intraEng = window.IntradayScalpingEngine;
+        const mhEng = getEngine();
+        if (!intraEng || !mhEng) return 0;
+        let closedCount = 0;
+        for (let i = 0; i < state.signals.length; i++) {
+            const sig = state.signals[i];
+            if (!sig || !intraEng.shouldAutoSquareOff(sig, nowMs)) continue;
+            const livePx = Number(sig.liveLtp || sig.entry || 0);
+            const calc = mhEng.computePnlAndChange(sig.entry, livePx, sig.lotSize);
+            const closed = {
+                ...sig,
+                status: 'AUTO_SQ_OFF',
+                resultText: intraEng.formatAutoSqOffLabel(livePx),
+                pnl: calc.pnl,
+                changePct: calc.changePct,
+                settledAtMs: nowMs
+            };
+            state.signals[i] = closed;
+            pushSpecialMsgEntry(closed, closed.resultText);
+            try {
+                if (window.RfNotifHub && typeof window.RfNotifHub.upsertSignal === 'function') {
+                    window.RfNotifHub.upsertSignal(closed, { silent: false });
+                }
+            } catch (_) {}
+            closedCount += 1;
+        }
+        if (closedCount > 0) {
+            RfMasterAudio.playRiskBuzzer(false);
+            saveState({ pushImmediate: true });
+            checkRiskTransitionAndAlert();
+            if (isTabVisible()) renderAll();
+        }
+        return closedCount;
+    }
+
     function getVisibleRows() {
         const eng = getEngine();
         if (!eng) return [];
         const base = getBaseRowsForView(state.activeView);
-        const filtered = state.segmentFilter === 'ALL'
-            ? base
-            : base.filter(s => s.segment === state.segmentFilter);
+        let filtered = base;
+        if (state.segmentFilter === 'INTRADAY') {
+            filtered = base.filter(s => Boolean(s.isIntraday || String(s.tradeType || '').toUpperCase() === 'INTRADAY'));
+        } else if (state.segmentFilter !== 'ALL') {
+            filtered = base.filter(s => s.segment === state.segmentFilter);
+        }
         return eng.sortMasterRows(filtered);
+    }
+
+    function getResBadgeClass(status) {
+        if (status === 'TGT_2_HIT' || status === 'TGT_1_HIT') return 'is-win';
+        if (status === 'SL_HIT') return 'is-loss';
+        if (status === 'AUTO_SQ_OFF') return 'is-sqoff';
+        return 'is-open';
     }
 
     function refreshMinAgoLabels() {
@@ -886,7 +1051,7 @@
         const resEl = tr.querySelector('[data-f="res"]');
         if (resEl) {
             resEl.textContent = sig.resultText || 'OPEN';
-            resEl.className = `mh-res-badge ${(sig.status === 'TGT_2_HIT' || sig.status === 'TGT_1_HIT') ? 'is-win' : (sig.status === 'SL_HIT' ? 'is-loss' : 'is-open')}`;
+            resEl.className = `mh-res-badge ${getResBadgeClass(sig.status)}`;
         }
     }
 
@@ -900,6 +1065,7 @@
         set('mh-cnt-msg', msgRows.length);
         set('mh-cnt-over', overRows.length);
         set('mh-cnt-all', activeBase.length);
+        set('mh-cnt-intraday', activeBase.filter(s => Boolean(s.isIntraday || String(s.tradeType || '').toUpperCase() === 'INTRADAY')).length);
         set('mh-cnt-index', activeBase.filter(s => s.segment === 'INDEX').length);
         set('mh-cnt-mcx', activeBase.filter(s => s.segment === 'MCX').length);
         set('mh-cnt-equity', activeBase.filter(s => s.segment === 'EQUITY').length);
@@ -919,8 +1085,8 @@
 
         if (rows.length === 0) {
             const emptyMsg = state.activeView === 'contract_over'
-                ? 'No settled trades yet. <strong>TGT 2 HIT</strong> and <strong>SL HIT</strong> entries move here automatically from <strong>MASTER LIVE SIGNALS</strong>.'
-                : 'No open qualifying signals right now. Active gates: <strong>INDEX &gt; 75%</strong> · <strong>MCX ≥ 85%</strong> · <strong>EQUITY ≥ 85%</strong>. Settled trades move to <strong>Contract Over</strong>.';
+                ? 'No settled trades yet. <strong>TGT 2 HIT</strong>, <strong>SL HIT</strong>, and <strong>AUTO SQ-OFF</strong> entries move here automatically from <strong>MASTER LIVE SIGNALS</strong>.'
+                : 'No open qualifying signals right now. Active gates: <strong>INTRADAY (≥80%)</strong> · <strong>INDEX &gt; 75%</strong> · <strong>MCX ≥ 85%</strong> · <strong>EQUITY ≥ 85%</strong>.';
             tbody.innerHTML = `<tr><td colspan="16" class="mh-empty-row">${emptyMsg}</td></tr>`;
             return;
         }
@@ -929,10 +1095,11 @@
         tbody.innerHTML = rows.map(sig => {
             const sideCls = sig.optionType === 'PE' ? 'is-pe' : 'is-ce';
             const segCls = sig.segment === 'INDEX' ? 'is-index' : (sig.segment === 'MCX' ? 'is-mcx' : 'is-equity');
-            const resCls = (sig.status === 'TGT_2_HIT' || sig.status === 'TGT_1_HIT') ? 'is-win' : (sig.status === 'SL_HIT' ? 'is-loss' : 'is-open');
+            const resCls = getResBadgeClass(sig.status);
             const pnlCls = sig.pnl > 0 ? 'is-pos' : (sig.pnl < 0 ? 'is-neg' : '');
             const chgCls = sig.changePct > 0 ? 'is-pos' : (sig.changePct < 0 ? 'is-neg' : '');
             const isNew = Boolean((sig.newUntilMs || state.newSignalTimestamps.get(sig.id) || 0) > now);
+            const isIntra = Boolean(sig.isIntraday || String(sig.tradeType || '').toUpperCase() === 'INTRADAY');
             const rowCls = [sig.pinned ? 'is-pinned' : '', isNew ? 'mh-row-new' : ''].filter(Boolean).join(' ');
             const agoText = eng ? eng.formatMinAgoSuffix(sig.timestampMs, now) : '';
 
@@ -946,6 +1113,7 @@
                     <td><span class="mh-side-pill ${sideCls}">${esc(sig.optionType === 'PE' ? 'PUT (PE)' : 'CALL (CE)')}</span></td>
                     <td class="mh-sym-cell">
                         <span class="mh-seg-badge ${segCls}">${esc(sig.segment)}</span>
+                        ${isIntra ? '<span class="mh-intraday-badge">INTRADAY</span>' : ''}
                         <strong>${esc(sig.symbol)}</strong>
                         ${isNew ? '<span class="mh-new-badge">NEW</span>' : ''}
                     </td>
@@ -1057,31 +1225,74 @@
         window.addEventListener('rf:master-signal', ev => {
             if (ev && ev.detail) onHubSignalUpdate(ev.detail, { isBrandNew: true, silent: false });
         });
+
+        // Instant cross-tab sync via BroadcastChannel (<20ms) and storage fallback
+        if (!state.liveChannel && typeof window.BroadcastChannel === 'function') {
+            try {
+                state.liveChannel = new window.BroadcastChannel(LIVE_CHANNEL_NAME);
+                state.liveChannel.addEventListener('message', ev => {
+                    const data = ev && ev.data;
+                    if (!data) return;
+                    if (data.type === 'state' && data.payload) {
+                        applyCloudSnapshot(data.payload, { fromLocalChannel: true });
+                    } else if (data.type === 'signal' && data.rec) {
+                        onHubSignalUpdate(data.rec, data.meta || { isBrandNew: true, silent: false });
+                    }
+                });
+            } catch (_) {}
+        }
+
+        if (!window.__rfMasterHubStorageBound) {
+            window.__rfMasterHubStorageBound = true;
+            window.addEventListener('storage', ev => {
+                const k = String((ev && ev.key) || '');
+                if (k === STORAGE_KEY && ev.newValue) {
+                    try {
+                        applyCloudSnapshot(JSON.parse(ev.newValue), { fromLocalChannel: true });
+                    } catch (_) {}
+                } else if (
+                    k.startsWith('rf_notif_hub_') ||
+                    k.startsWith('rf_special_equity_') ||
+                    k.startsWith('rf_ai_digital_') ||
+                    k.startsWith('rf_aio_locked_signals_') ||
+                    k.startsWith('rf_aio_master_signal_log')
+                ) {
+                    syncFromExistingSources({ silent: !state.hydrated, force: true });
+                }
+            });
+        }
     }
 
     function init() {
         loadLocal();
         wireEvents();
-        syncFromExistingSources();
+        syncFromExistingSources({ silent: true, force: true });
         state.hydrated = true;
         renderAll();
+        subscribeCloud();
+
+        // Sub-300ms fingerprinted catch-up loop (zero wasted CPU when unchanged)
+        if (!state.fastSyncTimer) {
+            state.fastSyncTimer = setInterval(fastSyncFromSources, FAST_SYNC_MS);
+        }
 
         if (!state.ltpTimer) {
             let tickCount = 0;
             state.ltpTimer = setInterval(() => {
                 pollLiveLtps();
-                subscribeCloud();
+                if (!state.cloudUid) subscribeCloud();
                 tickCount += 1;
                 if (tickCount % 16 === 0) refreshMinAgoLabels();
             }, LTP_POLL_MS);
         }
-        setTimeout(subscribeCloud, 1800);
     }
 
     window.RfMasterHub = {
         openTab: openMasterHubTab,
         upsertSignal: upsertMasterSignal,
         onHubSignalUpdate,
+        fastSync: fastSyncFromSources,
+        autoSquareOffIntraday,
         isNewSignalsPaused,
         shouldBlockNewSignal,
         getRiskEvaluation,
@@ -1096,6 +1307,6 @@
     if (document.readyState === 'loading') {
         document.addEventListener('DOMContentLoaded', init);
     } else {
-        setTimeout(init, 60);
+        init();
     }
 })();

@@ -126,9 +126,11 @@
 
     function passesSegmentGate(record) {
         const seg = classifySegment(record);
-        const rawProb = record.chancePct ?? record.probability ?? record.confidence ?? record.score ?? 0;
+        const rawProb = record.chancePct ?? record.momentumScore ?? record.probability ?? record.confidence ?? record.score ?? 0;
         const prob = parseNum(rawProb);
         if (!Number.isFinite(prob) || prob <= 0) return false;
+        const isIntra = Boolean(record.isIntraday || String(record.tradeType || '').toUpperCase() === 'INTRADAY');
+        if (isIntra) return prob >= 80;
         if (seg === 'INDEX') return prob > 75;
         if (seg === 'MCX') return prob >= 85;
         return prob >= 85;
@@ -143,13 +145,21 @@
     function normalizeStatus(rawStatus, rawResultText) {
         const st = String(rawStatus || '').trim().toUpperCase();
         const rt = String(rawResultText || '').trim().toUpperCase();
+        if (st === 'AUTO_SQ_OFF' || rt.includes('AUTO SQ-OFF') || rt.includes('AUTO SQUARE')) return 'AUTO_SQ_OFF';
         if (st === 'TGT_2_HIT' || st === 'TGT2_HIT' || rt.includes('TGT 2') || rt.includes('TGT-2') || rt.includes('TARGET 2')) return 'TGT_2_HIT';
         if (st === 'TGT_1_HIT' || st === 'TGT1_HIT' || rt.includes('TGT 1') || rt.includes('TGT-1') || rt.includes('TARGET 1')) return 'TGT_1_HIT';
         if (st === 'SL_HIT' || st === 'STOPLOSS' || rt.includes('SL HIT') || rt.includes('STOP LOSS')) return 'SL_HIT';
         return 'OPEN';
     }
 
-    function statusToResultText(status) {
+    function statusToResultText(status, liveLtp, customResultText) {
+        if (status === 'AUTO_SQ_OFF') {
+            if (customResultText && String(customResultText).toUpperCase().includes('AUTO SQ-OFF')) {
+                return String(customResultText);
+            }
+            const px = round2(parseNum(liveLtp));
+            return px > 0 ? `AUTO SQ-OFF @ ₹${px.toFixed(2)}` : 'AUTO SQ-OFF';
+        }
         if (status === 'TGT_2_HIT') return 'TGT 2 HIT';
         if (status === 'TGT_1_HIT') return 'TGT 1 HIT';
         if (status === 'SL_HIT') return 'SL HIT';
@@ -171,13 +181,13 @@
     function isContractOver(sig) {
         if (!sig) return false;
         const st = normalizeStatus(sig.status, sig.resultText);
-        return st === 'TGT_2_HIT' || st === 'SL_HIT';
+        return st === 'TGT_2_HIT' || st === 'SL_HIT' || st === 'AUTO_SQ_OFF';
     }
 
     function statusRank(status) {
         const st = normalizeStatus(status, '');
         if (st === 'TGT_2_HIT') return 3;
-        if (st === 'SL_HIT') return 2;
+        if (st === 'SL_HIT' || st === 'AUTO_SQ_OFF') return 2;
         if (st === 'TGT_1_HIT') return 1;
         return 0;
     }
@@ -233,10 +243,13 @@
         });
         const id = String(raw.id || `mh_${dedupKey.replace(/[^A-Z0-9_|.-]/g, '')}`);
 
+        const isIntraday = Boolean(raw.isIntraday || String(raw.tradeType || '').toUpperCase() === 'INTRADAY');
         return {
             id,
             dedupKey,
             segment,
+            isIntraday,
+            tradeType: isIntraday ? 'INTRADAY' : String(raw.tradeType || 'POSITIONAL').toUpperCase(),
             moduleLabel: String(raw.moduleLabel || raw.module || `SPECIAL ${segment}`).toUpperCase(),
             timestampMs,
             dateKey: String(raw.dateKey || ist.dateKey),
@@ -256,10 +269,10 @@
             target2,
             sl,
             status,
-            resultText: statusToResultText(status),
+            resultText: statusToResultText(status, liveLtp, raw.resultText || raw.result),
             changePct: calc.changePct,
             chancePct,
-            settledAtMs: Number(raw.settledAtMs || (status === 'TGT_2_HIT' || status === 'SL_HIT' ? timestampMs : 0)) || 0,
+            settledAtMs: Number(raw.settledAtMs || (status === 'TGT_2_HIT' || status === 'SL_HIT' || status === 'AUTO_SQ_OFF' ? timestampMs : 0)) || 0,
             newUntilMs: Number(raw.newUntilMs || 0) || 0
         };
     }
@@ -274,7 +287,7 @@
         let status = normalizeStatus(sig.status, sig.resultText);
         let settledAtMs = Number(sig.settledAtMs || 0);
 
-        if (status !== 'TGT_2_HIT' && status !== 'SL_HIT') {
+        if (status !== 'TGT_2_HIT' && status !== 'SL_HIT' && status !== 'AUTO_SQ_OFF') {
             if (t2 > 0 && ltp >= t2) {
                 status = 'TGT_2_HIT';
                 settledAtMs = Date.now();
@@ -290,7 +303,7 @@
             ...sig,
             liveLtp: ltp,
             status,
-            resultText: statusToResultText(status),
+            resultText: statusToResultText(status, ltp, sig.resultText),
             pnl: calc.pnl,
             changePct: calc.changePct,
             settledAtMs

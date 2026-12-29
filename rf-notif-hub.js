@@ -1164,10 +1164,18 @@
         if (s === 'SL_HIT' || combined.includes('SL HIT') || combined.includes('SL_HIT') || combined.includes('STOPLOSS') || combined.includes('STOP LOSS')) {
             return 'SL_HIT';
         }
+        if (s === 'AUTO_SQ_OFF' || combined.includes('AUTO SQ-OFF') || combined.includes('AUTO SQUARE')) {
+            return 'AUTO_SQ_OFF';
+        }
         return 'OPEN';
     }
 
-    function statusDisplayText(status) {
+    function statusDisplayText(status, liveLtp, customText) {
+        if (status === 'AUTO_SQ_OFF') {
+            if (customText && String(customText).toUpperCase().includes('AUTO SQ-OFF')) return String(customText);
+            const px = Number(liveLtp);
+            return Number.isFinite(px) && px > 0 ? `AUTO SQ-OFF @ ₹${px.toFixed(2)}` : 'AUTO SQ-OFF';
+        }
         if (status === 'TGT_2_HIT') return 'Tgt 2 Hit';
         if (status === 'TGT_1_HIT') return 'Tgt 1 Hit';
         if (status === 'SL_HIT') return 'SL Hit';
@@ -1251,7 +1259,7 @@
                 }
             }
 
-            if (!rec.optOutcomeConfirmed) {
+            if (rec.status !== 'AUTO_SQ_OFF' && !rec.optOutcomeConfirmed) {
                 // Unconfirmed or spot-derived status MUST NOT show false Target/SL Hit when option prices never reached it
                 if (t2 > entry && ltp >= t2) {
                     rec.status = 'TGT_2_HIT';
@@ -1268,13 +1276,18 @@
             }
         }
 
-        rec.resultText = statusDisplayText(rec.status);
+        rec.resultText = statusDisplayText(rec.status, ltp, rec.resultText);
         if (rec.status === 'TGT_2_HIT' || rec.status === 'TGT_1_HIT') {
             rec.chancePct = 100;
         } else if (rec.status === 'SL_HIT') {
             rec.chancePct = 0;
+        } else if (rec.status === 'AUTO_SQ_OFF') {
+            rec.chancePct = Math.max(0, Number(rec.signalChancePct ?? rec.chancePct) || 0);
         } else if (entry > 0 && ltp > 0) {
-            rec.chancePct = computeOpenChancePct(rec);
+            // Preserve authoritative engine signalChancePct so qualifying signals reach Master Hub at 0ms
+            const liveOpenChance = computeOpenChancePct(rec);
+            const authChance = Number(rec.signalChancePct) || 0;
+            rec.chancePct = authChance > 0 ? Math.max(liveOpenChance, authChance) : liveOpenChance;
         }
         return rec;
     }
@@ -1309,11 +1322,16 @@
             status === 'TGT_2_HIT' ||
             status === 'SL_HIT'
         );
+        const rawChance = Number(raw.chancePct ?? raw.possibilityPct ?? raw.momentumScore);
+        const initialChancePct = Number.isFinite(rawChance) && rawChance > 0 ? Math.round(rawChance) : 70;
+        const isIntraday = Boolean(raw.isIntraday || String(raw.tradeType || '').toUpperCase() === 'INTRADAY');
         const rec = {
             id,
             moduleId: modMeta.id,
             moduleLabel: modMeta.label,
             source: modMeta.id,
+            isIntraday,
+            tradeType: isIntraday ? 'INTRADAY' : String(raw.tradeType || 'POSITIONAL').toUpperCase(),
             symbol: String(raw.symbolCode || raw.symbol || parsed.base),
             symbolBase: parsed.base,
             side: parsed.side,
@@ -1333,8 +1351,9 @@
             target2,
             sl,
             status,
-            resultText: statusDisplayText(status),
-            chancePct: Number.isFinite(Number(raw.chancePct ?? raw.possibilityPct)) ? Math.round(Number(raw.chancePct ?? raw.possibilityPct)) : 70,
+            resultText: statusDisplayText(status, liveLtp, raw.resultText),
+            signalChancePct: Number.isFinite(rawChance) && rawChance > 0 ? Math.round(rawChance) : 0,
+            chancePct: initialChancePct,
             pinned: Boolean(raw.pinned) || isPinnedKey(id, `${parsed.base}::${entry.toFixed(1)}`, raw.sigId),
             lockedAtMs: Number(raw.lockedAtMs) || 0,
             seen: initialSeen,
@@ -2191,6 +2210,7 @@
 
     let __lastUpsertMutated = false;
     let __lastUpsertIsBrandNew = false;
+    let __lastIngestAnyNew = false;
     const ledgerRawFingerprints = new Map();
 
     function upsertSignal(raw, opts = {}) {
@@ -2255,6 +2275,14 @@
             if (rec.target1 > 0 && rec.target1 !== prevT1) { existing.target1 = rec.target1; mutated = true; }
             if (rec.target2 > 0 && rec.target2 !== prevT2) { existing.target2 = rec.target2; mutated = true; }
             if (rec.sl > 0 && rec.sl !== prevSl) { existing.sl = rec.sl; mutated = true; }
+            if (rec.chancePct > (Number(existing.chancePct) || 0)) { existing.chancePct = rec.chancePct; mutated = true; }
+            if (rec.signalChancePct > (Number(existing.signalChancePct) || 0)) { existing.signalChancePct = rec.signalChancePct; mutated = true; }
+            if (rec.isIntraday && !existing.isIntraday) { existing.isIntraday = true; existing.tradeType = 'INTRADAY'; mutated = true; }
+            if (rec.status === 'AUTO_SQ_OFF' && existing.status !== 'AUTO_SQ_OFF') {
+                existing.status = 'AUTO_SQ_OFF';
+                existing.resultText = rec.resultText;
+                mutated = true;
+            }
             if (rec.isLiveOcLtp && !prevLiveFlag) { existing.isLiveOcLtp = true; mutated = true; }
             if (rec.optOutcomeConfirmed) {
                 if (!prevConfirmed || existing.status !== rec.status) mutated = true;
@@ -2273,21 +2301,29 @@
                 existing.seen = true;
             }
             // T1 / T2 / SL Hit transitions MUST keep entry Seen (never turn Unseen)
-            if (existing.status !== prevStatus && (existing.status === 'TGT_1_HIT' || existing.status === 'TGT_2_HIT' || existing.status === 'SL_HIT')) {
+            const statusHitTransition = existing.status !== prevStatus && (existing.status === 'TGT_1_HIT' || existing.status === 'TGT_2_HIT' || existing.status === 'SL_HIT');
+            if (statusHitTransition) {
                 markRecordAutoSeen(existing);
                 recordNotificationEvent(existing, existing.status, Date.now());
                 mutated = true;
                 if (state.hydrated && !opts.silent) {
                     playNewSuggestionBeep();
                 }
-                if (global.RfMasterHub && typeof global.RfMasterHub.onHubSignalUpdate === 'function') {
-                    try { global.RfMasterHub.onHubSignalUpdate(existing, { isBrandNew: false, prevStatus, silent: Boolean(!state.hydrated || opts.silent) }); } catch (_) {}
-                }
             } else if (isSettledOrOutcomeStatus(existing) && !isExplicitlyUnseen(existing)) {
                 markRecordAutoSeen(existing);
             }
             if (existing.status !== prevStatus || existing.seen !== prevSeen || Math.abs((Number(existing.liveLtp) || 0) - prevLtp) > 0.005) {
                 mutated = true;
+            }
+            // Forward every real mutation (status hit, chancePct upgrade, LTP, T1/T2/SL) immediately to Master Hub
+            if ((mutated || statusHitTransition) && global.RfMasterHub && typeof global.RfMasterHub.onHubSignalUpdate === 'function') {
+                try {
+                    global.RfMasterHub.onHubSignalUpdate(existing, {
+                        isBrandNew: false,
+                        prevStatus,
+                        silent: Boolean(!state.hydrated || opts.silent)
+                    });
+                } catch (_) {}
             }
         } else {
             // Daily Risk Guard Auto-Stop: pause brand-new INDEX/MCX/EQUITY signals while keeping open trade LTP tracking alive
@@ -2383,6 +2419,7 @@
             if (__lastUpsertMutated) anyMutated = true;
             if (__lastUpsertIsBrandNew) anyNew = true;
         }
+        __lastIngestAnyNew = anyNew;
         if (anyMutated && !opts.skipRender) {
             enforceContractOverTransitions();
             savePersisted();
@@ -2420,6 +2457,9 @@
                 if (Array.isArray(list) && list.length > 0) {
                     if (ingestAidLedgerArray(list, { skipRender: true })) {
                         anyMutated = true;
+                    }
+                    if (__lastIngestAnyNew) {
+                        anyNew = true;
                     }
                 }
             }
@@ -3719,7 +3759,7 @@
             tr.innerHTML = `
                 <td class="notif-td-date" data-label="Date">${escapeHtml(rec.dateLabel)}</td>
                 <td class="notif-td-time" data-role="time" data-label="Time">${escapeHtml(ageStr)}</td>
-                <td class="notif-td-mod" data-label="Module"><span class="notif-mod-badge" style="--mod-color:${mod.color}">${escapeHtml(mod.label)}</span></td>
+                <td class="notif-td-mod" data-label="Module"><span class="notif-mod-badge" style="--mod-color:${mod.color}">${escapeHtml(mod.label)}</span>${rec.isIntraday ? ' <span class="mh-intraday-badge">INTRADAY</span>' : ''}</td>
                 <td class="notif-td-script" data-label="Contract">
                     <div class="notif-pipe-grid">
                         <span class="np-side ${sideCls}">${escapeHtml(rec.side)}</span>
@@ -4301,7 +4341,7 @@
         renderTable();
         hydrateFromDurableStores();
         // Only play beep alerts for genuinely NEW suggestions arriving after initial load
-        setTimeout(() => { state.hydrated = true; }, 3000);
+        setTimeout(() => { state.hydrated = true; }, 300);
 
         // Trigger initial live scans & exact option LTP fetch immediately
         pollLiveOptionLtps(true);
@@ -4316,15 +4356,24 @@
                 if ((Date.now() - ccbLastScanAt) >= 60000) {
                     scanCandleChartBasicSignals(false);
                 }
-            }, 5000);
+            }, 250);
         }
-        // Cross-tab instant sync whenever another tab saves a new AI/Candle/AIO signal
+        // Cross-tab instant sync whenever another tab saves a new AI/Candle/AIO/SpecialEquity signal
         if (!global.__rfNotifStorageBound) {
             global.__rfNotifStorageBound = true;
             global.addEventListener('storage', ev => {
                 const k = String(ev && ev.key || '');
-                if (k.startsWith('rf_ai_digital_') || k.startsWith('rf_aio_locked_signals_') || k.startsWith('rf_aio_master_signal_log')) {
+                if (
+                    k.startsWith('rf_ai_digital_') ||
+                    k.startsWith('rf_aio_locked_signals_') ||
+                    k.startsWith('rf_aio_master_signal_log') ||
+                    k.startsWith('rf_special_equity_') ||
+                    k.startsWith('rf_master_hub_')
+                ) {
                     syncFromExistingLedgers(false);
+                    if (global.RfMasterHub && typeof global.RfMasterHub.fastSync === 'function') {
+                        global.RfMasterHub.fastSync();
+                    }
                     queueImmediateOptionLtpPoll();
                 } else if (k === SEEN_KEY || k === PINNED_KEY || k === LOCKED_RECORDS_KEY || k === DELETED_KEY) {
                     loadPersisted();

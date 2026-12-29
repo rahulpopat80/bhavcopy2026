@@ -15360,3 +15360,117 @@ body.light-mode .mh-hdr-btn {
     }
 }
 
+/* Super-Aggressive Intraday Engine Badges & Status Strip */
+.mh-intraday-badge {
+    display: inline-flex;
+    align-items: center;
+    padding: 1px 6px;
+    border-radius: 4px;
+    font-size: 0.62rem;
+    font-weight: 800;
+    letter-spacing: 0.05em;
+    line-height: 1.35;
+    background: rgba(249, 115, 22, 0.22);
+    border: 1px solid rgba(251, 146, 60, 0.72);
+    color: #fdba74;
+    white-space: nowrap;
+}
+.mh-seg-btn.is-intraday.active {
+    border-color: #fb923c;
+    background: rgba(249, 115, 22, 0.22);
+    color: #fed7aa;
+}
+.mh-res-badge.is-sqoff {
+    background: rgba(245, 158, 11, 0.22);
+    border-color: rgba(251, 191, 36, 0.7);
+    color: #fde68a;
+    white-space: nowrap;
+    font-size: 0.60rem;
+    padding: 2px 5px;
+    letter-spacing: 0.01em;
+}
+@media (min-width: 1200px) {
+    .mh-tbl th,
+    .mh-tbl td {
+        padding-left: 6px;
+        padding-right: 6px;
+    }
+}
+.mh-intra-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+    padding: 8px 12px;
+    border: 1px solid rgba(251, 146, 60, 0.35);
+    background: linear-gradient(90deg, rgba(249, 115, 22, 0.10), rgba(15, 23, 42, 0.65));
+    border-radius: 10px;
+    font-size: 0.74rem;
+    color: #e2e8f0;
+}
+.mh-intra-left,
+.mh-intra-right {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+}
+.mh-intra-copy strong {
+    color: #fdba74;
+    font-weight: 700;
+}
+.mh-intra-status {
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 0.68rem;
+    font-weight: 700;
+    padding: 3px 8px;
+    border-radius: 6px;
+    border: 1px solid rgba(148, 163, 184, 0.35);
+    background: rgba(15, 23, 42, 0.65);
+    color: #cbd5e1;
+}
+.mh-intra-status.is-active {
+    border-color: rgba(16, 185, 129, 0.6);
+    background: rgba(16, 185, 129, 0.16);
+    color: #6ee7b7;
+}
+.mh-intra-status.is-scanning {
+    border-color: rgba(251, 146, 60, 0.7);
+    background: rgba(249, 115, 22, 0.2);
+    color: #fdba74;
+}
+body.light-mode .mh-intraday-badge {
+    background: #ffedd5;
+    border-color: #f97316;
+    color: #9a3412;
+}
+body.light-mode .mh-seg-btn.is-intraday.active {
+    background: #ffedd5;
+    border-color: #ea580c;
+    color: #9a3412;
+}
+body.light-mode .mh-res-badge.is-sqoff {
+    background: #fef3c7;
+    border-color: #d97706;
+    color: #92400e;
+}
+body.light-mode .mh-intra-bar {
+    background: linear-gradient(90deg, #fff7ed, #ffffff);
+    border-color: #fdba74;
+    color: #1e293b;
+}
+body.light-mode .mh-intra-copy strong {
+    color: #c2410c;
+}
+body.light-mode .mh-intra-status {
+    background: #f1f5f9;
+    border-color: #cbd5e1;
+    color: #334155;
+}
+body.light-mode .mh-intra-status.is-active {
+    background: #d1fae5;
+    border-color: #10b981;
+    color: #065f46;
+}
+
