@@ -14981,6 +14981,15 @@ body.light-mode .seq-hdr-btn {
     border-color: #60a5fa;
     color: #fff;
 }
+.mh-view-btn.is-archive {
+    border-color: rgba(245, 158, 11, 0.42);
+    color: #fcd34d;
+}
+.mh-view-btn.is-archive.active {
+    background: linear-gradient(135deg, #b45309, #d97706);
+    border-color: #fbbf24;
+    color: #fff;
+}
 .mh-seg-btn.active {
     border-color: #fbbf24;
     background: rgba(245, 158, 11, 0.18);
@@ -15093,6 +15102,27 @@ body.light-mode .seq-hdr-btn {
 .mh-tbl tbody td:nth-child(5),
 .mh-tbl tbody td:nth-child(15) {
     text-align: left;
+}
+.mh-tbl tbody td.mh-time-cell {
+    line-height: 1.18;
+}
+.mh-time-main {
+    display: inline;
+    font-weight: 600;
+}
+.mh-min-ago {
+    display: block;
+    font-size: 0.62rem;
+    font-weight: 600;
+    color: #94a3b8;
+    font-variant-numeric: tabular-nums;
+}
+body.light-mode .mh-min-ago {
+    color: #64748b;
+}
+body.light-mode .mh-view-btn.is-archive {
+    border-color: rgba(217, 119, 6, 0.5);
+    color: #92400e;
 }
 .mh-tbl tbody tr:hover { background: rgba(30, 41, 59, 0.55); }
 .mh-tbl tbody tr.is-pinned { background: rgba(245, 158, 11, 0.08); }

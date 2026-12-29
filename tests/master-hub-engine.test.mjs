@@ -109,3 +109,43 @@ test('tombstones, clear-all watermark, and pin-first sorting work accurately', (
     assert.equal(sorted[0].pnl, 750);
     assert.equal(sorted[0].changePct, 10);
 });
+
+test('dedupeMasterSignals collapses same-day shifted-strike and different-time duplicates (SILVERM scenario)', () => {
+    const tBase = Date.UTC(2026, 11, 23, 11, 5, 0); // 23 DEC 04:35 PM IST
+    const rows = [
+        Engine.normalizeMasterSignal({ id: 'm1', symbol: 'SILVERM', optionType: 'CE', expiryTag: '25JAN2027', strike: '149000', lotSize: 5, entry: 5601, liveLtp: 7868, status: 'TGT_2_HIT', chancePct: 90, timestampMs: tBase + 5.75 * 3600 * 1000 }),
+        Engine.normalizeMasterSignal({ id: 'm2', symbol: 'SILVERM', optionType: 'CE', expiryTag: '25JAN2027', strike: '148000', lotSize: 5, entry: 6032, liveLtp: 8437.5, status: 'TGT_2_HIT', chancePct: 89, timestampMs: tBase + 5.75 * 3600 * 1000 }),
+        Engine.normalizeMasterSignal({ id: 'm3', symbol: 'SILVERM', optionType: 'CE', expiryTag: '25JAN2027', strike: '148000', lotSize: 5, entry: 5944, liveLtp: 7691, status: 'TGT_2_HIT', chancePct: 88, timestampMs: tBase + 2.33 * 3600 * 1000 }),
+        Engine.normalizeMasterSignal({ id: 'm4', symbol: 'SILVERM', optionType: 'CE', expiryTag: '25JAN2027', strike: '149000', lotSize: 5, entry: 5714, liveLtp: 7868, status: 'TGT_2_HIT', chancePct: 87, timestampMs: tBase }),
+        Engine.normalizeMasterSignal({ id: 'eq1', symbol: 'ICICIBANK', optionType: 'CE', expiryTag: '29DEC2026', strike: '1630', lotSize: 700, entry: 3.9, liveLtp: 21.5, status: 'TGT_2_HIT', chancePct: 91, timestampMs: tBase - 3600 * 1000 }),
+        Engine.normalizeMasterSignal({ id: 'open1', symbol: 'NIFTY', optionType: 'CE', expiryTag: '29DEC2026', strike: '25350', lotSize: 75, entry: 120, liveLtp: 132, status: 'OPEN', chancePct: 80, timestampMs: tBase + 6 * 3600 * 1000 }),
+        Engine.normalizeMasterSignal({ id: 'open2', symbol: 'NIFTY', optionType: 'CE', expiryTag: '29DEC2026', strike: '25400', lotSize: 75, entry: 100, liveLtp: 105, status: 'OPEN', chancePct: 82, timestampMs: tBase + 30 * 3600 * 1000 })
+    ];
+
+    const deduped = Engine.dedupeMasterSignals(rows);
+    // 4 SILVERM CE 25JAN2027 on 23 DEC collapse into 1; 2 OPEN NIFTY CE 29DEC2026 collapse into 1; ICICIBANK stays 1
+    assert.equal(deduped.length, 3);
+    const silverm = deduped.find(r => r.symbol === 'SILVERM');
+    assert.ok(silverm);
+    assert.equal(silverm.chancePct, 90);
+    assert.equal(silverm.status, 'TGT_2_HIT');
+
+    // Contract Over classification: TGT_2_HIT & SL_HIT move to Contract Over; OPEN & TGT_1_HIT stay in Live Signals
+    assert.equal(Engine.isContractOver({ status: 'OPEN' }), false);
+    assert.equal(Engine.isContractOver({ status: 'TGT_1_HIT' }), false);
+    assert.equal(Engine.isContractOver({ status: 'TGT_2_HIT' }), true);
+    assert.equal(Engine.isContractOver({ status: 'SL_HIT' }), true);
+
+    assert.equal(deduped.filter(r => !Engine.isContractOver(r)).length, 1);
+    assert.equal(deduped.filter(r => Engine.isContractOver(r)).length, 2);
+});
+
+test('formatMinAgoSuffix returns clean human-readable Min Ago labels', () => {
+    const now = Date.UTC(2026, 11, 29, 6, 0, 0);
+    assert.equal(Engine.formatMinAgoSuffix(now - 15 * 1000, now), '(Just Now)');
+    assert.equal(Engine.formatMinAgoSuffix(now - 12 * 60 * 1000, now), '(12 Min Ago)');
+    assert.equal(Engine.formatMinAgoSuffix(now - 90 * 60 * 1000, now), '(1 H 30 M Ago)');
+    assert.equal(Engine.formatMinAgoSuffix(now - 2 * 3600 * 1000, now), '(2 H Ago)');
+    assert.equal(Engine.formatMinAgoSuffix(now - 26 * 3600 * 1000, now), '(1 D 2 H Ago)');
+});
+

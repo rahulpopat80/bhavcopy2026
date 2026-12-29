@@ -69,6 +69,21 @@
         return getIstParts(epochMs).dateKey;
     }
 
+    function formatMinAgoSuffix(createdMs, nowMs = Date.now()) {
+        const ts = Number(createdMs);
+        if (!Number.isFinite(ts) || ts <= 0) return '';
+        const diffSec = Math.max(0, Math.floor((nowMs - ts) / 1000));
+        const totalMins = Math.floor(diffSec / 60);
+        if (totalMins < 1) return '(Just Now)';
+        if (totalMins < 60) return `(${totalMins} Min Ago)`;
+        const hrs = Math.floor(totalMins / 60);
+        const rem = totalMins % 60;
+        if (hrs < 24) return rem > 0 ? `(${hrs} H ${rem} M Ago)` : `(${hrs} H Ago)`;
+        const days = Math.floor(hrs / 24);
+        const remH = hrs % 24;
+        return remH > 0 ? `(${days} D ${remH} H Ago)` : `(${days} D Ago)`;
+    }
+
     function normalizeSymbol(raw) {
         const s = String(raw || '').trim().toUpperCase();
         if (!s) return '';
@@ -153,14 +168,38 @@
         };
     }
 
-    function buildDedupKey(rec) {
+    function isContractOver(sig) {
+        if (!sig) return false;
+        const st = normalizeStatus(sig.status, sig.resultText);
+        return st === 'TGT_2_HIT' || st === 'SL_HIT';
+    }
+
+    function statusRank(status) {
+        const st = normalizeStatus(status, '');
+        if (st === 'TGT_2_HIT') return 3;
+        if (st === 'SL_HIT') return 2;
+        if (st === 'TGT_1_HIT') return 1;
+        return 0;
+    }
+
+    function getActiveLockKey(rec) {
         const seg = classifySegment(rec);
         const sym = normalizeSymbol(rec.symbol || rec.script);
         const side = normalizeOptionType(rec.optionType || rec.side || rec.callPut);
-        const strike = String(rec.strike ?? '--').trim().toUpperCase() || '--';
         const exp = String(rec.expiryTag || rec.expiry || '--').trim().toUpperCase() || '--';
-        const entryBucket = round2(parseNum(rec.entry)).toFixed(1);
-        return `${seg}|${sym}|${side}|${strike}|${exp}|${entryBucket}`;
+        return `${seg}|${sym}|${side}|${exp}`;
+    }
+
+    /**
+     * Strict same-day contract deduplication key:
+     * Prevents duplicate entries for the same Segment + Symbol + CE/PE + Expiry + IST Date,
+     * even when entry price drifts or ATM strike shifts by 1 step (e.g. SILVERM 148000 vs 149000).
+     */
+    function buildDedupKey(rec) {
+        const base = getActiveLockKey(rec);
+        const tsRaw = Number(rec.timestampMs || rec.createdMs || rec.updatedAt || 0);
+        const dateKey = String(rec.dateKey || getIstDateKey(tsRaw > 0 ? tsRaw : Date.now())).trim() || getIstDateKey(Date.now());
+        return `${base}|${dateKey}`;
     }
 
     function normalizeMasterSignal(raw) {
@@ -182,16 +221,17 @@
         const tsRaw = Number(raw.timestampMs || raw.createdMs || raw.updatedAt || 0);
         const timestampMs = Number.isFinite(tsRaw) && tsRaw > 0 ? tsRaw : Date.now();
         const ist = getIstParts(timestampMs);
+        const resolvedDateKey = String(raw.dateKey || ist.dateKey);
         const calc = computePnlAndChange(entry, liveLtp, lotSize);
         const dedupKey = buildDedupKey({
             segment,
             symbol,
             optionType,
-            strike: raw.strike,
             expiryTag: raw.expiryTag || raw.expiry,
-            entry
+            dateKey: resolvedDateKey,
+            timestampMs
         });
-        const id = String(raw.id || `mh_${dedupKey.replace(/[^A-Z0-9_|.-]/g, '')}_${ist.dateKey}`);
+        const id = String(raw.id || `mh_${dedupKey.replace(/[^A-Z0-9_|.-]/g, '')}`);
 
         return {
             id,
@@ -255,6 +295,74 @@
             changePct: calc.changePct,
             settledAtMs
         };
+    }
+
+    function mergeDuplicatePair(existing, candidate) {
+        if (!existing) return candidate;
+        if (!candidate) return existing;
+        const exRank = statusRank(existing.status);
+        const caRank = statusRank(candidate.status);
+        const exTs = Number(existing.timestampMs) || 0;
+        const caTs = Number(candidate.timestampMs) || 0;
+        const primary = caRank > exRank
+            ? candidate
+            : (exRank > caRank ? existing : (caTs >= exTs ? candidate : existing));
+        const secondary = primary === existing ? candidate : existing;
+        const entry = primary.entry > 0 ? primary.entry : secondary.entry;
+        const liveLtp = primary.liveLtp > 0 ? primary.liveLtp : secondary.liveLtp;
+        const lotSize = primary.lotSize > 0 ? primary.lotSize : secondary.lotSize;
+        const calc = computePnlAndChange(entry, liveLtp, lotSize);
+        return {
+            ...secondary,
+            ...primary,
+            pinned: Boolean(existing.pinned || candidate.pinned),
+            chancePct: Math.max(Number(existing.chancePct) || 0, Number(candidate.chancePct) || 0),
+            target1: primary.target1 > 0 ? primary.target1 : secondary.target1,
+            target2: primary.target2 > 0 ? primary.target2 : secondary.target2,
+            sl: primary.sl > 0 ? primary.sl : secondary.sl,
+            entry,
+            liveLtp,
+            lotSize,
+            pnl: calc.pnl,
+            changePct: calc.changePct,
+            settledAtMs: Math.max(Number(existing.settledAtMs) || 0, Number(candidate.settledAtMs) || 0),
+            newUntilMs: Math.max(Number(existing.newUntilMs) || 0, Number(candidate.newUntilMs) || 0),
+            msgTag: primary.msgTag || secondary.msgTag,
+            msgKey: primary.msgKey || secondary.msgKey,
+            msgTimeMs: Math.max(Number(existing.msgTimeMs) || 0, Number(candidate.msgTimeMs) || 0) || undefined
+        };
+    }
+
+    function dedupeMasterSignals(list) {
+        if (!Array.isArray(list) || list.length === 0) return [];
+        const byDedup = new Map();
+        for (const item of list) {
+            if (!item) continue;
+            const key = buildDedupKey(item);
+            if (!byDedup.has(key)) {
+                byDedup.set(key, { ...item, dedupKey: key });
+            } else {
+                byDedup.set(key, mergeDuplicatePair(byDedup.get(key), { ...item, dedupKey: key }));
+            }
+        }
+        // Second pass: collapse multiple currently-OPEN entries for the same Segment+Symbol+Side+Expiry across dates
+        const activeByLock = new Map();
+        const result = [];
+        for (const item of byDedup.values()) {
+            if (isContractOver(item)) {
+                result.push(item);
+                continue;
+            }
+            const lockKey = getActiveLockKey(item);
+            if (!activeByLock.has(lockKey)) {
+                activeByLock.set(lockKey, result.length);
+                result.push(item);
+            } else {
+                const idx = activeByLock.get(lockKey);
+                result[idx] = mergeDuplicatePair(result[idx], item);
+            }
+        }
+        return result;
     }
 
     function sortMasterRows(rows) {
@@ -406,6 +514,7 @@
         DEFAULT_RISK_CONFIG,
         getIstParts,
         getIstDateKey,
+        formatMinAgoSuffix,
         normalizeSymbol,
         classifySegment,
         getSegmentMinRule,
@@ -413,10 +522,14 @@
         normalizeOptionType,
         normalizeStatus,
         statusToResultText,
+        isContractOver,
+        statusRank,
+        getActiveLockKey,
         computePnlAndChange,
         buildDedupKey,
         normalizeMasterSignal,
         reconcileMasterStatus,
+        dedupeMasterSignals,
         sortMasterRows,
         isTombstoned,
         sanitizeRiskConfig,

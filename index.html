@@ -38,7 +38,7 @@
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
     <meta name="apple-mobile-web-app-title" content="RahulFinance">
     <!-- Stylesheet -->
-    <link rel="stylesheet" href="/style.css?v=20261228mh1">
+    <link rel="stylesheet" href="/style.css?v=20261228mh2">
     <!-- Import Map for @tanstack/table-core v9 ESM -->
     <script type="importmap">
     {
@@ -202,10 +202,6 @@
                     <button class="nav-btn" id="tab-demo-trading" data-workspace-title="Demo Trading — Live Positions">
                         <i data-lucide="wallet" class="rf-icon demo-nav-icon"></i>
                         <span>Demo Trading</span>
-                    </button>
-                    <button class="nav-btn" id="tab-special-equity" data-workspace-title="Special Equity — NSE EQUITY CE-PE">
-                        <i data-lucide="radar" class="rf-icon seq-nav-icon"></i>
-                        <span>Special Equity</span>
                     </button>
                 </div>
 
@@ -821,6 +817,9 @@
                             <button type="button" class="mh-view-btn" data-mh-view="special_msg" role="tab">
                                 SPECIAL MSG <span id="mh-cnt-msg">0</span>
                             </button>
+                            <button type="button" class="mh-view-btn is-archive" data-mh-view="contract_over" role="tab">
+                                Contract Over <span id="mh-cnt-over">0</span>
+                            </button>
                         </div>
                         <div id="mh-segment-filters" class="mh-seg-filters" role="group" aria-label="Filter by Segment">
                             <button type="button" class="mh-seg-btn active" data-mh-seg="ALL">ALL <span id="mh-cnt-all">0</span></button>
@@ -845,7 +844,7 @@
                                 <thead>
                                     <tr>
                                         <th>DATE</th>
-                                        <th>TIME</th>
+                                        <th>TIME (Min Ago)</th>
                                         <th>CALL/PUT</th>
                                         <th>SCRIPT NAME</th>
                                         <th>EXP. DATE</th>
@@ -1050,111 +1049,6 @@
                         </div>
                         <div id="demo-positions-grid" class="demo-positions-grid"></div>
                     </section>
-                </div>
-
-                <!-- Dedicated Workspace: Special Equity (NSE EQUITY CE-PE 5-Indicator Confluence Engine) -->
-                <div id="special-equity-tab-content" class="seq-shell hidden" role="region" aria-label="Special Equity NSE EQUITY CE-PE">
-                    <div class="seq-header-bar">
-                        <div class="seq-header-left">
-                            <h2><i class="fa-solid fa-crosshairs" aria-hidden="true"></i> Special Equity <span class="seq-tag">NSE EQUITY CE-PE</span></h2>
-                            <p>12 High-Liquidity F&amp;O Stocks · 5-Min Spot · Strict Entry Gate: <strong>ALL 5/5 Indicators Positive</strong> (VWAP + EMA 9/21 + SuperTrend 7,2 + RVOL ≥ 1.5x + 15m ORB) &amp; <strong>Profit Chance &gt; 75% (85%–95%)</strong> · Real-Time Sync with NOTIFICATION MSG</p>
-                        </div>
-                        <div class="seq-header-actions">
-                            <span id="seq-session-badge" class="seq-session-pill is-closed">Checking IST...</span>
-                            <span id="seq-last-scan" class="seq-sync-pill">Idle</span>
-                            <button type="button" id="seq-scan-now-btn" class="seq-hdr-btn is-primary">
-                                <i class="fa-solid fa-radar" aria-hidden="true"></i> Scan Now
-                            </button>
-                            <button type="button" id="seq-autoscan-btn" class="seq-hdr-btn is-active" aria-pressed="true">
-                                <i class="fa-solid fa-bolt" aria-hidden="true"></i> Auto Scan: ON
-                            </button>
-                            <button type="button" id="seq-clear-unlocked-btn" class="seq-hdr-btn is-danger">
-                                <i class="fa-solid fa-trash-can" aria-hidden="true"></i> Clear Closed
-                            </button>
-                        </div>
-                    </div>
-
-                    <!-- Dedicated Tips Table (Exact 16 Columns matching NOTIFICATION MSG) -->
-                    <section class="seq-table-card" aria-label="Special Equity Generated Tips Log">
-                        <div class="seq-table-head">
-                            <h3><i class="fa-solid fa-table-list" aria-hidden="true"></i> Special Equity — Live Tips List</h3>
-                            <div class="seq-table-meta">
-                                <span class="seq-live-dot" aria-hidden="true"></span>
-                                <span>Live LTP Sync · 900ms</span>
-                                <span id="seq-table-count" class="seq-count-pill">0 Tips</span>
-                            </div>
-                        </div>
-                        <div class="seq-table-wrap">
-                            <table class="seq-tbl">
-                                <thead>
-                                    <tr>
-                                        <th>DATE</th>
-                                        <th>TIME</th>
-                                        <th>CALL/PUT</th>
-                                        <th>SCRIPT NAME</th>
-                                        <th>EXP. DATE</th>
-                                        <th>STRIKE PRICE</th>
-                                        <th>LOT SIZE</th>
-                                        <th class="seq-th-chk" title="Check to pin row on top">CHECK BOX</th>
-                                        <th>ENTRY</th>
-                                        <th>LIVE RATE</th>
-                                        <th>P/L</th>
-                                        <th>TARGET-1</th>
-                                        <th>TARGET-2</th>
-                                        <th>SL</th>
-                                        <th>RESULT</th>
-                                        <th>CHANGE%</th>
-                                    </tr>
-                                </thead>
-                                <tbody id="seq-signals-tbody">
-                                    <tr>
-                                        <td colspan="16" class="seq-empty-row">No confirmed entries yet. Entry appears <strong>ONLY</strong> when <strong>ALL 5/5 indicators are positive</strong> AND <strong>profit chance &gt; 75% (85%–95%)</strong> during active IST windows (<strong>09:30–11:30 AM</strong> &amp; <strong>01:45–03:00 PM IST</strong>).</td>
-                                    </tr>
-                                </tbody>
-                            </table>
-                        </div>
-                    </section>
-
-                    <!-- Summary Metrics Strip -->
-                    <div class="seq-stats-strip">
-                        <div class="seq-stat-box">
-                            <span class="seq-stat-lbl">Target Universe</span>
-                            <strong id="seq-stat-universe" class="seq-stat-val">12</strong>
-                        </div>
-                        <div class="seq-stat-box">
-                            <span class="seq-stat-lbl">5/5 Aligned Now</span>
-                            <strong id="seq-stat-aligned" class="seq-stat-val is-accent">0</strong>
-                        </div>
-                        <div class="seq-stat-box">
-                            <span class="seq-stat-lbl">Open Locked Trades</span>
-                            <strong id="seq-stat-open" class="seq-stat-val">0</strong>
-                        </div>
-                        <div class="seq-stat-box">
-                            <span class="seq-stat-lbl">Targets / SL Hits</span>
-                            <strong id="seq-stat-hits" class="seq-stat-val">0 / 0</strong>
-                        </div>
-                        <div class="seq-stat-box">
-                            <span class="seq-stat-lbl">Net P/L (1 Lot)</span>
-                            <strong id="seq-stat-pnl" class="seq-stat-val">₹0.00</strong>
-                        </div>
-                    </div>
-
-                    <!-- Scanner Filter Bar -->
-                    <div class="seq-filter-row">
-                        <div id="seq-filter-bar" class="seq-filter-bar" role="group" aria-label="Filter NSE F&amp;O stocks">
-                            <button type="button" class="seq-filter-btn active" data-seq-filter="all">ALL (12)</button>
-                            <button type="button" class="seq-filter-btn" data-seq-filter="aligned">Near Setup (4–5/5)</button>
-                            <button type="button" class="seq-filter-btn" data-seq-filter="ce">Bullish CE</button>
-                            <button type="button" class="seq-filter-btn" data-seq-filter="pe">Bearish PE</button>
-                            <button type="button" class="seq-filter-btn" data-seq-filter="locked">Active Locked</button>
-                        </div>
-                        <div class="seq-window-note">
-                            Active Windows: <strong>09:30–11:30 AM</strong> &amp; <strong>01:45–03:00 PM IST</strong> · Lunch Blocked: <strong>12:00–01:30 PM</strong>
-                        </div>
-                    </div>
-
-                    <!-- 12-Stock Live 5-Indicator Scanner Cards -->
-                    <div id="seq-scanner-grid" class="seq-scanner-grid" aria-label="Live 12-stock 5-indicator confluence scanner"></div>
                 </div>
 
                 <!-- Flagship Workspace: Rahul All-in-One Trading Terminal (4 Integrated Modules) -->
@@ -4433,10 +4327,10 @@
     <script src="/rf-push.js?v=20261222h" defer></script>
     <script src="/demo-trading-engine.js?v=20261223demo2" defer></script>
     <script src="/rf-demo-trading.js?v=20261223demo2" defer></script>
-    <script src="/master-hub-engine.js?v=20261228mh1" defer></script>
-    <script src="/rf-master-hub.js?v=20261228mh1" defer></script>
+    <script src="/master-hub-engine.js?v=20261228mh2" defer></script>
+    <script src="/rf-master-hub.js?v=20261228mh2" defer></script>
     <script src="/special-equity-engine.js?v=20261228seq4" defer></script>
-    <script src="/rf-special-equity.js?v=20261228mh1" defer></script>
+    <script src="/rf-special-equity.js?v=20261228mh2" defer></script>
     <script src="/app.js?v=20261222f" defer></script>
 </body>
 </html>

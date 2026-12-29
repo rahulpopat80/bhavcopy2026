@@ -612,12 +612,12 @@
             state.scanTimer = setInterval(() => {
                 if (!state.autoScan) return;
                 updateSessionBadge();
-                if (isTabVisible()) runFullScan();
+                runFullScan();
             }, SCAN_INTERVAL_MS);
         }
         if (!state.ltpTimer) {
             state.ltpTimer = setInterval(() => {
-                if (isTabVisible() || state.signals.some(s => s.status === 'OPEN' || s.status === 'TGT_1_HIT')) {
+                if (state.signals.some(s => s.status === 'OPEN' || s.status === 'TGT_1_HIT')) {
                     pollLiveLtps();
                 }
             }, LTP_POLL_MS);
@@ -734,6 +734,11 @@
         renderSignalsTable();
         updateStatsStrip();
         ensureTimers();
+        // Run initial silent background scan shortly after startup so Master Hub stays fed without a separate tab
+        setTimeout(() => {
+            pullCloud();
+            if (state.autoScan) runFullScan();
+        }, 4500);
     }
 
     if (document.readyState === 'loading') {

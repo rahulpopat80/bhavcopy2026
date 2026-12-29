@@ -154,7 +154,7 @@
     // Hub State
     // ---------------------------------------------------------------------
     const state = {
-        activeView: 'live',       // 'live' | 'special_msg'
+        activeView: 'live',       // 'live' | 'special_msg' | 'contract_over'
         segmentFilter: 'ALL',     // 'ALL' | 'INDEX' | 'MCX' | 'EQUITY'
         signals: [],              // unified normalized master records
         specialMsgs: [],          // 0ms notification feed events for Master Hub
@@ -229,15 +229,17 @@
                 state.pinnedKeys = parsed.pinnedKeys;
             }
             if (Array.isArray(parsed.signals) && eng) {
-                state.signals = parsed.signals
+                const rawNorm = parsed.signals
                     .map(s => eng.normalizeMasterSignal(s))
                     .filter(s => s && eng.passesSegmentGate(s) && !eng.isTombstoned(s, state.tombstones, state.clearedBeforeMs))
                     .map(s => ({ ...s, pinned: Boolean(s.pinned || state.pinnedKeys[s.id] || state.pinnedKeys[s.dedupKey]) }));
+                state.signals = eng.dedupeMasterSignals(rawNorm);
             }
             if (Array.isArray(parsed.specialMsgs)) {
-                state.specialMsgs = parsed.specialMsgs
-                    .filter(m => m && !eng?.isTombstoned(m, state.tombstones, state.clearedBeforeMs))
-                    .slice(0, 200);
+                const rawMsgs = parsed.specialMsgs
+                    .map(m => eng ? (eng.normalizeMasterSignal(m) ? { ...eng.normalizeMasterSignal(m), msgTag: m.msgTag, msgKey: m.msgKey, msgTimeMs: m.msgTimeMs } : null) : m)
+                    .filter(m => m && (!eng || (eng.passesSegmentGate(m) && !eng.isTombstoned(m, state.tombstones, state.clearedBeforeMs))));
+                state.specialMsgs = (eng ? eng.dedupeMasterSignals(rawMsgs) : rawMsgs).slice(0, 200);
             }
             state.lastCloudUpdatedAt = Number(parsed.updatedAt) || 0;
         } catch (_) {}
@@ -307,15 +309,20 @@
             syncRiskInputsFromState();
         }
         if (Array.isArray(data.signals)) {
-            state.signals = data.signals
+            const rawNorm = data.signals
                 .map(s => eng.normalizeMasterSignal(s))
                 .filter(s => s && eng.passesSegmentGate(s) && !eng.isTombstoned(s, state.tombstones, state.clearedBeforeMs))
                 .map(s => ({ ...s, pinned: Boolean(state.pinnedKeys[s.id] || state.pinnedKeys[s.dedupKey] || s.pinned) }));
+            state.signals = eng.dedupeMasterSignals(rawNorm);
         }
         if (Array.isArray(data.specialMsgs)) {
-            state.specialMsgs = data.specialMsgs
-                .filter(m => m && !eng.isTombstoned(m, state.tombstones, state.clearedBeforeMs))
-                .slice(0, 200);
+            const rawMsgs = data.specialMsgs
+                .map(m => {
+                    const n = eng.normalizeMasterSignal(m);
+                    return n ? { ...n, msgTag: m.msgTag, msgKey: m.msgKey, msgTimeMs: m.msgTimeMs } : null;
+                })
+                .filter(m => m && eng.passesSegmentGate(m) && !eng.isTombstoned(m, state.tombstones, state.clearedBeforeMs));
+            state.specialMsgs = eng.dedupeMasterSignals(rawMsgs).slice(0, 200);
         }
         try {
             localStorage.setItem(STORAGE_KEY, JSON.stringify({
@@ -400,27 +407,42 @@
         // Never resurrect tombstoned or cleared records
         if (eng.isTombstoned(norm, state.tombstones, state.clearedBeforeMs)) return null;
 
-        const existingIdx = state.signals.findIndex(s => s.id === norm.id || s.dedupKey === norm.dedupKey);
+        const normLockKey = eng.getActiveLockKey(norm);
+        const normIsOpen = !eng.isContractOver(norm);
+        const existingIdx = state.signals.findIndex(s => {
+            if (s.id === norm.id || s.dedupKey === norm.dedupKey) return true;
+            // Also prevent duplicate currently-OPEN entries for same Symbol+Side+Expiry across dates
+            if (normIsOpen && !eng.isContractOver(s) && eng.getActiveLockKey(s) === normLockKey) return true;
+            return false;
+        });
         if (existingIdx !== -1) {
             const ex = state.signals[existingIdx];
             const prevSt = prevStatus || ex.status;
             const prevLtp = ex.liveLtp;
+            const exRank = eng.statusRank(ex.status);
+            const normRank = eng.statusRank(norm.status);
+            const keepStatus = normRank >= exRank ? norm.status : ex.status;
+            const keepResultText = normRank >= exRank ? norm.resultText : ex.resultText;
+            const keepNewerStrike = normRank > exRank || (norm.timestampMs >= ex.timestampMs);
             const merged = {
                 ...ex,
+                strike: keepNewerStrike ? norm.strike : ex.strike,
                 liveLtp: norm.liveLtp > 0 ? norm.liveLtp : ex.liveLtp,
-                status: norm.status !== 'OPEN' ? norm.status : ex.status,
-                resultText: norm.status !== 'OPEN' ? norm.resultText : ex.resultText,
+                status: keepStatus,
+                resultText: keepResultText,
                 target1: norm.target1 > 0 ? norm.target1 : ex.target1,
                 target2: norm.target2 > 0 ? norm.target2 : ex.target2,
                 sl: norm.sl > 0 ? norm.sl : ex.sl,
                 chancePct: Math.max(ex.chancePct, norm.chancePct),
                 pinned: Boolean(ex.pinned || state.pinnedKeys[ex.id] || state.pinnedKeys[ex.dedupKey]),
-                settledAtMs: norm.settledAtMs || ex.settledAtMs || 0
+                settledAtMs: Math.max(ex.settledAtMs || 0, norm.settledAtMs || 0)
             };
             const calc = eng.computePnlAndChange(merged.entry, merged.liveLtp, merged.lotSize);
             merged.pnl = calc.pnl;
             merged.changePct = calc.changePct;
             state.signals[existingIdx] = merged;
+            // Keep SPECIAL MSG synced in-place with no duplicate row
+            pushSpecialMsgEntry(merged, merged.status === 'OPEN' ? 'NEW' : merged.resultText);
 
             // Celebratory chime on TARGET-1 / TARGET-2 hit
             if (!silent && prevSt !== merged.status && (merged.status === 'TGT_1_HIT' || merged.status === 'TGT_2_HIT')) {
@@ -478,15 +500,28 @@
     }
 
     function pushSpecialMsgEntry(sig, tag) {
+        const eng = getEngine();
+        const dedupKey = eng ? eng.buildDedupKey(sig) : (sig.dedupKey || sig.id);
+        const lockKey = eng ? eng.getActiveLockKey(sig) : '';
+        const isOpen = eng ? !eng.isContractOver(sig) : (sig.status !== 'TGT_2_HIT' && sig.status !== 'SL_HIT');
         const entry = {
             ...sig,
-            msgTag: tag || 'NEW',
-            msgKey: `${sig.id}_${tag || 'NEW'}`,
+            dedupKey,
+            msgTag: tag || (sig.status === 'OPEN' ? 'NEW' : sig.resultText),
+            msgKey: dedupKey,
             msgTimeMs: Date.now()
         };
-        const idx = state.specialMsgs.findIndex(m => m.msgKey === entry.msgKey);
-        if (idx !== -1) state.specialMsgs[idx] = entry;
-        else state.specialMsgs.unshift(entry);
+        const idx = state.specialMsgs.findIndex(m => {
+            if (!m) return false;
+            if (m.id === sig.id || m.dedupKey === dedupKey || m.msgKey === dedupKey) return true;
+            if (isOpen && eng && !eng.isContractOver(m) && eng.getActiveLockKey(m) === lockKey) return true;
+            return false;
+        });
+        if (idx !== -1) {
+            state.specialMsgs[idx] = { ...state.specialMsgs[idx], ...entry, pinned: Boolean(state.specialMsgs[idx].pinned || entry.pinned) };
+        } else {
+            state.specialMsgs.unshift(entry);
+        }
         if (state.specialMsgs.length > 200) state.specialMsgs.length = 200;
     }
 
@@ -631,8 +666,9 @@
         if (sig && sig.dedupKey) state.tombstones[sig.dedupKey] = now;
         delete state.pinnedKeys[id];
         if (sig && sig.dedupKey) delete state.pinnedKeys[sig.dedupKey];
-        state.signals = state.signals.filter(s => s.id !== id);
-        state.specialMsgs = state.specialMsgs.filter(m => m.id !== id);
+        const delDedup = sig && sig.dedupKey ? sig.dedupKey : '';
+        state.signals = state.signals.filter(s => s.id !== id && (!delDedup || s.dedupKey !== delDedup));
+        state.specialMsgs = state.specialMsgs.filter(m => m.id !== id && (!delDedup || m.dedupKey !== delDedup));
         saveState({ pushImmediate: true });
         checkRiskTransitionAndAlert();
         renderAll();
@@ -783,19 +819,48 @@
         }
     }
 
+    function getBaseRowsForView(view) {
+        const eng = getEngine();
+        if (!eng) return [];
+        const v = view || state.activeView;
+        if (v === 'special_msg') return eng.dedupeMasterSignals(state.specialMsgs);
+        if (v === 'contract_over') return eng.dedupeMasterSignals(state.signals).filter(s => eng.isContractOver(s));
+        // 'live' -> MASTER LIVE SIGNALS shows ONLY active OPEN / TGT_1_HIT entries
+        return eng.dedupeMasterSignals(state.signals).filter(s => !eng.isContractOver(s));
+    }
+
     function getVisibleRows() {
         const eng = getEngine();
         if (!eng) return [];
-        const base = state.activeView === 'special_msg' ? state.specialMsgs : state.signals;
+        const base = getBaseRowsForView(state.activeView);
         const filtered = state.segmentFilter === 'ALL'
             ? base
             : base.filter(s => s.segment === state.segmentFilter);
         return eng.sortMasterRows(filtered);
     }
 
+    function refreshMinAgoLabels() {
+        const eng = getEngine();
+        if (!eng || !isTabVisible()) return;
+        const now = Date.now();
+        document.querySelectorAll('#mh-table-tbody [data-f="ago"]').forEach(el => {
+            const ts = Number(el.dataset.ts || 0);
+            if (ts > 0) {
+                const txt = eng.formatMinAgoSuffix(ts, now);
+                if (el.textContent !== txt) el.textContent = txt;
+            }
+        });
+    }
+
     function patchRowDom(sig, prevLtp) {
+        const eng = getEngine();
         const tr = document.querySelector(`#mh-table-tbody tr[data-mh-id="${CSS.escape(sig.id)}"]`);
         if (!tr) return;
+        const agoEl = tr.querySelector('[data-f="ago"]');
+        if (agoEl && eng && sig.timestampMs > 0) {
+            const nextAgo = eng.formatMinAgoSuffix(sig.timestampMs, Date.now());
+            if (agoEl.textContent !== nextAgo) agoEl.textContent = nextAgo;
+        }
         const ltpEl = tr.querySelector('[data-f="ltp"]');
         if (ltpEl) {
             const nextTxt = `₹${fmtNum(sig.liveLtp, 2)}`;
@@ -826,26 +891,37 @@
     }
 
     function renderCounts() {
-        const base = state.activeView === 'special_msg' ? state.specialMsgs : state.signals;
+        const liveRows = getBaseRowsForView('live');
+        const msgRows = getBaseRowsForView('special_msg');
+        const overRows = getBaseRowsForView('contract_over');
+        const activeBase = state.activeView === 'special_msg' ? msgRows : (state.activeView === 'contract_over' ? overRows : liveRows);
         const set = (id, v) => { const el = document.getElementById(id); if (el) el.textContent = String(v); };
-        set('mh-cnt-live', state.signals.length);
-        set('mh-cnt-msg', state.specialMsgs.length);
-        set('mh-cnt-all', base.length);
-        set('mh-cnt-index', base.filter(s => s.segment === 'INDEX').length);
-        set('mh-cnt-mcx', base.filter(s => s.segment === 'MCX').length);
-        set('mh-cnt-equity', base.filter(s => s.segment === 'EQUITY').length);
+        set('mh-cnt-live', liveRows.length);
+        set('mh-cnt-msg', msgRows.length);
+        set('mh-cnt-over', overRows.length);
+        set('mh-cnt-all', activeBase.length);
+        set('mh-cnt-index', activeBase.filter(s => s.segment === 'INDEX').length);
+        set('mh-cnt-mcx', activeBase.filter(s => s.segment === 'MCX').length);
+        set('mh-cnt-equity', activeBase.filter(s => s.segment === 'EQUITY').length);
     }
 
     function renderTable() {
+        const eng = getEngine();
         const tbody = document.getElementById('mh-table-tbody');
         if (!tbody) return;
         renderCounts();
         const rows = getVisibleRows();
         const countBadge = document.getElementById('mh-table-count');
-        if (countBadge) countBadge.textContent = `${rows.length} ${state.activeView === 'special_msg' ? 'Msgs' : 'Signals'}`;
+        if (countBadge) {
+            const unit = state.activeView === 'special_msg' ? 'Msgs' : (state.activeView === 'contract_over' ? 'Over' : 'Open');
+            countBadge.textContent = `${rows.length} ${unit}`;
+        }
 
         if (rows.length === 0) {
-            tbody.innerHTML = `<tr><td colspan="16" class="mh-empty-row">No qualifying signals yet. Active gates: <strong>INDEX &gt; 75%</strong> · <strong>MCX ≥ 85%</strong> · <strong>EQUITY ≥ 85%</strong>. Instant 0ms sync with audio alerts &amp; Daily Risk Guard protection.</td></tr>`;
+            const emptyMsg = state.activeView === 'contract_over'
+                ? 'No settled trades yet. <strong>TGT 2 HIT</strong> and <strong>SL HIT</strong> entries move here automatically from <strong>MASTER LIVE SIGNALS</strong>.'
+                : 'No open qualifying signals right now. Active gates: <strong>INDEX &gt; 75%</strong> · <strong>MCX ≥ 85%</strong> · <strong>EQUITY ≥ 85%</strong>. Settled trades move to <strong>Contract Over</strong>.';
+            tbody.innerHTML = `<tr><td colspan="16" class="mh-empty-row">${emptyMsg}</td></tr>`;
             return;
         }
 
@@ -858,11 +934,15 @@
             const chgCls = sig.changePct > 0 ? 'is-pos' : (sig.changePct < 0 ? 'is-neg' : '');
             const isNew = Boolean((sig.newUntilMs || state.newSignalTimestamps.get(sig.id) || 0) > now);
             const rowCls = [sig.pinned ? 'is-pinned' : '', isNew ? 'mh-row-new' : ''].filter(Boolean).join(' ');
+            const agoText = eng ? eng.formatMinAgoSuffix(sig.timestampMs, now) : '';
 
             return `
                 <tr data-mh-id="${esc(sig.id)}" class="${rowCls}">
                     <td class="mh-num">${esc(sig.dateStr || '--')}</td>
-                    <td class="mh-num">${esc(sig.timeStr || '--')}</td>
+                    <td class="mh-num mh-time-cell">
+                        <span class="mh-time-main">${esc(sig.timeStr || '--')}</span>
+                        ${agoText ? `<span class="mh-min-ago" data-f="ago" data-ts="${Number(sig.timestampMs) || 0}">${esc(agoText)}</span>` : ''}
+                    </td>
                     <td><span class="mh-side-pill ${sideCls}">${esc(sig.optionType === 'PE' ? 'PUT (PE)' : 'CALL (CE)')}</span></td>
                     <td class="mh-sym-cell">
                         <span class="mh-seg-badge ${segCls}">${esc(sig.segment)}</span>
@@ -986,9 +1066,12 @@
         renderAll();
 
         if (!state.ltpTimer) {
+            let tickCount = 0;
             state.ltpTimer = setInterval(() => {
                 pollLiveLtps();
                 subscribeCloud();
+                tickCount += 1;
+                if (tickCount % 16 === 0) refreshMinAgoLabels();
             }, LTP_POLL_MS);
         }
         setTimeout(subscribeCloud, 1800);
