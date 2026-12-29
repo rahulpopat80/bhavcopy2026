@@ -1,7 +1,7 @@
 // =========================================================================
 // Rahul Finance — Demo Trading Engine (Pure Calculation & Symbol Helpers)
-// Supports NIFTY 50, BANK NIFTY, SENSEX, GOLD MINI, SILVER MINI,
-// all NSE F&O stocks, and all NSE listed cash equities.
+// Supports NIFTY 50, BANK NIFTY, SENSEX, GOLD, GOLD MINI, SILVER, SILVER MINI,
+// all NSE F&O stocks (Futures & Options), and all NSE listed cash equities.
 // Works identically in browser (window.DemoTradingEngine) and Node tests.
 // =========================================================================
 (function (root, factory) {
@@ -19,8 +19,10 @@
         { symbol: 'NIFTY', display: 'NIFTY', label: 'NIFTY 50', yahooSymbol: '^NSEI', ocSymbol: 'NIFTY', exchangeFno: 'NFO', exchangeCash: 'NSE', lotSize: 75, strikeStep: 50, isIndex: true },
         { symbol: 'BANKNIFTY', display: 'BANKNIFTY', label: 'BANK NIFTY', yahooSymbol: '^NSEBANK', ocSymbol: 'BANKNIFTY', exchangeFno: 'NFO', exchangeCash: 'NSE', lotSize: 30, strikeStep: 100, isIndex: true },
         { symbol: 'SENSEX', display: 'SENSEX', label: 'SENSEX', yahooSymbol: '^BSESN', ocSymbol: 'SENSEX', exchangeFno: 'BFO', exchangeCash: 'BSE', lotSize: 20, strikeStep: 100, isIndex: true },
-        { symbol: 'GOLDM', display: 'GOLDM', label: 'GOLD MINI', yahooSymbol: 'GOLDM_INR', ocSymbol: 'GOLDM', exchangeFno: 'MCX', exchangeCash: 'MCX', lotSize: 10, strikeStep: 100, isMcx: true },
-        { symbol: 'SILVERM', display: 'SILVERM', label: 'SILVER MINI', yahooSymbol: 'SILVERM_INR', ocSymbol: 'SILVERM', exchangeFno: 'MCX', exchangeCash: 'MCX', lotSize: 5, strikeStep: 250, isMcx: true },
+        { symbol: 'GOLD', display: 'GOLD', label: 'GOLD', yahooSymbol: 'GOLD_INR', ocSymbol: 'GOLD', liveMarketKey: 'gold', exchangeFno: 'MCX', exchangeCash: 'MCX', lotSize: 100, strikeStep: 100, isMcx: true },
+        { symbol: 'GOLDM', display: 'GOLDM', label: 'GOLD MINI', yahooSymbol: 'GOLDM_INR', ocSymbol: 'GOLDM', liveMarketKey: 'goldMini', exchangeFno: 'MCX', exchangeCash: 'MCX', lotSize: 10, strikeStep: 100, isMcx: true },
+        { symbol: 'SILVER', display: 'SILVER', label: 'SILVER', yahooSymbol: 'SILVER_INR', ocSymbol: 'SILVER', liveMarketKey: 'silver', exchangeFno: 'MCX', exchangeCash: 'MCX', lotSize: 30, strikeStep: 500, isMcx: true },
+        { symbol: 'SILVERM', display: 'SILVERM', label: 'SILVER MINI', yahooSymbol: 'SILVERM_INR', ocSymbol: 'SILVERM', liveMarketKey: 'silverMini', exchangeFno: 'MCX', exchangeCash: 'MCX', lotSize: 5, strikeStep: 250, isMcx: true },
         { symbol: 'FINNIFTY', display: 'FINNIFTY', label: 'FIN NIFTY', yahooSymbol: 'NIFTY_FIN_SERVICE.NS', ocSymbol: 'FINNIFTY', exchangeFno: 'NFO', exchangeCash: 'NSE', lotSize: 65, strikeStep: 50, isIndex: true },
         { symbol: 'MIDCPNIFTY', display: 'MIDCPNIFTY', label: 'MIDCAP NIFTY', yahooSymbol: '^NSEMDCP50', ocSymbol: 'MIDCPNIFTY', exchangeFno: 'NFO', exchangeCash: 'NSE', lotSize: 120, strikeStep: 25, isIndex: true },
         { symbol: 'RELIANCE', display: 'RELIANCE', label: 'RELIANCE', yahooSymbol: 'RELIANCE.NS', ocSymbol: 'RELIANCE', exchangeFno: 'NFO', exchangeCash: 'NSE', lotSize: 500, strikeStep: 20 },
@@ -29,7 +31,7 @@
         { symbol: 'INFY', display: 'INFY', label: 'INFY', yahooSymbol: 'INFY.NS', ocSymbol: 'INFY', exchangeFno: 'NFO', exchangeCash: 'NSE', lotSize: 400, strikeStep: 20 },
         { symbol: 'ICICIBANK', display: 'ICICIBANK', label: 'ICICIBANK', yahooSymbol: 'ICICIBANK.NS', ocSymbol: 'ICICIBANK', exchangeFno: 'NFO', exchangeCash: 'NSE', lotSize: 700, strikeStep: 20 },
         { symbol: 'SBIN', display: 'SBIN', label: 'SBIN', yahooSymbol: 'SBIN.NS', ocSymbol: 'SBIN', exchangeFno: 'NFO', exchangeCash: 'NSE', lotSize: 750, strikeStep: 10 },
-        { symbol: 'TATAMOTORS', display: 'TATAMOTORS', label: 'TATAMOTORS', yahooSymbol: 'TATAMOTORS.NS', ocSymbol: 'TATAMOTORS', exchangeFno: 'NFO', exchangeCash: 'NSE', lotSize: 800, strikeStep: 10 },
+        { symbol: 'TATAMOTORS', display: 'TATAMOTORS', label: 'TATAMOTORS', yahooSymbol: 'TATAMOTORS.NS', yahooFallback: 'TMPV.NS', ocSymbol: 'TATAMOTORS', exchangeFno: 'NFO', exchangeCash: 'NSE', lotSize: 800, strikeStep: 10 },
         { symbol: 'LT', display: 'LT', label: 'LT', yahooSymbol: 'LT.NS', ocSymbol: 'LT', exchangeFno: 'NFO', exchangeCash: 'NSE', lotSize: 175, strikeStep: 50 },
         { symbol: 'BHARTIARTL', display: 'BHARTIARTL', label: 'BHARTIARTL', yahooSymbol: 'BHARTIARTL.NS', ocSymbol: 'BHARTIARTL', exchangeFno: 'NFO', exchangeCash: 'NSE', lotSize: 475, strikeStep: 20 },
         { symbol: 'AXISBANK', display: 'AXISBANK', label: 'AXISBANK', yahooSymbol: 'AXISBANK.NS', ocSymbol: 'AXISBANK', exchangeFno: 'NFO', exchangeCash: 'NSE', lotSize: 625, strikeStep: 20 },
@@ -38,6 +40,13 @@
     ];
 
     const PRESET_MAP = new Map(PRESET_SCRIPTS.map(item => [item.symbol, item]));
+
+    function normalizeInstrumentType(raw) {
+        const up = String(raw || 'OPTION').trim().toUpperCase();
+        if (up === 'FUT' || up === 'FUTURE' || up === 'FUTURES') return 'FUTURE';
+        if (up === 'EQ' || up === 'EQUITY' || up === 'CASH') return 'EQUITY';
+        return 'OPTION';
+    }
 
     function normalizeScriptInput(raw) {
         const cleaned = String(raw || '')
@@ -49,8 +58,10 @@
         if (cleaned === 'NIFTY 50' || cleaned === 'NIFTY50' || cleaned === '^NSEI') return 'NIFTY';
         if (cleaned === 'BANK NIFTY' || cleaned === 'BANKNIFTY' || cleaned === '^NSEBANK') return 'BANKNIFTY';
         if (cleaned === 'BSE SENSEX' || cleaned === 'SENSEX' || cleaned === '^BSESN') return 'SENSEX';
-        if (cleaned === 'GOLD MINI' || cleaned === 'GOLDMINI' || cleaned === 'GOLDM' || cleaned === 'GOLDM_INR' || cleaned === 'GOLD') return 'GOLDM';
-        if (cleaned === 'SILVER MINI' || cleaned === 'SILVERMINI' || cleaned === 'SILVERM' || cleaned === 'SILVERM_INR' || cleaned === 'SILVER') return 'SILVERM';
+        if (cleaned === 'GOLD MINI' || cleaned === 'GOLDMINI' || cleaned === 'GOLDM' || cleaned === 'GOLDM_INR' || cleaned === 'MCX GOLDM') return 'GOLDM';
+        if (cleaned === 'GOLD' || cleaned === 'GOLD_INR' || cleaned === 'MCX GOLD' || cleaned === 'GC=F') return 'GOLD';
+        if (cleaned === 'SILVER MINI' || cleaned === 'SILVERMINI' || cleaned === 'SILVERM' || cleaned === 'SILVERM_INR' || cleaned === 'MCX SILVERM') return 'SILVERM';
+        if (cleaned === 'SILVER' || cleaned === 'SILVER_INR' || cleaned === 'MCX SILVER' || cleaned === 'SI=F') return 'SILVER';
         if (cleaned === 'FIN NIFTY' || cleaned === 'FINNIFTY' || cleaned === 'NIFTY FIN SERVICE') return 'FINNIFTY';
         if (cleaned === 'MIDCAP NIFTY' || cleaned === 'MIDCPNIFTY') return 'MIDCPNIFTY';
         return cleaned.replace(/[^A-Z0-9&-]/g, '');
@@ -78,8 +89,8 @@
     }
 
     function getDefaultLotSize(rawSymbol, instrumentType) {
-        const inst = String(instrumentType || 'OPTION').toUpperCase();
-        if (inst === 'EQUITY' || inst === 'CASH') return 1;
+        const inst = normalizeInstrumentType(instrumentType);
+        if (inst === 'EQUITY') return 1;
         const meta = resolveScriptMeta(rawSymbol);
         return meta ? meta.lotSize : 1;
     }
@@ -87,9 +98,9 @@
     function resolveExchange(rawSymbol, instrumentType) {
         const meta = resolveScriptMeta(rawSymbol);
         if (!meta) return 'NSE';
-        const inst = String(instrumentType || 'OPTION').toUpperCase();
+        const inst = normalizeInstrumentType(instrumentType);
         if (meta.isMcx) return 'MCX';
-        return (inst === 'EQUITY' || inst === 'CASH') ? meta.exchangeCash : meta.exchangeFno;
+        return inst === 'EQUITY' ? meta.exchangeCash : meta.exchangeFno;
     }
 
     function formatExpiryTag(expiryStr) {
@@ -113,14 +124,15 @@
 
     function formatContractSubtitle(pos) {
         if (!pos) return '';
-        const inst = String(pos.instrumentType || 'OPTION').toUpperCase();
-        if (inst === 'EQUITY' || inst === 'CASH') return 'EQUITY CASH';
+        const inst = normalizeInstrumentType(pos.instrumentType);
+        if (inst === 'EQUITY') return 'EQUITY CASH';
+        const expTag = formatExpiryTag(pos.expiry);
+        if (inst === 'FUTURE') return ['FUT', expTag].filter(Boolean).join(' ');
         const strikeNum = Number(pos.strike);
         const strikeStr = Number.isFinite(strikeNum) && strikeNum > 0
             ? (Number.isInteger(strikeNum) ? String(strikeNum) : String(strikeNum))
             : '';
         const optType = String(pos.optionType || 'PE').toUpperCase();
-        const expTag = formatExpiryTag(pos.expiry);
         return [strikeStr, optType, expTag].filter(Boolean).join(' ');
     }
 
@@ -157,7 +169,7 @@
             exchangeCash: 'NSE',
             lotSize: 1
         };
-        const inst = String((pos && pos.instrumentType) || 'OPTION').toUpperCase();
+        const inst = normalizeInstrumentType(pos && pos.instrumentType);
         const exchange = resolveExchange(meta.display, inst);
         const product = String((pos && pos.product) || 'Overnight');
         const lots = Math.max(0, Number(pos && pos.lots) || 0);
@@ -304,8 +316,71 @@
         };
     }
 
+    function extractFutureQuoteFromLiveMarket(liveMarketJson, rawSymbol, preferredExpiry = '') {
+        if (!liveMarketJson || typeof liveMarketJson !== 'object') return null;
+        const meta = resolveScriptMeta(rawSymbol);
+        if (!meta || !meta.liveMarketKey) return null;
+        const bucket = liveMarketJson[meta.liveMarketKey];
+        if (!bucket || typeof bucket !== 'object') return null;
+
+        const rawContracts = Array.isArray(bucket.contracts) ? bucket.contracts : [];
+        const contracts = rawContracts
+            .filter(c => c && Number(c.price) > 0 && c.expiry)
+            .map(c => {
+                const ltp = round2(Number(c.price));
+                const prev = Number(c.prevClose) > 0 ? round2(Number(c.prevClose)) : 0;
+                const chg = Number.isFinite(Number(c.change)) ? round2(Number(c.change)) : (prev > 0 ? round2(ltp - prev) : 0);
+                return {
+                    expiry: String(c.expiry).trim(),
+                    ltp,
+                    change: chg,
+                    prevClose: prev > 0 ? prev : (ltp - chg > 0 ? round2(ltp - chg) : 0),
+                    isCurrentBenchmark: Boolean(c.isCurrentBenchmark),
+                    unit: c.unit || ''
+                };
+            });
+
+        const expiries = [];
+        const seen = new Set();
+        for (const c of contracts) {
+            if (!seen.has(c.expiry)) {
+                seen.add(c.expiry);
+                expiries.push(c.expiry);
+            }
+        }
+
+        const pref = String(preferredExpiry || '').trim();
+        let chosen = pref ? contracts.find(c => c.expiry === pref) : null;
+        if (!chosen) chosen = contracts.find(c => c.isCurrentBenchmark) || contracts[0] || null;
+
+        if (!chosen) {
+            const ltp = Number(bucket.price);
+            if (!Number.isFinite(ltp) || ltp <= 0) return null;
+            const prev = Number(bucket.prevClose) > 0 ? round2(Number(bucket.prevClose)) : 0;
+            const chg = Number.isFinite(Number(bucket.change)) ? round2(Number(bucket.change)) : (prev > 0 ? round2(ltp - prev) : 0);
+            return {
+                ltp: round2(ltp),
+                change: chg,
+                prevClose: prev > 0 ? prev : (ltp - chg > 0 ? round2(ltp - chg) : 0),
+                expiry: String(bucket.expiry || '').trim(),
+                expiries: bucket.expiry ? [String(bucket.expiry).trim()] : [],
+                contracts: []
+            };
+        }
+
+        return {
+            ltp: chosen.ltp,
+            change: chosen.change,
+            prevClose: chosen.prevClose,
+            expiry: chosen.expiry,
+            expiries,
+            contracts
+        };
+    }
+
     return {
         PRESET_SCRIPTS,
+        normalizeInstrumentType,
         normalizeScriptInput,
         resolveScriptMeta,
         getDefaultLotSize,
@@ -316,6 +391,7 @@
         fmtInrNumber,
         computeDemoPositionMetrics,
         computePortfolioSummary,
-        extractQuoteFromOptionChain
+        extractQuoteFromOptionChain,
+        extractFutureQuoteFromLiveMarket
     };
 });

@@ -153,3 +153,99 @@ test('preview with empty buy/sell price shows 0 Total P/L instead of ltp * qty',
     assert.equal(m.totalPnl, 0);
     assert.equal(m.dayPnl, -21570.00);
 });
+
+test('keeps GOLD, GOLDM, SILVER, and SILVERM distinct with exact MCX lot sizes and exchanges', () => {
+    assert.equal(Engine.normalizeScriptInput('GOLD'), 'GOLD');
+    assert.equal(Engine.normalizeScriptInput('GOLD_INR'), 'GOLD');
+    assert.equal(Engine.normalizeScriptInput('GOLDM'), 'GOLDM');
+    assert.equal(Engine.normalizeScriptInput('GOLD MINI'), 'GOLDM');
+    assert.equal(Engine.normalizeScriptInput('SILVER'), 'SILVER');
+    assert.equal(Engine.normalizeScriptInput('SILVER_INR'), 'SILVER');
+    assert.equal(Engine.normalizeScriptInput('SILVERM'), 'SILVERM');
+    assert.equal(Engine.normalizeScriptInput('SILVER MINI'), 'SILVERM');
+
+    assert.equal(Engine.getDefaultLotSize('GOLD', 'FUTURE'), 100);
+    assert.equal(Engine.getDefaultLotSize('GOLDM', 'FUTURE'), 10);
+    assert.equal(Engine.getDefaultLotSize('SILVER', 'OPTION'), 30);
+    assert.equal(Engine.getDefaultLotSize('SILVERM', 'OPTION'), 5);
+
+    assert.equal(Engine.resolveExchange('GOLD', 'FUTURE'), 'MCX');
+    assert.equal(Engine.resolveExchange('SILVER', 'OPTION'), 'MCX');
+    assert.equal(Engine.resolveExchange('RELIANCE', 'FUTURE'), 'NFO');
+    assert.equal(Engine.resolveExchange('SENSEX', 'FUTURE'), 'BFO');
+    assert.equal(Engine.resolveExchange('RELIANCE', 'EQUITY'), 'NSE');
+});
+
+test('computes MCX and Equity Futures subtitles and long/short P/L accurately', () => {
+    const goldFut = Engine.computeDemoPositionMetrics({
+        symbol: 'GOLD',
+        instrumentType: 'FUTURE',
+        expiry: '2027-02-05',
+        product: 'Overnight',
+        side: 'BUY',
+        lots: 1,
+        lotSize: 100,
+        buyPrice: 125000,
+        sellPrice: ''
+    }, { ltp: 125580, change: 989, prevClose: 124591 });
+
+    assert.equal(goldFut.displaySymbol, 'GOLD');
+    assert.equal(goldFut.exchange, 'MCX');
+    assert.equal(goldFut.subtitle, 'FUT 05FEB2027');
+    assert.equal(goldFut.qty, 100);
+    assert.equal(goldFut.totalPnl, 58000);
+    assert.equal(goldFut.dayPnl, 98900);
+
+    const relFutShort = Engine.computeDemoPositionMetrics({
+        symbol: 'RELIANCE',
+        instrumentType: 'FUT',
+        expiry: '2027-01-25',
+        product: 'Intraday',
+        lots: 1,
+        lotSize: 500,
+        buyPrice: '',
+        sellPrice: 1230
+    }, { ltp: 1215.5, change: -10, prevClose: 1225.5 });
+
+    assert.equal(relFutShort.exchange, 'NFO');
+    assert.equal(relFutShort.subtitle, 'FUT 25JAN2027');
+    assert.equal(relFutShort.side, 'SELL');
+    assert.equal(relFutShort.totalPnl, 7250);
+    assert.equal(relFutShort.dayPnl, 5000);
+});
+
+test('extractFutureQuoteFromLiveMarket selects benchmark or preferred expiry cleanly', () => {
+    const lm = {
+        gold: {
+            price: 125580,
+            prevClose: 124591,
+            change: 989,
+            contracts: [
+                { expiry: '2027-02-05', price: 125580, prevClose: 124591, change: 989, isCurrentBenchmark: true },
+                { expiry: '2027-04-05', price: 127044, prevClose: 126156, change: 888, isCurrentBenchmark: false }
+            ]
+        },
+        silverMini: {
+            price: 152570,
+            prevClose: 150112,
+            change: 2458,
+            contracts: []
+        }
+    };
+
+    const gDefault = Engine.extractFutureQuoteFromLiveMarket(lm, 'GOLD');
+    assert.equal(gDefault.expiry, '2027-02-05');
+    assert.equal(gDefault.ltp, 125580);
+    assert.deepEqual(Array.from(gDefault.expiries), ['2027-02-05', '2027-04-05']);
+
+    const gApr = Engine.extractFutureQuoteFromLiveMarket(lm, 'GOLD', '2027-04-05');
+    assert.equal(gApr.expiry, '2027-04-05');
+    assert.equal(gApr.ltp, 127044);
+    assert.equal(gApr.change, 888);
+
+    const smFallback = Engine.extractFutureQuoteFromLiveMarket(lm, 'SILVERM');
+    assert.equal(smFallback.ltp, 152570);
+    assert.equal(smFallback.change, 2458);
+
+    assert.equal(Engine.extractFutureQuoteFromLiveMarket(lm, 'RELIANCE'), null);
+});

@@ -876,7 +876,7 @@
                     <div class="demo-header-bar">
                         <div class="demo-header-left">
                             <h2><i class="fa-solid fa-briefcase"></i> Demo Trading</h2>
-                            <p>NIFTY 50, BANK NIFTY, SENSEX, GOLD MINI, SILVER MINI &amp; તમામ NSE કંપનીઓ માટે લાઇવ ડેમો ટ્રેડીંગ — Buy/Sell ભાવ અને લોટ નાંખો એટલે બાકીની વિગતો ઓનલાઇન લાઇવ આવશે.</p>
+                            <p>NIFTY 50, BANK NIFTY, SENSEX, GOLD, GOLD MINI, SILVER, SILVER MINI &amp; તમામ ઇક્વીટી સ્ક્રીપ્ટનાં Futures (FUT), Call/Put (CE/PE) તથા Cash માટે લાઇવ ભાવ, ઓટો સ્ટ્રાઇક અને એક્સપાયરી સિલેક્શન સાથે ડેમો ટ્રેડીંગ.</p>
                         </div>
                         <div class="demo-header-actions">
                             <span id="demo-last-sync" class="demo-sync-pill">Live Ready</span>
@@ -917,23 +917,25 @@
                     <div class="demo-entry-grid" id="demo-entry-card">
                         <form id="demo-trade-form" class="demo-form-card" autocomplete="off">
                             <div class="demo-quick-scripts" id="demo-quick-scripts" aria-label="Quick Script Selection">
-                                <button type="button" class="demo-quick-pill" data-demo-sym="NIFTY" data-demo-inst="OPTION">NIFTY 50</button>
-                                <button type="button" class="demo-quick-pill active" data-demo-sym="BANKNIFTY" data-demo-inst="OPTION">BANKNIFTY</button>
-                                <button type="button" class="demo-quick-pill" data-demo-sym="SENSEX" data-demo-inst="OPTION">SENSEX</button>
-                                <button type="button" class="demo-quick-pill" data-demo-sym="GOLDM" data-demo-inst="OPTION">GOLD MINI</button>
-                                <button type="button" class="demo-quick-pill" data-demo-sym="SILVERM" data-demo-inst="OPTION">SILVER MINI</button>
-                                <button type="button" class="demo-quick-pill" data-demo-sym="RELIANCE" data-demo-inst="OPTION">RELIANCE</button>
-                                <button type="button" class="demo-quick-pill" data-demo-sym="TCS" data-demo-inst="OPTION">TCS</button>
-                                <button type="button" class="demo-quick-pill" data-demo-sym="HDFCBANK" data-demo-inst="OPTION">HDFCBANK</button>
-                                <button type="button" class="demo-quick-pill" data-demo-sym="INFY" data-demo-inst="OPTION">INFY</button>
-                                <button type="button" class="demo-quick-pill" data-demo-sym="SBIN" data-demo-inst="OPTION">SBIN</button>
+                                <button type="button" class="demo-quick-pill" data-demo-sym="NIFTY">NIFTY 50</button>
+                                <button type="button" class="demo-quick-pill active" data-demo-sym="BANKNIFTY">BANKNIFTY</button>
+                                <button type="button" class="demo-quick-pill" data-demo-sym="SENSEX">SENSEX</button>
+                                <button type="button" class="demo-quick-pill" data-demo-sym="GOLD">GOLD</button>
+                                <button type="button" class="demo-quick-pill" data-demo-sym="GOLDM">GOLD MINI</button>
+                                <button type="button" class="demo-quick-pill" data-demo-sym="SILVER">SILVER</button>
+                                <button type="button" class="demo-quick-pill" data-demo-sym="SILVERM">SILVER MINI</button>
+                                <button type="button" class="demo-quick-pill" data-demo-sym="RELIANCE">RELIANCE</button>
+                                <button type="button" class="demo-quick-pill" data-demo-sym="TCS">TCS</button>
+                                <button type="button" class="demo-quick-pill" data-demo-sym="HDFCBANK">HDFCBANK</button>
+                                <button type="button" class="demo-quick-pill" data-demo-sym="INFY">INFY</button>
+                                <button type="button" class="demo-quick-pill" data-demo-sym="SBIN">SBIN</button>
                             </div>
 
                             <div class="demo-form-fields">
                                 <div class="demo-field demo-field-wide">
                                     <label for="demo-sym-input">Script (સ્ક્રીપ્ટ)</label>
                                     <div class="demo-input-inline">
-                                        <input type="text" id="demo-sym-input" list="demo-symbol-datalist" value="BANKNIFTY" placeholder="NIFTY50, BANKNIFTY, SENSEX, RELIANCE...">
+                                        <input type="text" id="demo-sym-input" list="demo-symbol-datalist" value="BANKNIFTY" placeholder="GOLD, SILVER, GOLDM, SILVERM, NIFTY, RELIANCE...">
                                         <datalist id="demo-symbol-datalist"></datalist>
                                         <button type="button" id="demo-load-sym-btn" class="demo-mini-btn" title="Fetch live details online" aria-label="Fetch live script details">
                                             <i class="fa-solid fa-magnifying-glass"></i>
@@ -945,6 +947,7 @@
                                     <label for="demo-inst-type">Type</label>
                                     <select id="demo-inst-type">
                                         <option value="OPTION" selected>Option (CE / PE)</option>
+                                        <option value="FUTURE">Futures (FUT)</option>
                                         <option value="EQUITY">Equity (Cash)</option>
                                     </select>
                                 </div>
@@ -965,8 +968,8 @@
                                     </select>
                                 </div>
 
-                                <div class="demo-field demo-opt-only-field">
-                                    <label for="demo-expiry-select">Expiry</label>
+                                <div class="demo-field demo-fno-only-field">
+                                    <label for="demo-expiry-select">Expiry (એક્સપાયરી)</label>
                                     <select id="demo-expiry-select">
                                         <option value="">Auto Live</option>
                                     </select>
@@ -4325,8 +4328,8 @@
     <script type="module" src="/rf-tanstack-grid.js"></script>
     <script src="/rf-auth-admin.js?v=20261222f" defer></script>
     <script src="/rf-push.js?v=20261222h" defer></script>
-    <script src="/demo-trading-engine.js?v=20261223demo2" defer></script>
-    <script src="/rf-demo-trading.js?v=20261223demo2" defer></script>
+    <script src="/demo-trading-engine.js?v=20261229demo3" defer></script>
+    <script src="/rf-demo-trading.js?v=20261229demo3" defer></script>
     <script src="/master-hub-engine.js?v=20261228mh2" defer></script>
     <script src="/rf-master-hub.js?v=20261228mh2" defer></script>
     <script src="/special-equity-engine.js?v=20261228seq4" defer></script>
