@@ -271,6 +271,10 @@
             const chg = Number(sig.changePct) || 0;
             const pnlCls = pnl > 0 ? 'is-pos' : (pnl < 0 ? 'is-neg' : '');
             const chgCls = chg > 0 ? 'is-pos' : (chg < 0 ? 'is-neg' : '');
+            const isOver = mhEng && mhEng.isContractOver(sig);
+            const durLabel = (isOver && mhEng && typeof mhEng.formatDurationLabel === 'function')
+                ? mhEng.formatDurationLabel(sig.timestampMs, sig.settledAtMs)
+                : '';
             statsEl.innerHTML = `
                 <span><small>ENTRY</small> ₹${fmtPrice(sig.entry)}</span>
                 <span><small>LTP</small> <strong>₹${fmtPrice(sig.liveLtp)}</strong></span>
@@ -280,6 +284,7 @@
                 <span class="is-t2"><small>T2</small> ₹${fmtPrice(sig.target2)}</span>
                 <span class="is-sl"><small>SL</small> ₹${fmtPrice(sig.sl)}</span>
                 <span><small>LOT</small> ${esc(sig.lotSize || '--')}</span>
+                ${durLabel ? `<span class="mh-dur-badge"><small>DONE</small> ⏱ ${esc(durLabel)}</span>` : ''}
             `;
         }
     }
@@ -592,6 +597,86 @@
         }
     }
 
+    function updateChartInPlace() {
+        const eng = getEng();
+        if (!state.chart || !state.series.candles || !eng || !state.signal) {
+            rebuildChartSeries();
+            return;
+        }
+        const candles = state.chartMode === 'spot'
+            ? state.spotCandles
+            : eng.deriveOptionCandles(state.spotCandles, {
+                strike: state.signal.strike,
+                optionType: state.signal.optionType,
+                expiryTag: state.signal.expiryTag,
+                entry: state.signal.entry,
+                liveLtp: state.signal.liveLtp,
+                iv: state.liveIv
+            });
+        if (!candles.length) return;
+
+        // Preserve user's exact zoom/pan logical range across live background refreshes!
+        let prevRange = null;
+        try { prevRange = state.chart.timeScale().getVisibleLogicalRange(); } catch (_) {}
+
+        state.activeCandles = candles;
+        const isIntra = Boolean(state.signal.isIntraday || String(state.signal.tradeType || '').toUpperCase() === 'INTRADAY');
+        const computed = eng.computeAllIndicators(candles, {
+            stLength: 7,
+            stMultiplier: isIntra ? 1.5 : 2,
+            isIntraday: isIntra
+        });
+        state.computed = computed;
+
+        const pal = getPalette();
+        try {
+            state.series.candles.setData(candles.map(c => ({ time: c.time, open: c.open, high: c.high, low: c.low, close: c.close })));
+            const stUpPts = [];
+            const stDnPts = [];
+            for (let i = 0; i < candles.length; i++) {
+                const v = computed.supertrend.line[i];
+                const d = computed.supertrend.dir[i];
+                if (!Number.isFinite(v)) continue;
+                if (d === 1) stUpPts.push({ time: candles[i].time, value: v });
+                else stDnPts.push({ time: candles[i].time, value: v });
+            }
+            state.series.stUp?.setData(stUpPts);
+            state.series.stDown?.setData(stDnPts);
+            state.series.vwap?.setData(toLinePoints(candles, computed.vwap));
+            state.series.ema5?.setData(toLinePoints(candles, computed.ema5));
+            state.series.ema9?.setData(toLinePoints(candles, computed.ema9));
+            state.series.ema13?.setData(toLinePoints(candles, computed.ema13));
+            state.series.ema21?.setData(toLinePoints(candles, computed.ema21));
+            if (computed.orb.high !== null) state.series.orbHigh?.setData(candles.map(c => ({ time: c.time, value: computed.orb.high })));
+            if (computed.orb.low !== null) state.series.orbLow?.setData(candles.map(c => ({ time: c.time, value: computed.orb.low })));
+            state.series.volume?.setData(candles.map(c => ({
+                time: c.time,
+                value: c.volume,
+                color: c.close >= c.open ? pal.upVol : pal.downVol
+            })));
+            state.series.volSma?.setData(toLinePoints(candles, computed.volSma20));
+        } catch (_) {}
+
+        const readoutEl = document.getElementById('mh-sc-readout');
+        if (readoutEl) {
+            const sigs = computed.supertrend.signals || [];
+            const upCount = sigs.filter(s => s.type === 'BUY').length;
+            const dnCount = sigs.filter(s => s.type === 'SELL').length;
+            const lastRsi = computed.rsi14.filter(Number.isFinite).slice(-1)[0];
+            const lastDir = computed.supertrend.dir[computed.supertrend.dir.length - 1];
+            readoutEl.innerHTML = `
+                <span class="mh-sc-st-pill ${lastDir === 1 ? 'is-up' : 'is-dn'}">ST(${computed.stLength},${computed.stMult}): ${lastDir === 1 ? '▲ UP' : '▼ DOWN'}</span>
+                <span class="mh-sc-arrow-count">▲${upCount} · ▼${dnCount}</span>
+                ${Number.isFinite(lastRsi) ? `<span class="mh-sc-rsi">RSI(14): ${lastRsi.toFixed(1)}</span>` : ''}
+            `;
+        }
+
+        applyMarkers();
+        if (prevRange && Number.isFinite(prevRange.from) && Number.isFinite(prevRange.to)) {
+            try { state.chart.timeScale().setVisibleLogicalRange(prevRange); } catch (_) {}
+        }
+    }
+
     async function loadChartData(isBackgroundPoll) {
         const sig = state.signal;
         const eng = getEng();
@@ -652,7 +737,12 @@
             } catch (_) {}
         }
 
-        if (state.isOpen) rebuildChartSeries();
+        if (!state.isOpen) return;
+        if (isBackgroundPoll && state.chart && state.series.candles) {
+            updateChartInPlace();
+        } else {
+            rebuildChartSeries();
+        }
     }
 
     function openChart(sig) {

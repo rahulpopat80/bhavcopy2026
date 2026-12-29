@@ -173,3 +173,39 @@ test('market-hours freeze guard and strict expiry matching block stale/mismatche
     assert.equal(Engine.isContractExpired('28DEC2026', nseOpen), true);
     assert.equal(Engine.isContractExpired('29DEC2026', nseOpen), false);
 });
+
+test('formatDurationLabel formats completion times and live LTP updates preserve Contract Over status', () => {
+    const start = Date.UTC(2026, 11, 29, 4, 45, 0); // 10:15 IST
+    assert.equal(Engine.formatDurationLabel(start, start + 45 * 60 * 1000), '45 Min');
+    assert.equal(Engine.formatDurationLabel(start, start + 75 * 60 * 1000), '1 H 15 M');
+    assert.equal(Engine.formatDurationLabel(start, start + 120 * 60 * 1000), '2 H');
+    assert.equal(Engine.formatDurationLabel(start, start + 25 * 1000), '< 1 Min');
+    assert.equal(Engine.formatDurationLabel(start, start), '');
+
+    const settled = Engine.normalizeMasterSignal({
+        id: 'over_1',
+        segment: 'MCX',
+        symbol: 'SILVERM',
+        optionType: 'CE',
+        strike: 152000,
+        lotSize: 5,
+        expiryTag: '25JAN2027',
+        entry: 5600,
+        liveLtp: 6200,
+        target1: 5900,
+        target2: 6150,
+        sl: 5400,
+        status: 'TGT_2_HIT',
+        resultText: 'TGT 2 HIT',
+        chancePct: 89,
+        timestampMs: start,
+        settledAtMs: start + 45 * 60 * 1000
+    });
+    const updated = Engine.reconcileMasterStatus(settled, 6350);
+    assert.equal(updated.status, 'TGT_2_HIT');
+    assert.equal(updated.resultText, 'TGT 2 HIT');
+    assert.equal(updated.settledAtMs, start + 45 * 60 * 1000);
+    assert.equal(updated.liveLtp, 6350);
+    assert.equal(updated.pnl, (6350 - 5600) * 5);
+});
+

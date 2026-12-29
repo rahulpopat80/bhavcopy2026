@@ -127,6 +127,22 @@
         return remH > 0 ? `(${days} D ${remH} H Ago)` : `(${days} D Ago)`;
     }
 
+    function formatDurationLabel(startMs, endMs) {
+        const s = Number(startMs);
+        const e = Number(endMs);
+        if (!Number.isFinite(s) || !Number.isFinite(e) || s <= 0 || e <= s) return '';
+        const diffSec = Math.floor((e - s) / 1000);
+        const totalMins = Math.floor(diffSec / 60);
+        if (totalMins < 1) return '< 1 Min';
+        if (totalMins < 60) return `${totalMins} Min`;
+        const hrs = Math.floor(totalMins / 60);
+        const remM = totalMins % 60;
+        if (hrs < 24) return remM > 0 ? `${hrs} H ${remM} M` : `${hrs} H`;
+        const days = Math.floor(hrs / 24);
+        const remH = hrs % 24;
+        return remH > 0 ? `${days} D ${remH} H` : `${days} D`;
+    }
+
     function normalizeSymbol(raw) {
         const s = String(raw || '').trim().toUpperCase();
         if (!s) return '';
@@ -575,6 +591,7 @@
         isContractExpired,
         isSegmentMarketOpen,
         formatMinAgoSuffix,
+        formatDurationLabel,
         normalizeSymbol,
         classifySegment,
         getSegmentMinRule,

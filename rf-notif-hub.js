@@ -2858,7 +2858,9 @@
             if (typeof mhEng.isContractExpired === 'function' && mhEng.isContractExpired(r.expiryTag, now)) return false;
             return true;
         };
-        const collectSource = state.entries.slice(0, 60);
+        const collectSource = state.activeView === 'contract_over'
+            ? [...state.archive.slice(0, 60), ...state.entries.slice(0, 20)]
+            : [...state.entries.slice(0, 45), ...state.archive.slice(0, 15)];
         for (const r of collectSource) {
             if (!canPollRec(r)) continue;
             keySet.add(getOptionBatchKey(r));

@@ -668,17 +668,24 @@
         const now = Date.now();
         const cacheKey = `${sym}::${expiryIso || 'NEAR'}`;
         const cached = state.ocCache.get(cacheKey);
-        if (cached && (now - cached.ts) < 750) return cached.data;
+        const ttl = (cached && cached.backoffMs) ? cached.backoffMs : 750;
+        if (cached && (now - cached.ts) < ttl) return cached.data;
         try {
             const qs = new URLSearchParams({ symbol: sym, full: '1' });
             if (expiryIso) qs.set('expiry', expiryIso);
             const res = await fetch(`/api/option-chain?${qs.toString()}`, { cache: 'no-store' });
-            if (!res.ok) return cached ? cached.data : null;
+            if (!res.ok) {
+                const errData = cached ? cached.data : null;
+                state.ocCache.set(cacheKey, { ts: now, data: errData, backoffMs: 30000 });
+                return errData;
+            }
             const data = await res.json();
-            state.ocCache.set(cacheKey, { ts: now, data });
+            state.ocCache.set(cacheKey, { ts: now, data, backoffMs: 0 });
             return data;
         } catch (_) {
-            return cached ? cached.data : null;
+            const errData = cached ? cached.data : null;
+            state.ocCache.set(cacheKey, { ts: now, data: errData, backoffMs: 30000 });
+            return errData;
         }
     }
 
@@ -706,9 +713,9 @@
         const eng = getEngine();
         if (!eng || state.ltpPolling || state.signals.length === 0) return;
         const now = Date.now();
-        // STRICT FREEZE: only poll open signals whose segment market is CURRENTLY OPEN & contract not expired
+        // Poll ALL signals (including Contract Over) whose segment market is CURRENTLY OPEN & contract not expired
         const eligibleSignals = state.signals.filter(s => {
-            if (!s || (s.status !== 'OPEN' && s.status !== 'TGT_1_HIT')) return false;
+            if (!s) return false;
             if (!eng.isSegmentMarketOpen(s.segment, now)) return false;
             if (eng.isContractExpired(s.expiryTag, now)) return false;
             return true;
@@ -732,7 +739,6 @@
             let statusMutated = false;
             for (let i = 0; i < state.signals.length; i++) {
                 const sig = state.signals[i];
-                if (sig.status === 'TGT_2_HIT' || sig.status === 'SL_HIT' || sig.status === 'AUTO_SQ_OFF') continue;
                 if (!eng.isSegmentMarketOpen(sig.segment, now)) continue;
                 if (eng.isContractExpired(sig.expiryTag, now)) continue;
                 const expIso = eng.expiryTagToIso(sig.expiryTag);
@@ -1074,7 +1080,11 @@
             const isNew = Boolean((sig.newUntilMs || state.newSignalTimestamps.get(sig.id) || 0) > now);
             const isIntra = Boolean(sig.isIntraday || String(sig.tradeType || '').toUpperCase() === 'INTRADAY');
             const rowCls = [sig.pinned ? 'is-pinned' : '', isNew ? 'mh-row-new' : ''].filter(Boolean).join(' ');
-            const agoText = eng ? eng.formatMinAgoSuffix(sig.timestampMs, now) : '';
+            const isOver = Boolean(eng && eng.isContractOver(sig));
+            const durText = (isOver && eng && typeof eng.formatDurationLabel === 'function')
+                ? eng.formatDurationLabel(sig.timestampMs, sig.settledAtMs)
+                : '';
+            const agoText = (!isOver && eng) ? eng.formatMinAgoSuffix(sig.timestampMs, now) : '';
             const shortSide = sig.optionType === 'PE' ? 'PE' : 'CE';
 
             return `
@@ -1082,7 +1092,7 @@
                     <td class="mh-num">${esc(sig.dateStr || '--')}</td>
                     <td class="mh-num mh-time-cell">
                         <span class="mh-time-main">${esc(sig.timeStr || '--')}</span>
-                        ${agoText ? `<span class="mh-min-ago" data-f="ago" data-ts="${Number(sig.timestampMs) || 0}">${esc(agoText)}</span>` : ''}
+                        ${durText ? `<span class="mh-dur-badge" data-f="dur" title="Completed in ${esc(durText)}">⏱ ${esc(durText)}</span>` : (agoText ? `<span class="mh-min-ago" data-f="ago" data-ts="${Number(sig.timestampMs) || 0}">${esc(agoText)}</span>` : '')}
                     </td>
                     <td class="mh-tab-cell">
                         <span class="mh-seg-badge ${segCls}">${esc(sig.segment)}</span>
@@ -1105,7 +1115,7 @@
                     <td class="mh-num is-t1">₹${fmtNum(sig.target1, 2)}</td>
                     <td class="mh-num is-t2">₹${fmtNum(sig.target2, 2)}</td>
                     <td class="mh-num is-sl">₹${fmtNum(sig.sl, 2)}</td>
-                    <td><span class="mh-res-badge ${resCls}" data-f="res">${esc(sig.resultText || 'OPEN')}</span></td>
+                    <td><span class="mh-res-badge ${resCls}" data-f="res"${durText ? ` title="Completed in ${esc(durText)}"` : ''}>${esc(sig.resultText || 'OPEN')}</span></td>
                     <td class="mh-num mh-chg-del-cell">
                         <span class="${chgCls}" data-f="chg">${sig.changePct > 0 ? '+' : ''}${Number(sig.changePct || 0).toFixed(2)}%</span>
                         <button type="button" class="mh-del-row-btn" data-mh-del="${esc(sig.id)}" title="Delete row permanently across devices" aria-label="Delete ${esc(sig.symbol)} row">

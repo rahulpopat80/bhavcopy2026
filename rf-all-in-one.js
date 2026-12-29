@@ -1156,11 +1156,19 @@
             addChartPriceLine(inst, analysis.orb.orbLow, 'rgba(255, 61, 0, 0.78)', '15m ORB Low', LWC.LineStyle.Dashed);
         }
 
-        inst.chart.timeScale().fitContent();
-        // Focus nicely on today's intraday session so entry & outcome candles are clearly visible on the right
-        if (candles.length > 48) {
-            const fromIdx = Math.max(0, candles.length - 50);
-            inst.chart.timeScale().setVisibleLogicalRange({ from: fromIdx, to: candles.length + 3 });
+        const prevRange = inst.chart.timeScale().getVisibleLogicalRange();
+        const activeSym = tabKey === 'mcx' ? (state.mcxSym || '') : (tabKey === 'index' ? (state.indexSym || '') : (state.nseSym || ''));
+        const fitKey = `${tabKey}|${activeSym}`;
+        if (inst.didInitialFitKey !== fitKey) {
+            inst.didInitialFitKey = fitKey;
+            inst.chart.timeScale().fitContent();
+            // Focus nicely on today's intraday session on initial load only
+            if (candles.length > 48) {
+                const fromIdx = Math.max(0, candles.length - 50);
+                inst.chart.timeScale().setVisibleLogicalRange({ from: fromIdx, to: candles.length + 3 });
+            }
+        } else if (prevRange && Number.isFinite(prevRange.from) && Number.isFinite(prevRange.to)) {
+            try { inst.chart.timeScale().setVisibleLogicalRange(prevRange); } catch (_) {}
         }
 
         scheduleConnectorRedraw(tabKey);

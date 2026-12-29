@@ -15804,3 +15804,39 @@ body.light-mode .mh-sc-close-btn { background: #fee2e2; border-color: #dc2626; c
 body.light-mode .mh-sc-status { background: rgba(255, 255, 255, 0.85); color: #0f172a; }
 body.light-mode .mh-sc-mkt-badge.is-live { background: #d1fae5; border-color: #059669; color: #065f46; }
 body.light-mode .mh-sc-mkt-badge.is-closed { background: #e2e8f0; border-color: #94a3b8; color: #334155; }
+
+/* Contract Over Completion Duration Badge (e.g. "⏱ 45 Min") */
+.mh-dur-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.2rem;
+    margin-top: 2px;
+    padding: 0.08rem 0.34rem;
+    border-radius: 4px;
+    background: rgba(245, 158, 11, 0.16);
+    border: 1px solid rgba(251, 191, 36, 0.55);
+    color: #fcd34d;
+    font-size: 0.6rem;
+    font-weight: 800;
+    letter-spacing: 0.02em;
+    white-space: nowrap;
+    font-variant-numeric: tabular-nums;
+}
+.mh-sc-stats .mh-dur-badge {
+    margin-top: 0;
+    padding: 0.16rem 0.45rem;
+    font-size: 0.68rem;
+}
+.mh-sc-stats .mh-dur-badge small {
+    color: #fbbf24;
+    opacity: 0.85;
+}
+body.light-mode .mh-dur-badge {
+    background: #fef3c7;
+    border-color: #d97706;
+    color: #92400e;
+}
+body.light-mode .mh-sc-stats .mh-dur-badge small {
+    color: #92400e;
+}
+
