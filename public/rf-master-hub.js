@@ -876,7 +876,7 @@
         const pnlEl = tr.querySelector('[data-f="pnl"]');
         if (pnlEl) {
             pnlEl.textContent = fmtSignedInr(sig.pnl);
-            pnlEl.className = `mh-num ${sig.pnl > 0 ? 'is-pos' : (sig.pnl < 0 ? 'is-neg' : '')}`;
+            pnlEl.className = `mh-num mh-td-pnl ${sig.pnl > 0 ? 'is-pos' : (sig.pnl < 0 ? 'is-neg' : '')}`;
         }
         const chgEl = tr.querySelector('[data-f="chg"]');
         if (chgEl) {
@@ -957,7 +957,7 @@
                     </td>
                     <td class="mh-num">₹${fmtNum(sig.entry, 2)}</td>
                     <td class="mh-num" data-f="ltp">₹${fmtNum(sig.liveLtp, 2)}</td>
-                    <td class="mh-num ${pnlCls}" data-f="pnl">${fmtSignedInr(sig.pnl)}</td>
+                    <td class="mh-num mh-td-pnl ${pnlCls}" data-f="pnl">${fmtSignedInr(sig.pnl)}</td>
                     <td class="mh-num is-t1">₹${fmtNum(sig.target1, 2)}</td>
                     <td class="mh-num is-t2">₹${fmtNum(sig.target2, 2)}</td>
                     <td class="mh-num is-sl">₹${fmtNum(sig.sl, 2)}</td>
@@ -990,6 +990,7 @@
         document.getElementById('master-hub-tab-content')?.classList.remove('hidden');
         const wsTitle = document.getElementById('workspace-title');
         if (wsTitle) wsTitle.textContent = 'Master Super-AI Command Hub';
+        window.RfTerminalUI?.updateActiveWorkspaceTitle?.();
         syncFromExistingSources();
         renderAll();
     }

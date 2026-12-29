@@ -270,12 +270,16 @@ function startDashboardAfterLogin() {
     if (hasStartedDashboard) return;
     hasStartedDashboard = true;
 
-    // Default landing screen on mobile, tablet, and desktop: NOTIFICATION MSG -> ALL tab
+    // Default landing screen on mobile, tablet, and desktop: Master Command Hub
     try {
         const sp = new URLSearchParams(window.location.search);
         const hasExplicitMode = sp.get('fullscreenChart') === '1' || sp.get('aiCharts') === '1' || sp.get('aiDigital') === '1' || Boolean(sp.get('tab'));
-        if (!hasExplicitMode && typeof window.openNotificationMsgAllTab === 'function') {
-            window.openNotificationMsgAllTab();
+        if (!hasExplicitMode) {
+            if (window.RfMasterHub && typeof window.RfMasterHub.openTab === 'function') {
+                window.RfMasterHub.openTab();
+            } else if (typeof window.openNotificationMsgAllTab === 'function') {
+                window.openNotificationMsgAllTab();
+            }
         }
     } catch (_) {}
 

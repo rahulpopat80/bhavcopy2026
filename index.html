@@ -38,7 +38,7 @@
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
     <meta name="apple-mobile-web-app-title" content="RahulFinance">
     <!-- Stylesheet -->
-    <link rel="stylesheet" href="/style.css?v=20261228mh2">
+    <link rel="stylesheet" href="/style.css?v=20261229mh3">
     <!-- Import Map for @tanstack/table-core v9 ESM -->
     <script type="importmap">
     {
@@ -155,11 +155,11 @@
             <nav class="app-nav sidebar-nav">
                 <div class="nav-group">
                     <span class="nav-group-label" data-i18n="nav_group_terminal">Terminal</span>
-                    <button class="nav-btn" id="tab-master-hub" data-workspace-title="Master Super-AI Command Hub">
+                    <button class="nav-btn active" id="tab-master-hub" data-workspace-title="Master Super-AI Command Hub">
                         <i data-lucide="shield-check" class="rf-icon mh-nav-icon"></i>
                         <span>Master Command Hub</span>
                     </button>
-                    <button class="nav-btn active" id="tab-notification-msg" data-workspace-title="NOTIFICATION MSG — System Signals Log">
+                    <button class="nav-btn" id="tab-notification-msg" data-workspace-title="NOTIFICATION MSG — System Signals Log">
                         <i data-lucide="bell-ring" class="rf-icon"></i>
                         <span>NOTIFICATION MSG</span>
                     </button>
@@ -320,7 +320,7 @@
                     </button>
                     <div class="topbar-breadcrumb">
                         <span class="topbar-brand-kicker">Rahul Finance</span>
-                        <div id="topbar-active-title" class="topbar-title">Rahul All-in-One Trading Terminal</div>
+                        <div id="topbar-active-title" class="topbar-title">Master Super-AI Command Hub</div>
                     </div>
                 </div>
 
@@ -539,7 +539,7 @@
             <!-- Active Workspace Stage -->
             <main class="workspace-stage">
                 <!-- DEFAULT OPEN TAB: NOTIFICATION MSG (System Signals Log) -->
-                <section id="notification-msg-tab-content" class="notif-hub-shell" aria-label="NOTIFICATION MSG System Signals Log">
+                <section id="notification-msg-tab-content" class="notif-hub-shell hidden" aria-label="NOTIFICATION MSG System Signals Log">
                     <!-- Fullscreen Live 5-Ticker Strip (visible only in Maximize/Fullscreen mode) -->
                     <div id="notif-fs-ticker-strip" class="notif-fs-ticker-strip hidden" aria-label="Live Benchmark Tickers">
                         <div class="notif-fs-tick"><span>NIFTY 50</span><strong id="notif-fs-tick-NIFTY">--</strong></div>
@@ -727,7 +727,7 @@
                 </section>
 
                 <!-- Dedicated Workspace: MASTER SUPER-AI COMMAND HUB -->
-                <div id="master-hub-tab-content" class="mh-shell hidden" role="region" aria-label="Master Super-AI Command Hub">
+                <div id="master-hub-tab-content" class="mh-shell" role="region" aria-label="Master Super-AI Command Hub">
                     <!-- Red Kill-Switch Auto-Stop Banner -->
                     <div id="mh-risk-banner" class="mh-risk-banner hidden" role="alert" aria-live="assertive">
                         <div class="mh-risk-banner-left">
@@ -853,7 +853,7 @@
                                         <th class="mh-th-chk" title="Check to pin on top">CHECK BOX</th>
                                         <th>ENTRY</th>
                                         <th>LIVE RATE</th>
-                                        <th>P/L</th>
+                                        <th class="mh-th-pnl">P/L</th>
                                         <th>TARGET-1</th>
                                         <th>TARGET-2</th>
                                         <th>SL</th>
@@ -4331,9 +4331,9 @@
     <script src="/demo-trading-engine.js?v=20261229demo3" defer></script>
     <script src="/rf-demo-trading.js?v=20261229demo3" defer></script>
     <script src="/master-hub-engine.js?v=20261228mh2" defer></script>
-    <script src="/rf-master-hub.js?v=20261228mh2" defer></script>
+    <script src="/rf-master-hub.js?v=20261229mh3" defer></script>
     <script src="/special-equity-engine.js?v=20261228seq4" defer></script>
     <script src="/rf-special-equity.js?v=20261228mh2" defer></script>
-    <script src="/app.js?v=20261222f" defer></script>
+    <script src="/app.js?v=20261229mh3" defer></script>
 </body>
 </html>
