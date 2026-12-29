@@ -2,20 +2,189 @@
 // Server-side reverse proxy strictly allowlisted to official SAMCO domains (*.samco.in, *.samco.app, *.sam-co.in, *.stocknote.com).
 // Uses gzip compression, bounded LRU asset caching, and strict cookie isolation so host/auth cookies never collide.
 
-import { Readable } from 'node:stream';
+import http from 'node:http';
+import https from 'node:https';
+import dns from 'node:dns';
+import zlib from 'node:zlib';
+import { promisify } from 'node:util';
 import {
     sharedAssetCache,
     sendOptimizedBuffer,
+    sendPreEncodedBuffer,
+    clientAcceptsEncoding,
     maybeCompressBuffer,
     extractPrefixedCookies,
     rewritePrefixedSetCookies,
     buildVirtualCookieJarSnippet
 } from './proxy-utils.js';
 
+const gunzipAsync = promisify(zlib.gunzip);
+const inflateAsync = promisify(zlib.inflate);
+const brotliDecompressAsync = promisify(zlib.brotliDecompress);
+
 const DEFAULT_SAMCO_URL = 'https://web.samco.in/';
 const CONNECT_TIMEOUT_MS = 25000;
 const SAMCO_COOKIE_PREFIX = 'rf_samco_ck_';
+const DNS_TTL_MS = 5 * 60 * 1000;
 const BROWSER_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36';
+
+// In-memory DNS cache prevents repeated libuv threadpool lookups under post-login request bursts
+const dnsCache = new Map();
+function cachedDnsLookup(hostname, options, callback) {
+    const opts = typeof options === 'function' ? {} : (options || {});
+    const cb = typeof options === 'function' ? options : callback;
+    const key = `${hostname}:${opts.all ? 'all' : (opts.family || 0)}`;
+    const hit = dnsCache.get(key);
+    if (hit && hit.exp > Date.now()) {
+        if (opts.all) {
+            return process.nextTick(() => cb(null, hit.value));
+        }
+        return process.nextTick(() => cb(null, hit.value.address, hit.value.family));
+    }
+    return dns.lookup(hostname, opts, (err, address, family) => {
+        if (!err && address) {
+            const value = opts.all ? address : { address, family };
+            dnsCache.set(key, { value, exp: Date.now() + DNS_TTL_MS });
+            if (dnsCache.size > 128) {
+                const oldest = dnsCache.keys().next().value;
+                dnsCache.delete(oldest);
+            }
+        } else if (hit) {
+            dnsCache.delete(key);
+        }
+        cb(err, address, family);
+    });
+}
+
+// Persistent LIFO keep-alive agents reuse the warmest TLS sockets across *.samco.in subdomains
+const HTTPS_AGENT = new https.Agent({
+    keepAlive: true,
+    keepAliveMsecs: 60000,
+    maxSockets: 128,
+    maxFreeSockets: 64,
+    maxCachedSessions: 128,
+    scheduling: 'lifo',
+    timeout: CONNECT_TIMEOUT_MS,
+    lookup: cachedDnsLookup
+});
+
+const HTTP_AGENT = new http.Agent({
+    keepAlive: true,
+    keepAliveMsecs: 60000,
+    maxSockets: 32,
+    maxFreeSockets: 16,
+    scheduling: 'lifo',
+    timeout: CONNECT_TIMEOUT_MS,
+    lookup: cachedDnsLookup
+});
+
+let lastWarmupAt = 0;
+function warmSamcoConnections() {
+    const now = Date.now();
+    if (now - lastWarmupAt < 25000) return;
+    lastWarmupAt = now;
+    const targets = ['https://web.samco.in/', 'https://tv.samco.in/'];
+    for (const t of targets) {
+        try {
+            const u = new URL(t);
+            const r = https.request({
+                protocol: u.protocol,
+                hostname: u.hostname,
+                port: 443,
+                path: '/',
+                method: 'HEAD',
+                headers: { 'User-Agent': BROWSER_UA, 'Connection': 'keep-alive' },
+                agent: HTTPS_AGENT,
+                timeout: 4500
+            }, (upRes) => {
+                upRes.resume();
+            });
+            r.on('socket', (sock) => {
+                try { sock.setNoDelay(true); } catch (_) {}
+            });
+            r.on('timeout', () => { r.destroy(); });
+            r.on('error', () => {});
+            r.end();
+        } catch (_) {}
+    }
+}
+
+function readNodeStreamBuffer(stream) {
+    return new Promise((resolve, reject) => {
+        const chunks = [];
+        stream.on('data', (chunk) => chunks.push(chunk));
+        stream.on('end', () => resolve(Buffer.concat(chunks)));
+        stream.on('error', reject);
+    });
+}
+
+async function decodeUpstreamBuffer(buf, contentEncoding) {
+    const enc = String(contentEncoding || '').toLowerCase().trim();
+    if (!buf.length || !enc || enc === 'identity') return buf;
+    if (enc.includes('br')) return brotliDecompressAsync(buf);
+    if (enc.includes('gzip') || enc.includes('x-gzip')) return gunzipAsync(buf);
+    if (enc.includes('deflate')) return inflateAsync(buf);
+    return buf;
+}
+
+function sendUpstreamRequest(urlObj, method, headers, bodyBuf, signal) {
+    return new Promise((resolve, reject) => {
+        const isTls = urlObj.protocol === 'https:';
+        const transport = isTls ? https : http;
+        const reqHeaders = { ...headers };
+        if (bodyBuf && bodyBuf.length > 0) {
+            reqHeaders['Content-Length'] = String(bodyBuf.length);
+        }
+
+        const upReq = transport.request({
+            protocol: urlObj.protocol,
+            hostname: urlObj.hostname,
+            port: urlObj.port || (isTls ? 443 : 80),
+            path: `${urlObj.pathname || '/'}${urlObj.search || ''}`,
+            method,
+            headers: reqHeaders,
+            agent: isTls ? HTTPS_AGENT : HTTP_AGENT,
+            timeout: CONNECT_TIMEOUT_MS
+        }, (upRes) => {
+            if (signal) signal.removeEventListener('abort', onAbort);
+            resolve({ upReq, upRes });
+        });
+
+        const onAbort = () => {
+            const abortErr = new Error('SAMCO proxy timeout');
+            abortErr.name = 'AbortError';
+            upReq.destroy(abortErr);
+        };
+
+        if (signal) {
+            if (signal.aborted) {
+                onAbort();
+                return;
+            }
+            signal.addEventListener('abort', onAbort, { once: true });
+        }
+
+        upReq.on('socket', (sock) => {
+            try { sock.setNoDelay(true); } catch (_) {}
+        });
+
+        upReq.on('timeout', () => {
+            const tErr = new Error('SAMCO proxy timeout');
+            tErr.name = 'AbortError';
+            upReq.destroy(tErr);
+        });
+
+        upReq.on('error', (err) => {
+            if (signal) signal.removeEventListener('abort', onAbort);
+            reject(err);
+        });
+
+        if (bodyBuf && bodyBuf.length > 0) {
+            upReq.write(bodyBuf);
+        }
+        upReq.end();
+    });
+}
 
 export function isAllowedSamcoHost(hostname) {
     const h = String(hostname || '').toLowerCase().trim().replace(/\.$/, '');
@@ -58,11 +227,17 @@ function isCacheableStaticAsset(urlObj) {
     const h = urlObj.hostname.toLowerCase();
     const p = urlObj.pathname.toLowerCase();
     if (p.endsWith('.html') || p === '/' || p.includes('/graphql') || p.includes('/api/')) return false;
-    return (
-        h.startsWith('cdn') ||
+    const isStaticPrefix =
         p.startsWith('/static/') ||
         p.startsWith('/assets/') ||
-        p.includes('/charting_library/') ||
+        p.startsWith('/fonts/') ||
+        p.startsWith('/locales/') ||
+        p.startsWith('/translations/') ||
+        p.startsWith('/i18n/') ||
+        p.includes('/charting_library/');
+    return (
+        h.startsWith('cdn') ||
+        isStaticPrefix ||
         /\.(js|mjs|css|woff2?|ttf|otf|png|jpg|jpeg|webp|svg|ico|wasm)$/i.test(p)
     );
 }
@@ -259,7 +434,7 @@ function rewriteHtmlForProxy(html, baseUrlObj, appOrigin) {
         out=(APP_ORIGIN||'')+'/api/samco-proxy?url='+encodeURIComponent(resolved.href);
       }
     }catch(e){}
-    if(__proxyCacheCount<600){__proxyCache[s]=out;__proxyCacheCount++;}
+    if(__proxyCacheCount<2000){__proxyCache[s]=out;__proxyCacheCount++;}
     return out;
   }
   var __wsCache=Object.create(null);
@@ -283,7 +458,7 @@ function rewriteHtmlForProxy(html, baseUrlObj, appOrigin) {
         out=proto+window.location.host+'/api/samco-ws?url='+encodeURIComponent(resolved.href);
       }
     }catch(e){}
-    if(__wsCacheCount<100){__wsCache[s]=out;__wsCacheCount++;}
+    if(__wsCacheCount<200){__wsCache[s]=out;__wsCacheCount++;}
     return out;
   }
   ${virtualCookieJarCode}
@@ -389,26 +564,32 @@ function rewriteHtmlForProxy(html, baseUrlObj, appOrigin) {
   var origXhrOpen=XMLHttpRequest.prototype.open;
   var origXhrSetHdr=XMLHttpRequest.prototype.setRequestHeader;
   var origXhrSend=XMLHttpRequest.prototype.send;
-  XMLHttpRequest.prototype.open=function(method,url){
-    var args=Array.prototype.slice.call(arguments);
+  XMLHttpRequest.prototype.open=function(method,url,async,user,password){
     try{
       if(typeof url==='string'){
-        args[1]=toProxy(url);
-        this.__samcoUrl=args[1];
+        url=toProxy(url);
+        this.__samcoUrl=url;
       }
-      this.__samcoHdrs={};
+      this.__samcoHasCk=false;
     }catch(e){}
-    return origXhrOpen.apply(this,args);
+    if(arguments.length<=2)return origXhrOpen.call(this,method,url);
+    if(arguments.length===3)return origXhrOpen.call(this,method,url,async);
+    if(arguments.length===4)return origXhrOpen.call(this,method,url,async,user);
+    return origXhrOpen.call(this,method,url,async,user,password);
   };
   XMLHttpRequest.prototype.setRequestHeader=function(k,v){
-    try{if(this.__samcoHdrs)this.__samcoHdrs[String(k).toLowerCase()]=true;}catch(e){}
+    try{
+      if(k&&(k.charCodeAt(0)===88||k.charCodeAt(0)===120)&&String(k).toLowerCase()==='x-rf-proxy-cookie'){
+        this.__samcoHasCk=true;
+      }
+    }catch(e){}
     return origXhrSetHdr.call(this,k,v);
   };
   XMLHttpRequest.prototype.send=function(body){
     try{
       if(this.__samcoUrl&&this.__samcoUrl.indexOf('/api/samco-proxy')!==-1){
         var ck=__readVirtualCookies();
-        if(ck&&(!this.__samcoHdrs||!this.__samcoHdrs['x-rf-proxy-cookie'])){
+        if(ck&&!this.__samcoHasCk){
           origXhrSetHdr.call(this,'X-RF-Proxy-Cookie',ck);
         }
       }
@@ -613,6 +794,12 @@ export default async function handler(req, res) {
         return res.status(204).end();
     }
 
+    if (String(req.query?.warmup || '') === '1') {
+        warmSamcoConnections();
+        res.setHeader('Cache-Control', 'no-store');
+        return res.status(204).end();
+    }
+
     const rawUrl = req.query?.url ? String(req.query.url) : DEFAULT_SAMCO_URL;
     let currentUrl = validateTargetUrl(rawUrl, false);
     if (!currentUrl) {
@@ -627,7 +814,7 @@ export default async function handler(req, res) {
     const reqHost = req.headers?.host ? String(req.headers.host) : '';
     const appOrigin = reqHost ? `${isHttps ? 'https' : 'http'}://${reqHost}` : '';
 
-    // Fast path: serve pre-compressed static SAMCO bundle or shimmed worker JS from memory LRU cache
+    // Fast path: serve cached static SAMCO bundle or shimmed worker JS straight from RAM LRU cache
     const cacheKey = isWorkerReq ? `samco-w:${appOrigin}:${currentUrl.href}` : `samco:${currentUrl.href}`;
     const canLookupCache = method === 'GET' && isCacheableStaticAsset(currentUrl);
     if (canLookupCache) {
@@ -638,10 +825,22 @@ export default async function handler(req, res) {
             res.setHeader('Cache-Control', 'public, max-age=86400, immutable');
             res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
             res.setHeader('X-Proxy-Host', currentUrl.hostname);
-            return sendOptimizedBuffer(req, res, cached.raw, cached.contentType, {
-                etag: cached.etag,
-                preGzipped: cached.gzip
-            });
+            if (cached.preEncoded) {
+                if (clientAcceptsEncoding(req, cached.encoding)) {
+                    return sendPreEncodedBuffer(req, res, cached.preEncoded, cached.encoding, cached.contentType, cached.etag);
+                }
+                try {
+                    const decoded = await decodeUpstreamBuffer(cached.preEncoded, cached.encoding);
+                    return sendOptimizedBuffer(req, res, decoded, cached.contentType, { etag: cached.etag });
+                } catch (_) {
+                    sharedAssetCache.delete(cacheKey);
+                }
+            } else {
+                return sendOptimizedBuffer(req, res, cached.raw, cached.contentType, {
+                    etag: cached.etag,
+                    preGzipped: cached.gzip
+                });
+            }
         }
     }
 
@@ -677,6 +876,20 @@ export default async function handler(req, res) {
             }
         }
 
+        const mayNeedRewrite =
+            isWorkerReq ||
+            currentUrl.pathname === '/' ||
+            currentUrl.pathname.toLowerCase().endsWith('.html') ||
+            currentUrl.pathname.toLowerCase().endsWith('.css');
+
+        // Only force gzip/deflate/br decoding on HTML/CSS/worker payloads that need rewriting;
+        // for JS bundles and dynamic API calls, preserve the browser's Accept-Encoding for zero-copy pass-through!
+        if (mayNeedRewrite) {
+            forwardHeaders['Accept-Encoding'] = 'gzip, deflate, br';
+        } else if (typeof req.headers?.['accept-encoding'] === 'string') {
+            forwardHeaders['Accept-Encoding'] = req.headers['accept-encoding'];
+        }
+
         const extraVirtualCookies = typeof req.headers?.['x-rf-proxy-cookie'] === 'string'
             ? req.headers['x-rf-proxy-cookie']
             : '';
@@ -690,17 +903,14 @@ export default async function handler(req, res) {
 
         let upstreamRes = null;
         for (let hop = 0; hop < 4; hop++) {
-            upstreamRes = await fetch(currentUrl.href, {
-                method: reqMethod,
-                headers: forwardHeaders,
-                body: bodyBuf,
-                redirect: 'manual',
-                signal: controller.signal
-            });
+            const out = await sendUpstreamRequest(currentUrl, reqMethod, forwardHeaders, bodyBuf, controller.signal);
+            upstreamRes = out.upRes;
+            const status = upstreamRes.statusCode || 502;
 
-            if (upstreamRes.status >= 300 && upstreamRes.status < 400) {
-                const loc = upstreamRes.headers.get('location');
+            if (status >= 300 && status < 400) {
+                const loc = upstreamRes.headers.location;
                 if (!loc) break;
+                upstreamRes.resume(); // Release keep-alive socket immediately
                 let nextUrl;
                 try {
                     nextUrl = new URL(loc, currentUrl.href);
@@ -711,11 +921,12 @@ export default async function handler(req, res) {
                 if (!validated) {
                     return res.status(403).json({ error: 'Blocked redirect outside Samco domain' });
                 }
-                if (upstreamRes.status === 303 || ((upstreamRes.status === 301 || upstreamRes.status === 302) && reqMethod === 'POST')) {
+                if (status === 303 || ((status === 301 || status === 302) && reqMethod === 'POST')) {
                     reqMethod = 'GET';
                     bodyBuf = undefined;
                     delete forwardHeaders['content-type'];
                     delete forwardHeaders['Content-Type'];
+                    delete forwardHeaders['Content-Length'];
                 }
                 currentUrl = validated;
                 continue;
@@ -729,27 +940,29 @@ export default async function handler(req, res) {
             return res.status(502).json({ error: 'No response from SAMCO upstream' });
         }
 
-        const contentType = String(upstreamRes.headers.get('content-type') || 'application/octet-stream');
+        const statusCode = upstreamRes.statusCode || 502;
+        const upHeaders = upstreamRes.headers || {};
+        const contentType = String(upHeaders['content-type'] || 'application/octet-stream');
         const lowerCt = contentType.toLowerCase();
-        res.status(upstreamRes.status);
+        const contentEncoding = String(upHeaders['content-encoding'] || '').trim();
+
+        res.status(statusCode);
         res.setHeader('Content-Type', contentType);
         res.setHeader('Access-Control-Allow-Origin', '*');
         res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
         res.setHeader('X-Proxy-Host', currentUrl.hostname);
 
-        const isStaticImmutable = method === 'GET' && !isWorkerReq && upstreamRes.status === 200 && isCacheableStaticAsset(currentUrl);
-        if (lowerCt.includes('text/html') || currentUrl.hostname === 'web.samco.in' && !isStaticImmutable) {
+        const isStaticImmutable = method === 'GET' && !isWorkerReq && statusCode === 200 && isCacheableStaticAsset(currentUrl);
+        if (lowerCt.includes('text/html') || (currentUrl.hostname === 'web.samco.in' && !isStaticImmutable)) {
             res.setHeader('Cache-Control', 'no-store');
         } else if (isStaticImmutable) {
             res.setHeader('Cache-Control', 'public, max-age=86400, immutable');
-        } else {
-            const upstreamCc = upstreamRes.headers.get('cache-control');
-            if (upstreamCc) res.setHeader('Cache-Control', upstreamCc);
+        } else if (upHeaders['cache-control']) {
+            res.setHeader('Cache-Control', upHeaders['cache-control']);
         }
 
-        const setCookies = typeof upstreamRes.headers.getSetCookie === 'function'
-            ? upstreamRes.headers.getSetCookie()
-            : (upstreamRes.headers.get('set-cookie') ? [upstreamRes.headers.get('set-cookie')] : []);
+        const rawSetCookie = upHeaders['set-cookie'];
+        const setCookies = Array.isArray(rawSetCookie) ? rawSetCookie : (rawSetCookie ? [rawSetCookie] : []);
         if (setCookies.length > 0) {
             const isolatedSetCookies = rewritePrefixedSetCookies(setCookies, SAMCO_COOKIE_PREFIX, isHttps, '/api/');
             if (isolatedSetCookies.length > 0) {
@@ -757,22 +970,35 @@ export default async function handler(req, res) {
             }
         }
 
-        if (upstreamRes.status === 204 || upstreamRes.status === 304) {
+        if (statusCode === 204 || statusCode === 304) {
+            upstreamRes.resume();
             return res.end();
         }
 
+        // Cleanup upstream stream if client disconnects mid-transfer
+        const onClientClose = () => {
+            if (!res.writableEnded) {
+                try { upstreamRes.destroy(); } catch (_) {}
+            }
+        };
+        res.once('close', onClientClose);
+
         if (lowerCt.includes('text/html')) {
-            const html = await upstreamRes.text();
-            const rewritten = rewriteHtmlForProxy(html, currentUrl, appOrigin);
+            const rawBuf = await readNodeStreamBuffer(upstreamRes);
+            const decoded = await decodeUpstreamBuffer(rawBuf, contentEncoding);
+            const rewritten = rewriteHtmlForProxy(decoded.toString('utf8'), currentUrl, appOrigin);
+            res.off('close', onClientClose);
             return sendOptimizedBuffer(req, res, Buffer.from(rewritten, 'utf8'), contentType);
         }
 
         if (lowerCt.includes('text/css')) {
-            const css = await upstreamRes.text();
-            const rewrittenBuf = Buffer.from(rewriteCssForProxy(css, currentUrl), 'utf8');
+            const rawBuf = await readNodeStreamBuffer(upstreamRes);
+            const decoded = await decodeUpstreamBuffer(rawBuf, contentEncoding);
+            const rewrittenBuf = Buffer.from(rewriteCssForProxy(decoded.toString('utf8'), currentUrl), 'utf8');
+            res.off('close', onClientClose);
             if (isStaticImmutable && setCookies.length === 0) {
                 const gz = await maybeCompressBuffer(rewrittenBuf, contentType);
-                const entry = sharedAssetCache.set(cacheKey, rewrittenBuf, gz, contentType, upstreamRes.status);
+                const entry = sharedAssetCache.set(cacheKey, rewrittenBuf, gz, contentType, statusCode);
                 return sendOptimizedBuffer(req, res, rewrittenBuf, contentType, {
                     etag: entry?.etag,
                     preGzipped: gz
@@ -782,11 +1008,13 @@ export default async function handler(req, res) {
         }
 
         if (isWorkerReq && (lowerCt.includes('javascript') || lowerCt.includes('ecmascript'))) {
-            const js = await upstreamRes.text();
-            const workerBuf = Buffer.from(buildWorkerProxyShim(appOrigin) + js, 'utf8');
-            if (method === 'GET' && upstreamRes.status === 200 && setCookies.length === 0 && isCacheableStaticAsset(currentUrl)) {
+            const rawBuf = await readNodeStreamBuffer(upstreamRes);
+            const decoded = await decodeUpstreamBuffer(rawBuf, contentEncoding);
+            const workerBuf = Buffer.from(buildWorkerProxyShim(appOrigin) + decoded.toString('utf8'), 'utf8');
+            res.off('close', onClientClose);
+            if (method === 'GET' && statusCode === 200 && setCookies.length === 0 && isCacheableStaticAsset(currentUrl)) {
                 const gz = await maybeCompressBuffer(workerBuf, contentType);
-                const entry = sharedAssetCache.set(cacheKey, workerBuf, gz, contentType, upstreamRes.status);
+                const entry = sharedAssetCache.set(cacheKey, workerBuf, gz, contentType, statusCode);
                 res.setHeader('Cache-Control', 'public, max-age=86400, immutable');
                 return sendOptimizedBuffer(req, res, workerBuf, contentType, {
                     etag: entry?.etag,
@@ -796,36 +1024,89 @@ export default async function handler(req, res) {
             return sendOptimizedBuffer(req, res, workerBuf, contentType);
         }
 
-        // Stream SSE / multipart / chunked GraphQL subscriptions directly
-        if (lowerCt.includes('text/event-stream') || lowerCt.includes('multipart/mixed')) {
-            res.setHeader('Cache-Control', 'no-cache, no-transform');
-            res.setHeader('Connection', 'keep-alive');
-            res.setHeader('X-Accel-Buffering', 'no');
-            if (typeof res.flushHeaders === 'function') res.flushHeaders();
-            if (upstreamRes.body) {
-                const nodeStream = Readable.fromWeb(upstreamRes.body);
-                req.on('close', () => {
-                    try { nodeStream.destroy(); } catch (_) {}
-                });
-                nodeStream.on('error', () => {
-                    try { res.end(); } catch (_) {}
-                });
-                return nodeStream.pipe(res);
-            }
-            return res.end();
-        }
-
-        const rawBuf = Buffer.from(await upstreamRes.arrayBuffer());
+        // Static cacheable asset (JS, fonts, images, WASM, static config JSON):
+        // Zero-copy stream upstream compressed bytes straight to the browser while caching in RAM!
         if (isStaticImmutable && setCookies.length === 0) {
-            const gz = await maybeCompressBuffer(rawBuf, contentType);
-            const entry = sharedAssetCache.set(cacheKey, rawBuf, gz, contentType, upstreamRes.status);
-            return sendOptimizedBuffer(req, res, rawBuf, contentType, {
+            const lowerEnc = contentEncoding.toLowerCase();
+            const isCompressed = lowerEnc === 'gzip' || lowerEnc === 'br' || lowerEnc === 'deflate' || lowerEnc === 'x-gzip';
+            if (!isCompressed || clientAcceptsEncoding(req, lowerEnc)) {
+                const upEtag = upHeaders['etag'] ? String(upHeaders['etag']).replace(/^W\//i, '') : '';
+                if (upEtag) res.setHeader('ETag', upEtag);
+                res.setHeader('Vary', 'Accept-Encoding');
+                if (isCompressed) res.setHeader('Content-Encoding', lowerEnc);
+                if (upHeaders['content-length']) res.setHeader('Content-Length', upHeaders['content-length']);
+                if (typeof res.flushHeaders === 'function') res.flushHeaders();
+
+                const chunks = [];
+                let totalLen = 0;
+                const MAX_CACHEABLE_BYTES = 12 * 1024 * 1024;
+                const expectedLen = Number(upHeaders['content-length'] || 0);
+                let tooBig = expectedLen > MAX_CACHEABLE_BYTES;
+                let streamErrored = false;
+                upstreamRes.on('data', (chunk) => {
+                    if (!tooBig && !streamErrored) {
+                        totalLen += chunk.length;
+                        if (totalLen <= MAX_CACHEABLE_BYTES) {
+                            chunks.push(chunk);
+                        } else {
+                            tooBig = true;
+                            chunks.length = 0;
+                        }
+                    }
+                });
+                upstreamRes.on('error', () => {
+                    streamErrored = true;
+                    chunks.length = 0;
+                    res.off('close', onClientClose);
+                    try { if (!res.writableEnded) res.end(); } catch (_) {}
+                });
+                upstreamRes.on('end', () => {
+                    res.off('close', onClientClose);
+                    const complete = !streamErrored && !tooBig && totalLen > 0 && (!expectedLen || totalLen === expectedLen);
+                    if (complete) {
+                        const packed = Buffer.concat(chunks, totalLen);
+                        if (isCompressed) {
+                            sharedAssetCache.setPreEncoded(cacheKey, packed, lowerEnc, contentType, statusCode, upEtag);
+                        } else {
+                            sharedAssetCache.setPreEncoded(cacheKey, packed, '', contentType, statusCode, upEtag);
+                        }
+                    }
+                });
+                return upstreamRes.pipe(res);
+            }
+
+            const rawBuf = await readNodeStreamBuffer(upstreamRes);
+            const decoded = await decodeUpstreamBuffer(rawBuf, contentEncoding);
+            res.off('close', onClientClose);
+            const gz = await maybeCompressBuffer(decoded, contentType);
+            const entry = sharedAssetCache.set(cacheKey, decoded, gz, contentType, statusCode);
+            return sendOptimizedBuffer(req, res, decoded, contentType, {
                 etag: entry?.etag,
                 preGzipped: gz
             });
         }
 
-        return sendOptimizedBuffer(req, res, rawBuf, contentType);
+        // Stream SSE / multipart / ALL dynamic post-login API calls straight through with zero buffering!
+        if (lowerCt.includes('text/event-stream') || lowerCt.includes('multipart/mixed')) {
+            res.setHeader('Cache-Control', 'no-cache, no-transform');
+            res.setHeader('Connection', 'keep-alive');
+            res.setHeader('X-Accel-Buffering', 'no');
+        } else {
+            if (contentEncoding) res.setHeader('Content-Encoding', contentEncoding);
+            if (upHeaders['content-length']) res.setHeader('Content-Length', upHeaders['content-length']);
+            if (upHeaders['etag']) res.setHeader('ETag', upHeaders['etag']);
+            if (upHeaders['last-modified']) res.setHeader('Last-Modified', upHeaders['last-modified']);
+            if (upHeaders['vary']) res.setHeader('Vary', upHeaders['vary']);
+        }
+        if (typeof res.flushHeaders === 'function') res.flushHeaders();
+        upstreamRes.on('error', () => {
+            res.off('close', onClientClose);
+            try { if (!res.writableEnded) res.end(); } catch (_) {}
+        });
+        upstreamRes.on('end', () => {
+            res.off('close', onClientClose);
+        });
+        return upstreamRes.pipe(res);
     } catch (err) {
         const msg = err?.name === 'AbortError' ? 'SAMCO proxy timeout' : (err?.message || 'SAMCO proxy failed');
         if (!res.headersSent) {

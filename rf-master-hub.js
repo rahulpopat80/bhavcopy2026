@@ -1181,6 +1181,12 @@
     // Tab Navigation & Event Wiring
     // ---------------------------------------------------------------------
     function openMasterHubTab() {
+        document.body.classList.remove('samco-fullscreen-mode', 'wa-fullscreen-mode');
+        const samcoDock = document.getElementById('samco-minimized-dock');
+        const samcoIframe = document.getElementById('samco-web-iframe');
+        if (samcoDock && !window.__rfSamcoDockDismissed && samcoIframe && samcoIframe.getAttribute('src')) {
+            samcoDock.classList.remove('hidden');
+        }
         document.querySelectorAll('.nav-btn').forEach(b => b.classList.remove('active'));
         document.getElementById('tab-master-hub')?.classList.add('active');
         document.querySelectorAll('#main-app div[id$="-tab-content"], #main-app section[id$="-tab-content"]').forEach(el => {

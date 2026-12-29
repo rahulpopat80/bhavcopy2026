@@ -47,6 +47,7 @@
         priceLines: [],
         resizeObs: null,
         pollTimer: null,
+        overlayRaf: null,
         prevScrollY: 0,
         prevOverflow: ''
     };
@@ -146,6 +147,11 @@
             </div>
             <div class="mh-sc-canvas-wrap">
                 <div id="mh-sc-chart-host" class="mh-sc-chart-host"></div>
+                <div id="mh-sc-trade-overlay" class="mh-sc-trade-overlay hidden" aria-hidden="true">
+                    <svg id="mh-sc-trade-svg" class="mh-sc-trade-svg"></svg>
+                    <div id="mh-sc-sugg-entry" class="mh-sc-sugg-box is-entry hidden"></div>
+                    <div id="mh-sc-sugg-exit" class="mh-sc-sugg-box is-exit hidden"></div>
+                </div>
                 <div id="mh-sc-status" class="mh-sc-status hidden"></div>
             </div>
         `;
@@ -378,7 +384,245 @@
         return out;
     }
 
+    function hideTradeOverlay() {
+        const ov = document.getElementById('mh-sc-trade-overlay');
+        if (ov) ov.classList.add('hidden');
+        const svg = document.getElementById('mh-sc-trade-svg');
+        if (svg) svg.innerHTML = '';
+        const eBox = document.getElementById('mh-sc-sugg-entry');
+        const xBox = document.getElementById('mh-sc-sugg-exit');
+        if (eBox) eBox.classList.add('hidden');
+        if (xBox) xBox.classList.add('hidden');
+    }
+
+    function scheduleTradeOverlay() {
+        if (state.overlayRaf) return;
+        state.overlayRaf = requestAnimationFrame(() => {
+            state.overlayRaf = null;
+            updateTradeOverlay();
+        });
+    }
+
+    function closestBoxAnchor(boxRect, px, py) {
+        const cx = boxRect.x + boxRect.w * 0.5;
+        const cy = boxRect.y + boxRect.h * 0.5;
+        const left = boxRect.x;
+        const right = boxRect.x + boxRect.w;
+        const top = boxRect.y;
+        const bottom = boxRect.y + boxRect.h;
+        // Clamp point to box edges for crisp clean leader line connection
+        if (px < left) return { x: left, y: Math.max(top + 8, Math.min(bottom - 8, cy)) };
+        if (px > right) return { x: right, y: Math.max(top + 8, Math.min(bottom - 8, cy)) };
+        if (py < top) return { x: Math.max(left + 12, Math.min(right - 12, cx)), y: top };
+        return { x: Math.max(left + 12, Math.min(right - 12, cx)), y: bottom };
+    }
+
+    function rectsOverlap(a, b, pad = 10) {
+        return !(
+            a.x + a.w + pad < b.x ||
+            b.x + b.w + pad < a.x ||
+            a.y + a.h + pad < b.y ||
+            b.y + b.h + pad < a.y
+        );
+    }
+
+    function updateTradeOverlay() {
+        const eng = getEng();
+        const ov = document.getElementById('mh-sc-trade-overlay');
+        const svg = document.getElementById('mh-sc-trade-svg');
+        const eBox = document.getElementById('mh-sc-sugg-entry');
+        const xBox = document.getElementById('mh-sc-sugg-exit');
+        const host = document.getElementById('mh-sc-chart-host');
+        if (!ov || !svg || !eBox || !xBox || !host || !state.chart || !state.series.candles || !eng || !state.signal) {
+            hideTradeOverlay();
+            return;
+        }
+        if (!state.activeCandles.length || typeof eng.resolveTradeMarkers !== 'function') {
+            hideTradeOverlay();
+            return;
+        }
+
+        const trade = eng.resolveTradeMarkers(state.activeCandles, state.signal, { mode: state.chartMode });
+        if (!trade || !trade.entry) {
+            hideTradeOverlay();
+            return;
+        }
+
+        const hostW = host.clientWidth || 0;
+        const hostH = host.clientHeight || 0;
+        let priceScaleW = 64;
+        try {
+            const psw = state.chart.priceScale('right').width();
+            if (Number.isFinite(psw) && psw > 24 && psw < 160) priceScaleW = psw;
+        } catch (_) {}
+        let timeScaleH = 28;
+        try {
+            const tsh = state.chart.timeScale().height();
+            if (Number.isFinite(tsh) && tsh > 16 && tsh < 80) timeScaleH = tsh;
+        } catch (_) {}
+        const plotW = Math.max(120, hostW - priceScaleW - 2);
+        const plotH = Math.max(120, hostH - timeScaleH - 2);
+
+        const ts = state.chart.timeScale();
+        const cSeries = state.series.candles;
+
+        const exRaw = ts.timeToCoordinate(trade.entry.time);
+        const eyRaw = cSeries.priceToCoordinate(trade.entry.price);
+        const hasEntry = exRaw !== null && eyRaw !== null && Number.isFinite(exRaw) && Number.isFinite(eyRaw)
+            && exRaw >= -12 && exRaw <= plotW + 16 && eyRaw >= -12 && eyRaw <= plotH + 12;
+
+        let hasExit = false;
+        let xxRaw = null;
+        let xyRaw = null;
+        if (trade.exit) {
+            xxRaw = ts.timeToCoordinate(trade.exit.time);
+            xyRaw = cSeries.priceToCoordinate(trade.exit.price);
+            hasExit = xxRaw !== null && xyRaw !== null && Number.isFinite(xxRaw) && Number.isFinite(xyRaw)
+                && xxRaw >= -12 && xxRaw <= plotW + 16 && xyRaw >= -12 && xyRaw <= plotH + 12;
+        }
+
+        if (!hasEntry && !hasExit) {
+            hideTradeOverlay();
+            return;
+        }
+
+        ov.classList.remove('hidden');
+        svg.setAttribute('viewBox', `0 0 ${hostW} ${hostH}`);
+        svg.setAttribute('width', String(hostW));
+        svg.setAttribute('height', String(hostH));
+
+        const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+        const ex = hasEntry ? clamp(exRaw, 6, plotW - 6) : 0;
+        const ey = hasEntry ? clamp(eyRaw, 8, plotH - 8) : 0;
+        const xx = hasExit ? clamp(xxRaw, 6, plotW - 6) : 0;
+        const xy = hasExit ? clamp(xyRaw, 8, plotH - 8) : 0;
+
+        const sig = state.signal;
+        const shortSide = String(sig.optionType || 'CE').toUpperCase() === 'PE' ? 'PE' : 'CE';
+
+        // Populate Entry suggestion box
+        let eRect = null;
+        if (hasEntry) {
+            eBox.innerHTML = `
+                <div class="mh-sc-sugg-head"><span class="mh-sc-sugg-dot is-entry"></span><strong>ENTRY CREATED</strong></div>
+                <div class="mh-sc-sugg-price">${esc(trade.entry.priceText)} <span class="mh-sc-sugg-sub">${esc(shortSide)}</span></div>
+                <div class="mh-sc-sugg-time">${esc(trade.entry.timeText)}</div>
+            `;
+            eBox.classList.remove('hidden');
+            const ew = Math.max(138, eBox.offsetWidth || 152);
+            const eh = Math.max(58, eBox.offsetHeight || 64);
+            let bx = ex - ew - 34;
+            if (bx < 10) bx = ex + 34;
+            bx = clamp(bx, 10, Math.max(10, plotW - ew - 8));
+            let by = ey - eh - 30;
+            if (by < 10) by = ey + 30;
+            by = clamp(by, 10, Math.max(10, plotH - eh - 8));
+            eRect = { x: bx, y: by, w: ew, h: eh };
+        } else {
+            eBox.classList.add('hidden');
+        }
+
+        // Populate Exit suggestion box
+        let xRect = null;
+        if (hasExit && trade.exit) {
+            const toneCls = trade.exit.tone === 'loss' ? 'is-loss' : (trade.exit.tone === 'sqoff' ? 'is-sqoff' : 'is-win');
+            xBox.className = `mh-sc-sugg-box is-exit ${toneCls}`;
+            xBox.innerHTML = `
+                <div class="mh-sc-sugg-head"><span class="mh-sc-sugg-dot ${toneCls}"></span><strong>${esc(trade.exit.label)}</strong></div>
+                <div class="mh-sc-sugg-price">${esc(trade.exit.priceText)}${trade.exit.durationText ? ` <span class="mh-sc-sugg-dur">⏱ ${esc(trade.exit.durationText)}</span>` : ''}</div>
+                <div class="mh-sc-sugg-time">${esc(trade.exit.timeText)}</div>
+            `;
+            xBox.classList.remove('hidden');
+            const xw = Math.max(146, xBox.offsetWidth || 166);
+            const xh = Math.max(58, xBox.offsetHeight || 64);
+            let bx = xx + 34;
+            if (bx + xw > plotW - 8) bx = xx - xw - 34;
+            bx = clamp(bx, 10, Math.max(10, plotW - xw - 8));
+            let by = xy < plotH * 0.5 ? xy + 30 : xy - xh - 30;
+            by = clamp(by, 10, Math.max(10, plotH - xh - 8));
+            xRect = { x: bx, y: by, w: xw, h: xh };
+
+            // Avoid overlapping with Entry suggestion box
+            if (eRect && rectsOverlap(eRect, xRect, 12)) {
+                const tryBelow = clamp(eRect.y + eRect.h + 18, 10, Math.max(10, plotH - xh - 8));
+                const tryAbove = clamp(eRect.y - xh - 18, 10, Math.max(10, plotH - xh - 8));
+                xRect.y = !rectsOverlap(eRect, { ...xRect, y: tryBelow }, 8) ? tryBelow : tryAbove;
+            }
+        } else {
+            xBox.classList.add('hidden');
+        }
+
+        if (eRect) {
+            eBox.style.left = `${Math.round(eRect.x)}px`;
+            eBox.style.top = `${Math.round(eRect.y)}px`;
+        }
+        if (xRect) {
+            xBox.style.left = `${Math.round(xRect.x)}px`;
+            xBox.style.top = `${Math.round(xRect.y)}px`;
+        }
+
+        const entryColor = '#f59e0b';
+        const exitColor = trade.exit ? trade.exit.color : '#22c55e';
+        const parts = [];
+
+        // Subtle vertical candle guide hairlines
+        if (hasEntry) {
+            parts.push(`<line x1="${ex.toFixed(1)}" y1="0" x2="${ex.toFixed(1)}" y2="${plotH}" stroke="${entryColor}" stroke-opacity="0.28" stroke-width="1" stroke-dasharray="3 4" />`);
+        }
+        if (hasExit) {
+            parts.push(`<line x1="${xx.toFixed(1)}" y1="0" x2="${xx.toFixed(1)}" y2="${plotH}" stroke="${exitColor}" stroke-opacity="0.28" stroke-width="1" stroke-dasharray="3 4" />`);
+        }
+
+        // Direct dashed span line connecting Entry candle -> Target/SL Hit candle
+        if (hasEntry && hasExit) {
+            parts.push(`<line x1="${ex.toFixed(1)}" y1="${ey.toFixed(1)}" x2="${xx.toFixed(1)}" y2="${xy.toFixed(1)}" stroke="${exitColor}" stroke-opacity="0.28" stroke-width="5" stroke-linecap="round" />`);
+            parts.push(`<line x1="${ex.toFixed(1)}" y1="${ey.toFixed(1)}" x2="${xx.toFixed(1)}" y2="${xy.toFixed(1)}" stroke="${exitColor}" stroke-width="2" stroke-dasharray="6 4" stroke-linecap="round" />`);
+            const dx = xx - ex;
+            const dy = xy - ey;
+            const dist = Math.hypot(dx, dy);
+            if (dist > 78 && trade.exit?.durationText) {
+                const mx = (ex + xx) * 0.5;
+                const my = (ey + xy) * 0.5;
+                const pillTxt = `⏱ ${trade.exit.durationText}`;
+                const pw = Math.max(58, pillTxt.length * 6.8 + 14);
+                parts.push(`<rect x="${(mx - pw * 0.5).toFixed(1)}" y="${(my - 11).toFixed(1)}" width="${pw.toFixed(1)}" height="22" rx="11" fill="rgba(15,23,42,0.92)" stroke="${exitColor}" stroke-width="1.2" />`);
+                parts.push(`<text x="${mx.toFixed(1)}" y="${(my + 4).toFixed(1)}" text-anchor="middle" fill="#f8fafc" font-size="10.5" font-weight="700" font-family="Inter,system-ui,sans-serif">${esc(pillTxt)}</text>`);
+            }
+        }
+
+        // Leader line: Entry candle -> Entry suggestion box
+        if (hasEntry && eRect) {
+            const ea = closestBoxAnchor(eRect, ex, ey);
+            parts.push(`<line x1="${ex.toFixed(1)}" y1="${ey.toFixed(1)}" x2="${ea.x.toFixed(1)}" y2="${ea.y.toFixed(1)}" stroke="${entryColor}" stroke-width="1.75" stroke-linecap="round" />`);
+            parts.push(`<circle cx="${ea.x.toFixed(1)}" cy="${ea.y.toFixed(1)}" r="3" fill="${entryColor}" />`);
+        }
+
+        // Leader line: Exit candle -> Exit suggestion box
+        if (hasExit && xRect) {
+            const xa = closestBoxAnchor(xRect, xx, xy);
+            parts.push(`<line x1="${xx.toFixed(1)}" y1="${xy.toFixed(1)}" x2="${xa.x.toFixed(1)}" y2="${xa.y.toFixed(1)}" stroke="${exitColor}" stroke-width="1.75" stroke-linecap="round" />`);
+            parts.push(`<circle cx="${xa.x.toFixed(1)}" cy="${xa.y.toFixed(1)}" r="3" fill="${exitColor}" />`);
+        }
+
+        // Glowing candle anchor dots (drawn on top of lines)
+        if (hasEntry) {
+            parts.push(`<circle cx="${ex.toFixed(1)}" cy="${ey.toFixed(1)}" r="10" fill="${entryColor}" fill-opacity="0.22" />`);
+            parts.push(`<circle cx="${ex.toFixed(1)}" cy="${ey.toFixed(1)}" r="5" fill="${entryColor}" stroke="#0f172a" stroke-width="2" />`);
+        }
+        if (hasExit) {
+            parts.push(`<circle cx="${xx.toFixed(1)}" cy="${xy.toFixed(1)}" r="11" fill="${exitColor}" fill-opacity="0.24" />`);
+            parts.push(`<circle cx="${xx.toFixed(1)}" cy="${xy.toFixed(1)}" r="5.5" fill="${exitColor}" stroke="#0f172a" stroke-width="2" />`);
+        }
+
+        svg.innerHTML = parts.join('');
+    }
+
     function disposeChart() {
+        if (state.overlayRaf) {
+            cancelAnimationFrame(state.overlayRaf);
+            state.overlayRaf = null;
+        }
+        hideTradeOverlay();
         clearPriceLines();
         if (state.resizeObs) {
             try { state.resizeObs.disconnect(); } catch (_) {}
@@ -585,6 +829,10 @@
 
         applyIndicatorVisibility();
         try { chart.timeScale().fitContent(); } catch (_) {}
+        try {
+            chart.timeScale().subscribeVisibleLogicalRangeChange(() => scheduleTradeOverlay());
+        } catch (_) {}
+        scheduleTradeOverlay();
 
         if (typeof ResizeObserver === 'function') {
             state.resizeObs = new ResizeObserver(() => {
@@ -592,6 +840,7 @@
                 const w = Math.max(320, host.clientWidth);
                 const h = Math.max(280, host.clientHeight);
                 try { state.chart.applyOptions({ width: w, height: h }); } catch (_) {}
+                scheduleTradeOverlay();
             });
             state.resizeObs.observe(host);
         }
@@ -675,6 +924,7 @@
         if (prevRange && Number.isFinite(prevRange.from) && Number.isFinite(prevRange.to)) {
             try { state.chart.timeScale().setVisibleLogicalRange(prevRange); } catch (_) {}
         }
+        scheduleTradeOverlay();
     }
 
     async function loadChartData(isBackgroundPoll) {
@@ -806,6 +1056,7 @@
                 timeScale: { borderColor: pal.border }
             });
         } catch (_) {}
+        scheduleTradeOverlay();
     }
 
     if (typeof MutationObserver === 'function') {

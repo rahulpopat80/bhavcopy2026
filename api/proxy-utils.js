@@ -9,9 +9,9 @@ import { promisify } from 'node:util';
 
 const gzipAsync = promisify(zlib.gzip);
 
-const MAX_CACHE_BYTES = 80 * 1024 * 1024; // 80 MB total RAM cap
-const MAX_ENTRY_BYTES = 12 * 1024 * 1024; // Max 12 MB single asset
-const CACHE_TTL_MS = 20 * 60 * 1000;      // 20 minutes
+const MAX_CACHE_BYTES = 120 * 1024 * 1024; // 120 MB total RAM cap
+const MAX_ENTRY_BYTES = 12 * 1024 * 1024;  // Max 12 MB single asset
+const CACHE_TTL_MS = 30 * 60 * 1000;       // 30 minutes
 
 class BoundedAssetCache {
     constructor() {
@@ -47,9 +47,41 @@ class BoundedAssetCache {
         const entry = {
             raw: rawBuf,
             gzip: gzBuf,
+            preEncoded: null,
+            encoding: null,
             contentType,
             status,
             etag,
+            size,
+            expiresAt: Date.now() + CACHE_TTL_MS
+        };
+        this.map.set(key, entry);
+        this.totalBytes += size;
+        return entry;
+    }
+
+    setPreEncoded(key, encodedBuf, encoding, contentType, status, upstreamEtag = '') {
+        const size = encodedBuf.length;
+        if (size > MAX_ENTRY_BYTES) return null;
+        if (this.map.has(key)) this.delete(key);
+
+        while (this.totalBytes + size > MAX_CACHE_BYTES && this.map.size > 0) {
+            const oldestKey = this.map.keys().next().value;
+            this.delete(oldestKey);
+        }
+        if (this.totalBytes + size > MAX_CACHE_BYTES) return null;
+
+        const cleanEtag = upstreamEtag
+            ? String(upstreamEtag).replace(/^W\//i, '')
+            : `"rf-${crypto.createHash('sha1').update(encodedBuf).digest('base64url').slice(0, 16)}"`;
+        const entry = {
+            raw: null,
+            gzip: null,
+            preEncoded: encodedBuf,
+            encoding: String(encoding || '').toLowerCase().trim(),
+            contentType,
+            status,
+            etag: cleanEtag,
             size,
             expiresAt: Date.now() + CACHE_TTL_MS
         };
@@ -114,9 +146,33 @@ export async function sendOptimizedBuffer(req, res, buf, contentType, options = 
 export async function maybeCompressBuffer(buf, contentType) {
     const lowerCt = String(contentType || '').toLowerCase();
     if (buf.length >= 1024 && isCompressibleContentType(lowerCt)) {
-        return gzipAsync(buf, { level: 4 });
+        return gzipAsync(buf, { level: 1 });
     }
     return null;
+}
+
+export function clientAcceptsEncoding(req, encoding) {
+    const enc = String(encoding || '').toLowerCase().trim();
+    if (!enc) return true;
+    const ae = String(req?.headers?.['accept-encoding'] || '').toLowerCase();
+    return ae.includes(enc);
+}
+
+export function sendPreEncodedBuffer(req, res, encodedBuf, encoding, contentType, etag = '') {
+    if (etag) {
+        res.setHeader('ETag', etag);
+        const inm = req?.headers?.['if-none-match'];
+        if (inm && (inm === etag || inm === `W/${etag}`)) {
+            res.status(304);
+            return res.end();
+        }
+    }
+    res.setHeader('Vary', 'Accept-Encoding');
+    if (encoding && encoding !== 'identity') {
+        res.setHeader('Content-Encoding', encoding);
+    }
+    res.setHeader('Content-Length', String(encodedBuf.length));
+    return res.send(encodedBuf);
 }
 
 const VALID_COOKIE_NAME_RE = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;

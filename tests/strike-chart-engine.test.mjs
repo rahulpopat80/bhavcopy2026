@@ -124,3 +124,83 @@ test('Master Hub index.html removes Daily Risk Guard UI and aligns SL header rig
     assert.ok(html.includes('/strike-chart-engine.js'), 'strike-chart-engine.js must be loaded');
     assert.ok(html.includes('/rf-strike-chart.js'), 'rf-strike-chart.js must be loaded');
 });
+
+test('resolveTradeMarkers locates entry and hit candles accurately for OPEN, TGT_2_HIT, TGT_1_HIT, and SL_HIT', () => {
+    const eng = loadStrikeChartEngine();
+    const candles = makeSpotCandles(40, 100).map((c, idx) => ({
+        time: c.time,
+        open: 100 + idx,
+        high: 104 + idx,
+        low: 98 + idx,
+        close: 102 + idx,
+        volume: 1000
+    }));
+
+    const entryTimeMs = candles[5].time * 1000;
+    const settledTimeMs = candles[14].time * 1000;
+
+    // OPEN signal -> only entry marker, no exit
+    const openRes = eng.resolveTradeMarkers(candles, {
+        timestampMs: entryTimeMs,
+        status: 'OPEN',
+        entry: 106,
+        target1: 112,
+        target2: 120,
+        sl: 95
+    }, { mode: 'option' });
+    assert.equal(openRes.entry.index, 5);
+    assert.equal(openRes.exit, null);
+    assert.equal(openRes.tone, 'open');
+
+    // TGT_2_HIT with settledAtMs -> exact entry & exit candle + duration
+    const t2Res = eng.resolveTradeMarkers(candles, {
+        timestampMs: entryTimeMs,
+        settledAtMs: settledTimeMs,
+        status: 'TGT_2_HIT',
+        entry: 106,
+        target1: 112,
+        target2: 118,
+        sl: 95
+    }, { mode: 'option' });
+    assert.equal(t2Res.entry.index, 5);
+    assert.equal(t2Res.exit.index, 14);
+    assert.equal(t2Res.exit.label, 'TARGET-2 HIT');
+    assert.equal(t2Res.exit.tone, 'win');
+    assert.equal(t2Res.exit.durationText, '45 Min');
+
+    // TGT_1_HIT without settledAtMs -> scans forward to first bar reaching target1
+    const t1Res = eng.resolveTradeMarkers(candles, {
+        timestampMs: entryTimeMs,
+        status: 'TGT_1_HIT',
+        entry: 106,
+        target1: 114,
+        target2: 130,
+        sl: 95
+    }, { mode: 'option' });
+    assert.equal(t1Res.entry.index, 5);
+    assert.ok(t1Res.exit && t1Res.exit.index === 10, `expected bar 10 (high 114), got ${t1Res.exit?.index}`);
+    assert.equal(t1Res.exit.label, 'TARGET-1 HIT');
+
+    // SL_HIT with settledAtMs -> red loss marker
+    const slRes = eng.resolveTradeMarkers(candles, {
+        timestampMs: entryTimeMs,
+        settledAtMs: candles[11].time * 1000,
+        status: 'SL_HIT',
+        entry: 106,
+        target1: 118,
+        target2: 126,
+        sl: 99
+    }, { mode: 'option' });
+    assert.equal(slRes.exit.index, 11);
+    assert.equal(slRes.exit.tone, 'loss');
+    assert.equal(slRes.exit.label, 'STOP LOSS HIT');
+    assert.equal(slRes.exit.color, '#ef4444');
+});
+
+test('SAMCO Web tab sits immediately below NOTIFICATION MSG in index.html sidebar', () => {
+    const html = fs.readFileSync(new URL('../index.html', import.meta.url), 'utf8');
+    const notifPos = html.indexOf('id="tab-notification-msg"');
+    const samcoPos = html.indexOf('id="tab-samco-web"');
+    const aioPos = html.indexOf('id="tab-all-in-one"');
+    assert.ok(notifPos > 0 && samcoPos > notifPos && samcoPos < aioPos, 'SAMCO Web must be placed right under NOTIFICATION MSG');
+});

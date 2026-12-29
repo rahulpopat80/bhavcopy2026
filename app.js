@@ -799,7 +799,12 @@ function initEvents() {
     };
     window.__rfHideAllTabs = hideAllTabs;
     window.__rfActivateLastTabFromSamco = () => {
-        const targetBtn = lastNonSamcoTabBtn || tabAllInOne || tabOverview || tabResearch;
+        if (window.RfMasterHub && typeof window.RfMasterHub.openTab === 'function') {
+            window.RfMasterHub.openTab();
+            return;
+        }
+        const tabMasterHub = document.getElementById('tab-master-hub');
+        const targetBtn = tabMasterHub || lastNonSamcoTabBtn || tabAllInOne || tabOverview || tabResearch;
         if (targetBtn) targetBtn.click();
     };
     window.__rfActivateLastTabFromWa = () => {
@@ -1056,6 +1061,17 @@ function initEvents() {
     }
 
     if (tabSamcoWeb && samcoWebTabContent) {
+        let lastSamcoWarm = 0;
+        const prewarmSamco = () => {
+            const now = Date.now();
+            if (now - lastSamcoWarm < 25000) return;
+            lastSamcoWarm = now;
+            if (typeof fetch === 'function') {
+                try { fetch('/api/samco-proxy?warmup=1', { method: 'GET', cache: 'no-store' }).catch(() => {}); } catch (_) {}
+            }
+        };
+        tabSamcoWeb.addEventListener('pointerenter', prewarmSamco, { passive: true });
+        tabSamcoWeb.addEventListener('focus', prewarmSamco, { passive: true });
         tabSamcoWeb.addEventListener('click', () => {
             hideAllTabs('samco');
             tabSamcoWeb.classList.add('active');
@@ -13006,6 +13022,9 @@ window.initSamcoWebTab = function() {
     syncFullscreenUi(true);
     if (dock) dock.classList.add('hidden');
     syncProxyUi();
+    if (useProxy && typeof fetch === 'function') {
+        try { fetch('/api/samco-proxy?warmup=1', { method: 'GET', cache: 'no-store' }).catch(() => {}); } catch (_) {}
+    }
     if (iframe && !iframe.getAttribute('src')) {
         iframe.src = getActiveUrl();
     }
@@ -13031,7 +13050,7 @@ window.initSamcoWebTab = function() {
             if (typeof window.__rfActivateLastTabFromSamco === 'function') {
                 window.__rfActivateLastTabFromSamco();
             } else {
-                const tabFallback = document.getElementById('tab-overview') || document.getElementById('tab-research');
+                const tabFallback = document.getElementById('tab-master-hub') || document.getElementById('tab-overview') || document.getElementById('tab-research');
                 if (tabFallback) tabFallback.click();
             }
             if (dock && !window.__rfSamcoDockDismissed && iframe && iframe.getAttribute('src')) {

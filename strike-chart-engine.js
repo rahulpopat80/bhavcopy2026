@@ -407,6 +407,175 @@
         return markers;
     }
 
+    function formatIstShortTime(unixSec) {
+        const s = Number(unixSec);
+        if (!Number.isFinite(s) || s <= 0) return '';
+        const d = new Date((s + IST_OFFSET_SEC) * 1000);
+        const day = String(d.getUTCDate()).padStart(2, '0');
+        const monNames = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+        const mon = monNames[d.getUTCMonth()] || '';
+        const hh = String(d.getUTCHours()).padStart(2, '0');
+        const mm = String(d.getUTCMinutes()).padStart(2, '0');
+        return `${day} ${mon} ${hh}:${mm}`;
+    }
+
+    function formatElapsedLabel(diffMs) {
+        const ms = Number(diffMs);
+        if (!Number.isFinite(ms) || ms < 0) return '';
+        const totalMin = Math.round(ms / 60000);
+        if (totalMin < 1) return '<1 Min';
+        if (totalMin < 60) return `${totalMin} Min`;
+        const hrs = Math.floor(totalMin / 60);
+        const rem = totalMin % 60;
+        return rem > 0 ? `${hrs} H ${rem} M` : `${hrs} H`;
+    }
+
+    function findClosestBarIndex(candles, targetSec) {
+        if (!candles.length) return -1;
+        if (!Number.isFinite(targetSec)) return 0;
+        if (targetSec <= candles[0].time) return 0;
+        if (targetSec >= candles[candles.length - 1].time) return candles.length - 1;
+        let idx = 0;
+        for (let i = 0; i < candles.length; i++) {
+            if (candles[i].time <= targetSec) idx = i;
+            else break;
+        }
+        return idx;
+    }
+
+    /**
+     * Resolves which candle created the trade entry and which candle hit Target-1,
+     * Target-2, Stop-Loss, or Auto Square-Off so the fullscreen chart can draw
+     * anchored dots, connecting lines, and floating suggestion boxes.
+     */
+    function resolveTradeMarkers(candles, signal, opts) {
+        if (!Array.isArray(candles) || candles.length === 0 || !signal) return null;
+        const cfg = opts || {};
+        const isSpot = cfg.mode === 'spot';
+
+        const entryMs = Number(signal.timestampMs);
+        const entrySec = Number.isFinite(entryMs) && entryMs > 0 ? Math.floor(entryMs / 1000) : NaN;
+        const entryIdx = Number.isFinite(entrySec)
+            ? findClosestBarIndex(candles, entrySec)
+            : Math.max(0, Math.floor(candles.length * 0.25));
+        const entryBar = candles[entryIdx];
+        const rawEntryPrice = Number(signal.entry);
+        const entryDisplayPrice = rawEntryPrice > 0 ? round2(rawEntryPrice) : round2(entryBar.close);
+        // Keep dot visibly attached to the candle even if signal entry differs from derived curve
+        const entryAnchorPrice = isSpot
+            ? round2(entryBar.close)
+            : (rawEntryPrice > 0 && rawEntryPrice >= entryBar.low * 0.85 && rawEntryPrice <= entryBar.high * 1.15
+                ? round2(rawEntryPrice)
+                : round2(entryBar.close));
+
+        const entry = {
+            index: entryIdx,
+            time: entryBar.time,
+            price: entryAnchorPrice,
+            displayPrice: entryDisplayPrice,
+            label: 'ENTRY CREATED',
+            timeText: formatIstShortTime(Number.isFinite(entrySec) ? entrySec : entryBar.time),
+            priceText: `₹${entryDisplayPrice.toFixed(2)}`
+        };
+
+        const status = String(signal.status || 'OPEN').toUpperCase().trim();
+        const isT2 = status.includes('TGT_2') || status.includes('TGT 2') || status.includes('TARGET 2') || status === 'TARGET_2_HIT';
+        const isT1 = !isT2 && (status.includes('TGT_1') || status.includes('TGT 1') || status.includes('TARGET 1') || status === 'TARGET_1_HIT');
+        const isSl = status.includes('SL_HIT') || status.includes('SL HIT') || status === 'STOP_LOSS_HIT' || status === 'SL';
+        const isSq = status.includes('AUTO_SQ') || status.includes('SQ_OFF') || status.includes('SQUARED') || status.includes('EOD');
+
+        if (!isT2 && !isT1 && !isSl && !isSq) {
+            return { entry, exit: null, tone: 'open', color: '#f59e0b' };
+        }
+
+        const t1 = Number(signal.target1);
+        const t2 = Number(signal.target2);
+        const sl = Number(signal.sl);
+        const settledMs = Number(signal.settledAtMs);
+        const settledSec = Number.isFinite(settledMs) && settledMs > 0 ? Math.floor(settledMs / 1000) : NaN;
+
+        let exitIdx = -1;
+        if (Number.isFinite(settledSec) && (!Number.isFinite(entrySec) || settledSec >= entrySec)) {
+            exitIdx = findClosestBarIndex(candles, settledSec);
+        }
+
+        if (exitIdx < 0 && !isSpot) {
+            for (let i = entryIdx; i < candles.length; i++) {
+                const b = candles[i];
+                if (isT2 && t2 > 0 && b.high >= t2) { exitIdx = i; break; }
+                if (isT1 && t1 > 0 && b.high >= t1) { exitIdx = i; break; }
+                if (isSl && sl > 0 && b.low <= sl) { exitIdx = i; break; }
+            }
+        }
+
+        if (exitIdx < 0) {
+            exitIdx = candles.length - 1;
+        }
+        if (exitIdx < entryIdx) {
+            exitIdx = entryIdx;
+        }
+
+        const exitBar = candles[exitIdx];
+        let label = 'TARGET HIT';
+        let tone = 'win';
+        let color = '#22c55e';
+        let targetDisplay = exitBar.close;
+        let preferredAnchor = exitBar.close;
+
+        if (isT2) {
+            label = 'TARGET-2 HIT';
+            tone = 'win';
+            color = '#22c55e';
+            targetDisplay = t2 > 0 ? t2 : exitBar.high;
+            preferredAnchor = exitBar.high;
+        } else if (isT1) {
+            label = 'TARGET-1 HIT';
+            tone = 'win';
+            color = '#22c55e';
+            targetDisplay = t1 > 0 ? t1 : exitBar.high;
+            preferredAnchor = exitBar.high;
+        } else if (isSl) {
+            label = 'STOP LOSS HIT';
+            tone = 'loss';
+            color = '#ef4444';
+            targetDisplay = sl > 0 ? sl : exitBar.low;
+            preferredAnchor = exitBar.low;
+        } else if (isSq) {
+            label = 'AUTO SQ-OFF';
+            tone = 'sqoff';
+            color = '#f59e0b';
+            targetDisplay = Number(signal.liveLtp) > 0 ? Number(signal.liveLtp) : exitBar.close;
+            preferredAnchor = exitBar.close;
+        }
+
+        const exitDisplayPrice = round2(targetDisplay);
+        const exitAnchorPrice = isSpot
+            ? round2(preferredAnchor)
+            : (targetDisplay > 0 && targetDisplay >= exitBar.low * 0.85 && targetDisplay <= exitBar.high * 1.15
+                ? round2(targetDisplay)
+                : round2(preferredAnchor));
+
+        const durMs = (Number.isFinite(entryMs) && Number.isFinite(settledMs) && settledMs > entryMs)
+            ? (settledMs - entryMs)
+            : Math.max(0, (exitBar.time - entryBar.time) * 1000);
+
+        const exit = {
+            index: exitIdx,
+            time: exitBar.time,
+            price: exitAnchorPrice,
+            displayPrice: exitDisplayPrice,
+            status,
+            label,
+            tone,
+            color,
+            timeText: formatIstShortTime(Number.isFinite(settledSec) ? settledSec : exitBar.time),
+            priceText: `₹${exitDisplayPrice.toFixed(2)}`,
+            durationText: formatElapsedLabel(durMs)
+        };
+
+        return { entry, exit, tone, color };
+    }
+
     return {
         mapSignalToYahooSymbol,
         parseExpiryToMs,
@@ -421,6 +590,7 @@
         computeSupertrend,
         computeOrbLevels,
         computeAllIndicators,
-        buildSupertrendArrowMarkers
+        buildSupertrendArrowMarkers,
+        resolveTradeMarkers
     };
 }));
