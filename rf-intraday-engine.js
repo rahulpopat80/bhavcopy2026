@@ -27,16 +27,28 @@
 
     const getEngine = () => window.IntradayScalpingEngine;
 
+    function isSignalNotExpired(sig) {
+        if (!sig) return false;
+        const expTag = sig.expiryTag || sig.expiry || '';
+        if (!expTag || expTag === '--') return true;
+        const mhEng = window.MasterHubEngine;
+        if (mhEng && typeof mhEng.isContractExpired === 'function') {
+            return !mhEng.isContractExpired(expTag);
+        }
+        return true;
+    }
+
     function loadLocal() {
         try {
             const raw = localStorage.getItem(STORAGE_KEY);
             if (!raw) return;
             const parsed = JSON.parse(raw);
-            if (Array.isArray(parsed)) state.signals = parsed.slice(0, 120);
+            if (Array.isArray(parsed)) state.signals = parsed.filter(isSignalNotExpired).slice(0, 120);
         } catch (_) {}
     }
 
     function saveLocal() {
+        state.signals = state.signals.filter(isSignalNotExpired);
         try {
             localStorage.setItem(STORAGE_KEY, JSON.stringify(state.signals.slice(0, 120)));
         } catch (_) {}
@@ -259,7 +271,9 @@
             localChanged = true;
             pushSignalZeroDelay(updated, false);
         }
-        if (localChanged) saveLocal();
+        const beforeLen = state.signals.length;
+        state.signals = state.signals.filter(isSignalNotExpired);
+        if (localChanged || state.signals.length !== beforeLen) saveLocal();
         updateStatusUi();
         return closedCount;
     }

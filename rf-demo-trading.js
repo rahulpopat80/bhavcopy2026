@@ -74,6 +74,17 @@
     // ---------------------------------------------------------------------
     // Persistence: localStorage + optional Firestore sync (reusing existing app)
     // ---------------------------------------------------------------------
+    function isNotExpiredPosition(pos) {
+        if (!pos || !pos.id || !pos.symbol) return false;
+        const expTag = pos.expiry || pos.expiryTag || '';
+        if (!expTag || pos.instrumentType === 'EQUITY' || pos.instrumentType === 'CASH') return true;
+        const mhEng = window.MasterHubEngine;
+        if (mhEng && typeof mhEng.isContractExpired === 'function') {
+            return !mhEng.isContractExpired(expTag);
+        }
+        return true;
+    }
+
     function loadLocalPositions() {
         try {
             const raw = localStorage.getItem(STORAGE_KEY);
@@ -83,7 +94,7 @@
             }
             const parsed = JSON.parse(raw);
             if (Array.isArray(parsed)) {
-                state.positions = parsed.filter(p => p && p.id && p.symbol);
+                state.positions = parsed.filter(isNotExpiredPosition);
             }
         } catch (_) {
             state.positions = [];
@@ -91,6 +102,7 @@
     }
 
     function saveLocalPositions() {
+        state.positions = state.positions.filter(isNotExpiredPosition);
         try {
             localStorage.setItem(STORAGE_KEY, JSON.stringify(state.positions));
         } catch (_) {}
@@ -130,7 +142,7 @@
             if (doc && doc.exists) {
                 const data = doc.data();
                 if (data && Array.isArray(data.positions) && data.positions.length > 0 && state.positions.length === 0) {
-                    state.positions = data.positions.filter(p => p && p.id && p.symbol);
+                    state.positions = data.positions.filter(isNotExpiredPosition);
                     try { localStorage.setItem(STORAGE_KEY, JSON.stringify(state.positions)); } catch (_) {}
                     renderPositionsList();
                     refreshAllPositionQuotes(false);
@@ -467,6 +479,9 @@
         const eng = getEngine();
         if (!container || !eng) return;
 
+        const beforeLen = state.positions.length;
+        state.positions = state.positions.filter(isNotExpiredPosition);
+        if (state.positions.length !== beforeLen) saveLocalPositions();
         const metricsList = state.positions.map(pos => {
             const q = state.quotesByPosId.get(pos.id) || null;
             return eng.computeDemoPositionMetrics(pos, q);

@@ -59,18 +59,30 @@
         return true;
     }
 
+    function isSignalNotExpired(sig) {
+        if (!sig) return false;
+        const expTag = sig.expiryTag || sig.expiry || '';
+        if (!expTag || expTag === '--') return true;
+        const mhEng = window.MasterHubEngine;
+        if (mhEng && typeof mhEng.isContractExpired === 'function') {
+            return !mhEng.isContractExpired(expTag);
+        }
+        return true;
+    }
+
     function loadLocal() {
         try {
             const raw = localStorage.getItem(STORAGE_KEY);
             if (!raw) return;
             const parsed = JSON.parse(raw);
             if (Array.isArray(parsed)) {
-                state.signals = parsed.filter(isQualifiedSignal);
+                state.signals = parsed.filter(s => isQualifiedSignal(s) && isSignalNotExpired(s));
             }
         } catch (_) {}
     }
 
     function saveLocal() {
+        state.signals = state.signals.filter(isSignalNotExpired);
         try {
             localStorage.setItem(STORAGE_KEY, JSON.stringify(state.signals.slice(0, 250)));
         } catch (_) {}
@@ -111,7 +123,7 @@
             if (doc && doc.exists) {
                 const data = doc.data();
                 if (data && Array.isArray(data.signals) && data.signals.length > 0 && state.signals.length === 0) {
-                    state.signals = data.signals.filter(isQualifiedSignal);
+                    state.signals = data.signals.filter(s => isQualifiedSignal(s) && isSignalNotExpired(s));
                     try { localStorage.setItem(STORAGE_KEY, JSON.stringify(state.signals)); } catch (_) {}
                     renderSignalsTable();
                     updateStatsStrip();
@@ -565,6 +577,7 @@
         const eng = getEngine();
         if (!tbody || !eng) return;
 
+        state.signals = state.signals.filter(isSignalNotExpired);
         const ordered = eng.sortSignalsPinnedFirst(state.signals);
         const countBadge = document.getElementById('seq-table-count');
         if (countBadge) countBadge.textContent = `${ordered.length} Tips`;

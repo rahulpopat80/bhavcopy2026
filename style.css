@@ -15875,7 +15875,78 @@ body.light-mode .mh-sc-status { background: rgba(255, 255, 255, 0.85); color: #0
 body.light-mode .mh-sc-mkt-badge.is-live { background: #d1fae5; border-color: #059669; color: #065f46; }
 body.light-mode .mh-sc-mkt-badge.is-closed { background: #e2e8f0; border-color: #94a3b8; color: #334155; }
 
-/* Entry & Target/SL Hit Candle Overlay + Suggestion Boxes */
+/* Live Crosshair OHLC Bar (Option Strike / Spot) */
+.mh-sc-ohlc-bar {
+    position: absolute;
+    top: 8px;
+    left: 10px;
+    z-index: 6;
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.48rem;
+    padding: 0.28rem 0.68rem;
+    border-radius: 7px;
+    background: rgba(9, 14, 26, 0.84);
+    border: 1px solid rgba(71, 85, 105, 0.55);
+    backdrop-filter: blur(6px);
+    -webkit-backdrop-filter: blur(6px);
+    font-size: 0.72rem;
+    line-height: 1.25;
+    color: #e2e8f0;
+    pointer-events: none;
+    font-variant-numeric: tabular-nums;
+}
+.mh-sc-ohlc-bar:empty { display: none; }
+.mh-sc-ohlc-sym {
+    font-weight: 800;
+    color: #f8fafc;
+    letter-spacing: 0.02em;
+}
+.mh-sc-ohlc-time {
+    font-size: 0.66rem;
+    font-weight: 600;
+    color: #94a3b8;
+    padding-right: 0.25rem;
+    border-right: 1px solid rgba(71, 85, 105, 0.55);
+}
+.mh-sc-ohlc-kv {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.2rem;
+}
+.mh-sc-ohlc-kv small, .mh-sc-ohlc-vol small {
+    font-size: 0.64rem;
+    font-weight: 700;
+    color: #94a3b8;
+}
+.mh-sc-ohlc-kv strong.is-up, .mh-sc-ohlc-chg.is-up { color: #4ade80; }
+.mh-sc-ohlc-kv strong.is-dn, .mh-sc-ohlc-chg.is-dn { color: #f87171; }
+.mh-sc-ohlc-chg { font-weight: 700; font-size: 0.68rem; }
+.mh-sc-ohlc-vol { color: #cbd5e1; font-weight: 600; font-size: 0.68rem; }
+
+body.light-mode .mh-sc-ohlc-bar {
+    background: rgba(255, 255, 255, 0.92);
+    border-color: #cbd5e1;
+    color: #0f172a;
+    box-shadow: 0 4px 12px rgba(15, 23, 42, 0.08);
+}
+body.light-mode .mh-sc-ohlc-sym { color: #0f172a; }
+body.light-mode .mh-sc-ohlc-time { color: #475569; border-right-color: #cbd5e1; }
+body.light-mode .mh-sc-ohlc-kv strong.is-up, body.light-mode .mh-sc-ohlc-chg.is-up { color: #15803d; }
+body.light-mode .mh-sc-ohlc-kv strong.is-dn, body.light-mode .mh-sc-ohlc-chg.is-dn { color: #b91c1c; }
+body.light-mode .mh-sc-ohlc-vol { color: #334155; }
+
+.mh-sc-reset-btn {
+    border-color: rgba(245, 158, 11, 0.55) !important;
+    color: #fbbf24 !important;
+}
+body.light-mode .mh-sc-reset-btn {
+    border-color: #d97706 !important;
+    color: #b45309 !important;
+}
+
+/* Entry & Target/SL Hit Candle Overlay + Draggable Lines & Rich Suggestion Boxes */
 .mh-sc-trade-overlay {
     position: absolute;
     inset: 0;
@@ -15890,23 +15961,100 @@ body.light-mode .mh-sc-mkt-badge.is-closed { background: #e2e8f0; border-color: 
     width: 100%;
     height: 100%;
     display: block;
+    pointer-events: none;
 }
+
+/* Draggable Vertical Marker Line Handles */
+.mh-sc-line-handle {
+    position: absolute;
+    top: 0;
+    width: 16px;
+    margin-left: -8px;
+    pointer-events: auto;
+    cursor: ew-resize;
+    z-index: 5;
+    touch-action: none;
+    user-select: none;
+}
+.mh-sc-line-handle.hidden { display: none !important; }
+.mh-sc-line-handle::after {
+    content: '';
+    position: absolute;
+    top: 18px;
+    bottom: 0;
+    left: 50%;
+    width: 2px;
+    margin-left: -1px;
+    background: transparent;
+    transition: background 0.12s ease;
+}
+.mh-sc-line-handle:hover::after,
+.mh-sc-line-handle.is-dragging::after {
+    background: rgba(245, 158, 11, 0.5);
+}
+.mh-sc-line-handle.is-win:hover::after,
+.mh-sc-line-handle.is-win.is-dragging::after {
+    background: rgba(34, 197, 94, 0.5);
+}
+.mh-sc-line-handle.is-loss:hover::after,
+.mh-sc-line-handle.is-loss.is-dragging::after {
+    background: rgba(239, 68, 68, 0.5);
+}
+.mh-sc-line-cap {
+    position: absolute;
+    top: 8px;
+    left: 50%;
+    transform: translateX(-50%);
+    padding: 0.12rem 0.42rem;
+    border-radius: 5px;
+    background: #f59e0b;
+    color: #0f172a;
+    font-size: 0.58rem;
+    font-weight: 800;
+    letter-spacing: 0.04em;
+    white-space: nowrap;
+    box-shadow: 0 3px 10px rgba(0, 0, 0, 0.35);
+    border: 1px solid rgba(255, 255, 255, 0.35);
+}
+.mh-sc-line-handle.is-win .mh-sc-line-cap {
+    background: #22c55e;
+    color: #052e16;
+}
+.mh-sc-line-handle.is-loss .mh-sc-line-cap {
+    background: #ef4444;
+    color: #ffffff;
+}
+.mh-sc-line-handle.is-sqoff .mh-sc-line-cap {
+    background: #f59e0b;
+    color: #0f172a;
+}
+
 .mh-sc-sugg-box {
     position: absolute;
-    min-width: 136px;
-    max-width: 210px;
-    padding: 0.42rem 0.62rem;
-    border-radius: 9px;
+    min-width: 212px;
+    max-width: 268px;
+    padding: 0.5rem 0.68rem;
+    border-radius: 10px;
     background: rgba(15, 23, 42, 0.94);
     border: 1.5px solid #f59e0b;
-    box-shadow: 0 10px 26px rgba(0, 0, 0, 0.42);
+    box-shadow: 0 12px 30px rgba(0, 0, 0, 0.48);
     backdrop-filter: blur(8px);
     -webkit-backdrop-filter: blur(8px);
     color: #f8fafc;
     font-size: 0.72rem;
     line-height: 1.28;
-    pointer-events: none;
+    pointer-events: auto;
+    cursor: grab;
+    touch-action: none;
+    user-select: none;
     white-space: nowrap;
+    z-index: 6;
+    transition: box-shadow 0.14s ease;
+}
+.mh-sc-sugg-box.is-dragging {
+    cursor: grabbing;
+    box-shadow: 0 18px 38px rgba(0, 0, 0, 0.62);
+    z-index: 8;
 }
 .mh-sc-sugg-box.hidden { display: none !important; }
 .mh-sc-sugg-box.is-entry { border-color: #f59e0b; }
@@ -15917,11 +16065,26 @@ body.light-mode .mh-sc-mkt-badge.is-closed { background: #e2e8f0; border-color: 
     display: flex;
     align-items: center;
     gap: 0.34rem;
-    font-size: 0.62rem;
+    font-size: 0.64rem;
     font-weight: 800;
-    letter-spacing: 0.05em;
-    color: #cbd5e1;
+    letter-spacing: 0.04em;
+    color: #f1f5f9;
     margin-bottom: 0.14rem;
+}
+.mh-sc-drag-grip {
+    margin-left: auto;
+    color: #64748b;
+    font-size: 0.74rem;
+    letter-spacing: -1px;
+    padding-left: 0.3rem;
+}
+.mh-sc-sugg-side {
+    font-size: 0.58rem;
+    font-weight: 800;
+    padding: 0.04rem 0.28rem;
+    border-radius: 4px;
+    background: rgba(56, 189, 248, 0.18);
+    color: #7dd3fc;
 }
 .mh-sc-sugg-dot {
     width: 7px;
@@ -15932,53 +16095,100 @@ body.light-mode .mh-sc-mkt-badge.is-closed { background: #e2e8f0; border-color: 
 .mh-sc-sugg-dot.is-entry, .mh-sc-sugg-dot.is-sqoff { background: #f59e0b; }
 .mh-sc-sugg-dot.is-win { background: #22c55e; }
 .mh-sc-sugg-dot.is-loss { background: #ef4444; }
-.mh-sc-sugg-price {
-    font-size: 0.86rem;
-    font-weight: 800;
-    color: #ffffff;
-    font-variant-numeric: tabular-nums;
-    display: flex;
-    align-items: center;
-    gap: 0.38rem;
-}
-.mh-sc-sugg-box.is-win .mh-sc-sugg-price { color: #4ade80; }
-.mh-sc-sugg-box.is-loss .mh-sc-sugg-price { color: #f87171; }
-.mh-sc-sugg-box.is-entry .mh-sc-sugg-price { color: #fbbf24; }
-.mh-sc-sugg-sub {
-    font-size: 0.64rem;
-    font-weight: 700;
-    color: #94a3b8;
-}
-.mh-sc-sugg-dur {
-    font-size: 0.62rem;
-    font-weight: 700;
-    color: #fde68a;
-    background: rgba(245, 158, 11, 0.16);
-    border: 1px solid rgba(245, 158, 11, 0.36);
-    border-radius: 5px;
-    padding: 0.04rem 0.28rem;
-}
-.mh-sc-sugg-time {
+.mh-sc-sugg-dt {
     font-size: 0.63rem;
     font-weight: 600;
     color: #94a3b8;
-    margin-top: 0.1rem;
+    margin-bottom: 0.34rem;
+    padding-bottom: 0.26rem;
+    border-bottom: 1px solid rgba(71, 85, 105, 0.45);
     font-variant-numeric: tabular-nums;
 }
+.mh-sc-sugg-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 0.22rem 0.65rem;
+    font-variant-numeric: tabular-nums;
+}
+.mh-sc-sugg-grid > div {
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+}
+.mh-sc-sugg-grid span {
+    font-size: 0.57rem;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: #94a3b8;
+}
+.mh-sc-sugg-grid strong {
+    font-size: 0.72rem;
+    font-weight: 800;
+    color: #f8fafc;
+}
+.mh-sc-sugg-grid strong.is-entry-val { color: #fbbf24; }
+.mh-sc-sugg-grid strong.is-t1-val { color: #38bdf8; }
+.mh-sc-sugg-grid strong.is-t2-val { color: #4ade80; }
+.mh-sc-sugg-grid strong.is-sl-val { color: #f87171; }
+.mh-sc-sugg-box.is-win strong.is-exit-val { color: #4ade80; }
+.mh-sc-sugg-box.is-loss strong.is-exit-val { color: #f87171; }
+.mh-sc-sugg-box.is-sqoff strong.is-exit-val { color: #fbbf24; }
+.mh-sc-sugg-foot {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.4rem;
+    margin-top: 0.34rem;
+    padding-top: 0.26rem;
+    border-top: 1px solid rgba(71, 85, 105, 0.45);
+}
+.mh-sc-sugg-pnl {
+    font-size: 0.7rem;
+    font-weight: 800;
+    color: #e2e8f0;
+    font-variant-numeric: tabular-nums;
+}
+.mh-sc-sugg-pnl.is-pos { color: #4ade80; }
+.mh-sc-sugg-pnl.is-neg { color: #f87171; }
+.mh-sc-sugg-dur {
+    font-size: 0.59rem;
+    font-weight: 700;
+    color: #fde68a;
+    background: rgba(245, 158, 11, 0.16);
+    border: 1px solid rgba(245, 158, 11, 0.38);
+    border-radius: 5px;
+    padding: 0.04rem 0.28rem;
+}
+
 body.light-mode .mh-sc-sugg-box {
     background: rgba(255, 255, 255, 0.96);
     color: #0f172a;
-    box-shadow: 0 8px 22px rgba(15, 23, 42, 0.18);
+    box-shadow: 0 10px 26px rgba(15, 23, 42, 0.2);
 }
-body.light-mode .mh-sc-sugg-head { color: #334155; }
-body.light-mode .mh-sc-sugg-time, body.light-mode .mh-sc-sugg-sub { color: #475569; }
-body.light-mode .mh-sc-sugg-box.is-win .mh-sc-sugg-price { color: #15803d; }
-body.light-mode .mh-sc-sugg-box.is-loss .mh-sc-sugg-price { color: #b91c1c; }
-body.light-mode .mh-sc-sugg-box.is-entry .mh-sc-sugg-price { color: #b45309; }
+body.light-mode .mh-sc-sugg-head { color: #0f172a; }
+body.light-mode .mh-sc-sugg-dt { color: #475569; border-bottom-color: #cbd5e1; }
+body.light-mode .mh-sc-sugg-foot { border-top-color: #cbd5e1; }
+body.light-mode .mh-sc-sugg-grid span { color: #64748b; }
+body.light-mode .mh-sc-sugg-grid strong { color: #0f172a; }
+body.light-mode .mh-sc-sugg-grid strong.is-entry-val { color: #b45309; }
+body.light-mode .mh-sc-sugg-grid strong.is-t1-val { color: #0369a1; }
+body.light-mode .mh-sc-sugg-grid strong.is-t2-val { color: #15803d; }
+body.light-mode .mh-sc-sugg-grid strong.is-sl-val { color: #b91c1c; }
+body.light-mode .mh-sc-sugg-box.is-win strong.is-exit-val { color: #15803d; }
+body.light-mode .mh-sc-sugg-box.is-loss strong.is-exit-val { color: #b91c1c; }
+body.light-mode .mh-sc-sugg-box.is-sqoff strong.is-exit-val { color: #b45309; }
+body.light-mode .mh-sc-sugg-pnl { color: #0f172a; }
+body.light-mode .mh-sc-sugg-pnl.is-pos { color: #15803d; }
+body.light-mode .mh-sc-sugg-pnl.is-neg { color: #b91c1c; }
 body.light-mode .mh-sc-sugg-dur {
     color: #92400e;
     background: #fef3c7;
     border-color: #f59e0b;
+}
+body.light-mode .mh-sc-sugg-side {
+    background: #e0f2fe;
+    color: #0369a1;
 }
 
 /* Contract Over Completion Duration Badge (e.g. "⏱ 45 Min") */

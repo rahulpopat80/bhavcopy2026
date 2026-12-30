@@ -204,3 +204,34 @@ test('SAMCO Web tab sits immediately below NOTIFICATION MSG in index.html sideba
     const aioPos = html.indexOf('id="tab-all-in-one"');
     assert.ok(notifPos > 0 && samcoPos > notifPos && samcoPos < aioPos, 'SAMCO Web must be placed right under NOTIFICATION MSG');
 });
+
+test('resolveTradeMarkers supports createdAtMs fallback, IST date/time parts, and draggable bar overrides', () => {
+    const eng = loadStrikeChartEngine();
+    const baseSec = Math.floor(Date.UTC(2026, 11, 29, 4, 45, 0) / 1000); // 10:15 IST
+    const candles = Array.from({ length: 20 }, (_, i) => ({
+        time: baseSec + i * 300,
+        open: 100 + i,
+        high: 103 + i,
+        low: 99 + i,
+        close: 102 + i,
+        volume: 1000 + i * 50
+    }));
+    const res = eng.resolveTradeMarkers(candles, {
+        createdAtMs: candles[2].time * 1000,
+        settledAtMs: candles[10].time * 1000,
+        status: 'TGT_2_HIT',
+        entry: 104,
+        target1: 109,
+        target2: 112,
+        sl: 98
+    }, { mode: 'option', entryBarIdxOverride: 4, exitBarIdxOverride: 14 });
+    assert.equal(res.entry.index, 4);
+    assert.equal(res.entry.isMoved, true);
+    assert.equal(res.entry.displayPrice, 106);
+    assert.match(res.entry.dateText, /29 Dec 2026/);
+    assert.match(res.entry.timeOnlyText, /AM|PM/);
+    assert.equal(res.exit.index, 14);
+    assert.equal(res.exit.isMoved, true);
+    assert.equal(res.exit.durationText, '50 Min');
+});
+

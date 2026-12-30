@@ -407,16 +407,28 @@
         return markers;
     }
 
-    function formatIstShortTime(unixSec) {
+    function formatIstDateParts(unixSec) {
         const s = Number(unixSec);
-        if (!Number.isFinite(s) || s <= 0) return '';
+        if (!Number.isFinite(s) || s <= 0) return { dateText: '', timeOnlyText: '', fullText: '' };
         const d = new Date((s + IST_OFFSET_SEC) * 1000);
         const day = String(d.getUTCDate()).padStart(2, '0');
         const monNames = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
         const mon = monNames[d.getUTCMonth()] || '';
-        const hh = String(d.getUTCHours()).padStart(2, '0');
+        const yr = d.getUTCFullYear();
+        const h24 = d.getUTCHours();
+        const ampm = h24 >= 12 ? 'PM' : 'AM';
+        const h12 = String(h24 % 12 || 12).padStart(2, '0');
         const mm = String(d.getUTCMinutes()).padStart(2, '0');
-        return `${day} ${mon} ${hh}:${mm}`;
+        const hh24 = String(h24).padStart(2, '0');
+        return {
+            dateText: `${day} ${mon} ${yr}`,
+            timeOnlyText: `${h12}:${mm} ${ampm}`,
+            fullText: `${day} ${mon} ${hh24}:${mm}`
+        };
+    }
+
+    function formatIstShortTime(unixSec) {
+        return formatIstDateParts(unixSec).fullText;
     }
 
     function formatElapsedLabel(diffMs) {
@@ -446,36 +458,47 @@
     /**
      * Resolves which candle created the trade entry and which candle hit Target-1,
      * Target-2, Stop-Loss, or Auto Square-Off so the fullscreen chart can draw
-     * anchored dots, connecting lines, and floating suggestion boxes.
+     * anchored dots, connecting lines, and draggable suggestion boxes.
      */
     function resolveTradeMarkers(candles, signal, opts) {
         if (!Array.isArray(candles) || candles.length === 0 || !signal) return null;
         const cfg = opts || {};
         const isSpot = cfg.mode === 'spot';
+        const hasEntryOverride = Number.isInteger(cfg.entryBarIdxOverride) && cfg.entryBarIdxOverride >= 0 && cfg.entryBarIdxOverride < candles.length;
+        const hasExitOverride = Number.isInteger(cfg.exitBarIdxOverride) && cfg.exitBarIdxOverride >= 0 && cfg.exitBarIdxOverride < candles.length;
 
-        const entryMs = Number(signal.timestampMs);
+        const entryMs = Number(signal.timestampMs || signal.createdAtMs || signal.createdMs || signal.createdAt);
         const entrySec = Number.isFinite(entryMs) && entryMs > 0 ? Math.floor(entryMs / 1000) : NaN;
-        const entryIdx = Number.isFinite(entrySec)
-            ? findClosestBarIndex(candles, entrySec)
-            : Math.max(0, Math.floor(candles.length * 0.25));
+        const entryIdx = hasEntryOverride
+            ? cfg.entryBarIdxOverride
+            : (Number.isFinite(entrySec)
+                ? findClosestBarIndex(candles, entrySec)
+                : Math.max(0, Math.floor(candles.length * 0.25)));
         const entryBar = candles[entryIdx];
         const rawEntryPrice = Number(signal.entry);
-        const entryDisplayPrice = rawEntryPrice > 0 ? round2(rawEntryPrice) : round2(entryBar.close);
+        const entryDisplayPrice = hasEntryOverride
+            ? round2(entryBar.close)
+            : (rawEntryPrice > 0 ? round2(rawEntryPrice) : round2(entryBar.close));
         // Keep dot visibly attached to the candle even if signal entry differs from derived curve
-        const entryAnchorPrice = isSpot
+        const entryAnchorPrice = (isSpot || hasEntryOverride)
             ? round2(entryBar.close)
             : (rawEntryPrice > 0 && rawEntryPrice >= entryBar.low * 0.85 && rawEntryPrice <= entryBar.high * 1.15
                 ? round2(rawEntryPrice)
                 : round2(entryBar.close));
 
+        const entryDt = formatIstDateParts((!hasEntryOverride && Number.isFinite(entrySec)) ? entrySec : entryBar.time);
         const entry = {
             index: entryIdx,
             time: entryBar.time,
             price: entryAnchorPrice,
             displayPrice: entryDisplayPrice,
+            candleClose: round2(entryBar.close),
             label: 'ENTRY CREATED',
-            timeText: formatIstShortTime(Number.isFinite(entrySec) ? entrySec : entryBar.time),
-            priceText: `₹${entryDisplayPrice.toFixed(2)}`
+            dateText: entryDt.dateText,
+            timeOnlyText: entryDt.timeOnlyText,
+            timeText: entryDt.fullText,
+            priceText: `₹${entryDisplayPrice.toFixed(2)}`,
+            isMoved: hasEntryOverride
         };
 
         const status = String(signal.status || 'OPEN').toUpperCase().trim();
@@ -484,35 +507,38 @@
         const isSl = status.includes('SL_HIT') || status.includes('SL HIT') || status === 'STOP_LOSS_HIT' || status === 'SL';
         const isSq = status.includes('AUTO_SQ') || status.includes('SQ_OFF') || status.includes('SQUARED') || status.includes('EOD');
 
-        if (!isT2 && !isT1 && !isSl && !isSq) {
+        if (!isT2 && !isT1 && !isSl && !isSq && !hasExitOverride) {
+            const lastBar = candles[candles.length - 1];
+            const openElapsedMs = (Number.isFinite(entryMs) && lastBar.time * 1000 > entryMs)
+                ? (lastBar.time * 1000 - entryMs)
+                : Math.max(0, (lastBar.time - entryBar.time) * 1000);
+            entry.durationText = formatElapsedLabel(openElapsedMs);
             return { entry, exit: null, tone: 'open', color: '#f59e0b' };
         }
 
         const t1 = Number(signal.target1);
         const t2 = Number(signal.target2);
         const sl = Number(signal.sl);
-        const settledMs = Number(signal.settledAtMs);
+        const settledMs = Number(signal.settledAtMs || signal.closedAtMs || signal.closedAt);
         const settledSec = Number.isFinite(settledMs) && settledMs > 0 ? Math.floor(settledMs / 1000) : NaN;
 
         let exitIdx = -1;
-        if (Number.isFinite(settledSec) && (!Number.isFinite(entrySec) || settledSec >= entrySec)) {
-            exitIdx = findClosestBarIndex(candles, settledSec);
-        }
-
-        if (exitIdx < 0 && !isSpot) {
-            for (let i = entryIdx; i < candles.length; i++) {
-                const b = candles[i];
-                if (isT2 && t2 > 0 && b.high >= t2) { exitIdx = i; break; }
-                if (isT1 && t1 > 0 && b.high >= t1) { exitIdx = i; break; }
-                if (isSl && sl > 0 && b.low <= sl) { exitIdx = i; break; }
+        if (hasExitOverride) {
+            exitIdx = cfg.exitBarIdxOverride;
+        } else {
+            if (Number.isFinite(settledSec) && (!Number.isFinite(entrySec) || settledSec >= entrySec)) {
+                exitIdx = findClosestBarIndex(candles, settledSec);
             }
-        }
-
-        if (exitIdx < 0) {
-            exitIdx = candles.length - 1;
-        }
-        if (exitIdx < entryIdx) {
-            exitIdx = entryIdx;
+            if (exitIdx < 0 && !isSpot) {
+                for (let i = entryIdx; i < candles.length; i++) {
+                    const b = candles[i];
+                    if (isT2 && t2 > 0 && b.high >= t2) { exitIdx = i; break; }
+                    if (isT1 && t1 > 0 && b.high >= t1) { exitIdx = i; break; }
+                    if (isSl && sl > 0 && b.low <= sl) { exitIdx = i; break; }
+                }
+            }
+            if (exitIdx < 0) exitIdx = candles.length - 1;
+            if (exitIdx < entryIdx) exitIdx = entryIdx;
         }
 
         const exitBar = candles[exitIdx];
@@ -546,31 +572,42 @@
             color = '#f59e0b';
             targetDisplay = Number(signal.liveLtp) > 0 ? Number(signal.liveLtp) : exitBar.close;
             preferredAnchor = exitBar.close;
+        } else {
+            label = 'CHECKPOINT';
+            tone = exitBar.close >= entryBar.close ? 'win' : 'loss';
+            color = tone === 'win' ? '#22c55e' : '#ef4444';
+            targetDisplay = exitBar.close;
+            preferredAnchor = exitBar.close;
         }
 
-        const exitDisplayPrice = round2(targetDisplay);
-        const exitAnchorPrice = isSpot
+        const exitDisplayPrice = hasExitOverride ? round2(exitBar.close) : round2(targetDisplay);
+        const exitAnchorPrice = (isSpot || hasExitOverride)
             ? round2(preferredAnchor)
             : (targetDisplay > 0 && targetDisplay >= exitBar.low * 0.85 && targetDisplay <= exitBar.high * 1.15
                 ? round2(targetDisplay)
                 : round2(preferredAnchor));
 
-        const durMs = (Number.isFinite(entryMs) && Number.isFinite(settledMs) && settledMs > entryMs)
+        const durMs = (!hasEntryOverride && !hasExitOverride && Number.isFinite(entryMs) && Number.isFinite(settledMs) && settledMs > entryMs)
             ? (settledMs - entryMs)
-            : Math.max(0, (exitBar.time - entryBar.time) * 1000);
+            : Math.abs((exitBar.time - entryBar.time) * 1000);
 
+        const exitDt = formatIstDateParts((!hasExitOverride && Number.isFinite(settledSec)) ? settledSec : exitBar.time);
         const exit = {
             index: exitIdx,
             time: exitBar.time,
             price: exitAnchorPrice,
             displayPrice: exitDisplayPrice,
+            candleClose: round2(exitBar.close),
             status,
             label,
             tone,
             color,
-            timeText: formatIstShortTime(Number.isFinite(settledSec) ? settledSec : exitBar.time),
+            dateText: exitDt.dateText,
+            timeOnlyText: exitDt.timeOnlyText,
+            timeText: exitDt.fullText,
             priceText: `₹${exitDisplayPrice.toFixed(2)}`,
-            durationText: formatElapsedLabel(durMs)
+            durationText: formatElapsedLabel(durMs),
+            isMoved: hasExitOverride
         };
 
         return { entry, exit, tone, color };

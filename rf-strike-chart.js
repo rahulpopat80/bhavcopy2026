@@ -49,7 +49,16 @@
         pollTimer: null,
         overlayRaf: null,
         prevScrollY: 0,
-        prevOverflow: ''
+        prevOverflow: '',
+        drag: {
+            entryBoxPos: null,    // { x, y } px relative to canvas wrap
+            exitBoxPos: null,     // { x, y } px relative to canvas wrap
+            entryBarIdx: null,    // optional candle index override
+            exitBarIdx: null,     // optional candle index override
+            active: null          // { kind: 'entryBox'|'exitBox'|'entryLine'|'exitLine', ... }
+        },
+        lastHoverBar: null,
+        lastMarkerCoords: null
     };
 
     function getEng() { return window.StrikeChartEngine; }
@@ -132,6 +141,9 @@
                         <i class="fa-solid fa-eye-slash" aria-hidden="true"></i> Indicators: HIDDEN
                     </button>
                 </div>
+                <button type="button" id="mh-sc-reset-markers-btn" class="mh-sc-btn mh-sc-reset-btn hidden" title="Reset moved suggestion boxes and lines">
+                    <i class="fa-solid fa-rotate-left" aria-hidden="true"></i> Reset Markers
+                </button>
                 <div id="mh-sc-readout" class="mh-sc-readout"></div>
             </div>
             <div id="mh-sc-ind-bar" class="mh-sc-ind-bar hidden" role="group" aria-label="Individual Indicators">
@@ -145,18 +157,26 @@
                 <label class="mh-sc-chip"><input type="checkbox" data-sc-ind="volume" checked><span class="sw" style="background:#64748b"></span>Vol + SMA20</label>
                 <label class="mh-sc-chip"><input type="checkbox" data-sc-ind="levels" checked><span class="sw" style="background:#f59e0b"></span>Entry / T1 / T2 / SL</label>
             </div>
-            <div class="mh-sc-canvas-wrap">
+            <div class="mh-sc-canvas-wrap" id="mh-sc-canvas-wrap">
+                <div id="mh-sc-ohlc-bar" class="mh-sc-ohlc-bar" aria-live="polite"></div>
                 <div id="mh-sc-chart-host" class="mh-sc-chart-host"></div>
-                <div id="mh-sc-trade-overlay" class="mh-sc-trade-overlay hidden" aria-hidden="true">
+                <div id="mh-sc-trade-overlay" class="mh-sc-trade-overlay hidden">
                     <svg id="mh-sc-trade-svg" class="mh-sc-trade-svg"></svg>
-                    <div id="mh-sc-sugg-entry" class="mh-sc-sugg-box is-entry hidden"></div>
-                    <div id="mh-sc-sugg-exit" class="mh-sc-sugg-box is-exit hidden"></div>
+                    <div id="mh-sc-line-entry" class="mh-sc-line-handle is-entry hidden" role="slider" aria-label="Move entry marker line" title="Drag left/right to move Entry candle line">
+                        <span class="mh-sc-line-cap">⋮ ENTRY</span>
+                    </div>
+                    <div id="mh-sc-line-exit" class="mh-sc-line-handle is-exit hidden" role="slider" aria-label="Move exit marker line" title="Drag left/right to move Target/SL candle line">
+                        <span class="mh-sc-line-cap">⋮ EXIT</span>
+                    </div>
+                    <div id="mh-sc-sugg-entry" class="mh-sc-sugg-box is-entry hidden" title="Drag to move suggestion box"></div>
+                    <div id="mh-sc-sugg-exit" class="mh-sc-sugg-box is-exit hidden" title="Drag to move suggestion box"></div>
                 </div>
                 <div id="mh-sc-status" class="mh-sc-status hidden"></div>
             </div>
         `;
         document.body.appendChild(el);
         bindModalEvents(el);
+        bindOverlayDragEvents(el);
         return el;
     }
 
@@ -205,6 +225,8 @@
             });
         });
 
+        modal.querySelector('#mh-sc-reset-markers-btn')?.addEventListener('click', resetDragPositions);
+
         // Escape key closes fullscreen chart and returns cleanly to exact previous screen
         window.addEventListener('keydown', (ev) => {
             if (!state.isOpen) return;
@@ -214,6 +236,156 @@
                 closeChart();
             }
         }, true);
+    }
+
+    function resetDragPositions() {
+        state.drag.entryBoxPos = null;
+        state.drag.exitBoxPos = null;
+        state.drag.entryBarIdx = null;
+        state.drag.exitBarIdx = null;
+        state.drag.active = null;
+        syncResetButton();
+        scheduleTradeOverlay();
+    }
+
+    function hasAnyDragOffset() {
+        const d = state.drag;
+        return Boolean(d.entryBoxPos || d.exitBoxPos || d.entryBarIdx !== null || d.exitBarIdx !== null);
+    }
+
+    function syncResetButton() {
+        const btn = document.getElementById('mh-sc-reset-markers-btn');
+        if (btn) btn.classList.toggle('hidden', !hasAnyDragOffset());
+    }
+
+    function formatBarDateTimeIst(unixSec) {
+        const s = Number(unixSec);
+        if (!Number.isFinite(s) || s <= 0) return '--';
+        const d = new Date(s * 1000);
+        return d.toLocaleString('en-IN', {
+            timeZone: 'Asia/Kolkata',
+            day: '2-digit',
+            month: 'short',
+            year: 'numeric',
+            hour: '2-digit',
+            minute: '2-digit',
+            hour12: true
+        }).toUpperCase();
+    }
+
+    function renderOhlcBar(bar) {
+        const el = document.getElementById('mh-sc-ohlc-bar');
+        const sig = state.signal;
+        if (!el || !sig) return;
+        const targetBar = bar || (state.activeCandles.length ? state.activeCandles[state.activeCandles.length - 1] : null);
+        if (!targetBar) {
+            el.innerHTML = '';
+            return;
+        }
+        const o = Number(targetBar.open);
+        const h = Number(targetBar.high);
+        const l = Number(targetBar.low);
+        const c = Number(targetBar.close);
+        const vol = Number(targetBar.volume) || 0;
+        const diff = c - o;
+        const pct = o > 0 ? (diff / o) * 100 : 0;
+        const dirCls = diff >= 0 ? 'is-up' : 'is-dn';
+        const shortSide = String(sig.optionType || 'CE').toUpperCase() === 'PE' ? 'PE' : 'CE';
+        const label = state.chartMode === 'spot'
+            ? `${sig.symbol || '--'} SPOT`
+            : `${sig.symbol || '--'} ${sig.strike || ''} ${shortSide}`;
+        const volStr = vol >= 100000 ? `${(vol / 100000).toFixed(2)}L` : (vol >= 1000 ? `${(vol / 1000).toFixed(1)}K` : String(Math.round(vol)));
+        el.innerHTML = `
+            <span class="mh-sc-ohlc-sym">${esc(label)}</span>
+            <span class="mh-sc-ohlc-time">${esc(formatBarDateTimeIst(targetBar.time))}</span>
+            <span class="mh-sc-ohlc-kv"><small>O</small> <strong class="${dirCls}">₹${fmtPrice(o)}</strong></span>
+            <span class="mh-sc-ohlc-kv"><small>H</small> <strong class="${dirCls}">₹${fmtPrice(h)}</strong></span>
+            <span class="mh-sc-ohlc-kv"><small>L</small> <strong class="${dirCls}">₹${fmtPrice(l)}</strong></span>
+            <span class="mh-sc-ohlc-kv"><small>C</small> <strong class="${dirCls}">₹${fmtPrice(c)}</strong></span>
+            <span class="mh-sc-ohlc-chg ${dirCls}">${diff >= 0 ? '+' : '-'}₹${fmtPrice(Math.abs(diff))} (${pct >= 0 ? '+' : ''}${pct.toFixed(2)}%)</span>
+            ${vol > 0 ? `<span class="mh-sc-ohlc-vol"><small>V</small> ${esc(volStr)}</span>` : ''}
+        `;
+    }
+
+    function bindOverlayDragEvents(modal) {
+        const wrap = modal.querySelector('#mh-sc-canvas-wrap');
+        const eBox = modal.querySelector('#mh-sc-sugg-entry');
+        const xBox = modal.querySelector('#mh-sc-sugg-exit');
+        const eLine = modal.querySelector('#mh-sc-line-entry');
+        const xLine = modal.querySelector('#mh-sc-line-exit');
+        if (!wrap) return;
+
+        const startDrag = (kind, el) => (ev) => {
+            if (ev.button !== undefined && ev.button !== 0 && ev.pointerType === 'mouse') return;
+            ev.preventDefault();
+            ev.stopPropagation();
+            const rect = wrap.getBoundingClientRect();
+            const elRect = el.getBoundingClientRect();
+            state.drag.active = {
+                kind,
+                el,
+                pointerId: ev.pointerId,
+                startX: ev.clientX,
+                startY: ev.clientY,
+                originLeft: elRect.left - rect.left,
+                originTop: elRect.top - rect.top
+            };
+            el.classList.add('is-dragging');
+            try { el.setPointerCapture(ev.pointerId); } catch (_) {}
+        };
+
+        if (eBox) eBox.addEventListener('pointerdown', startDrag('entryBox', eBox));
+        if (xBox) xBox.addEventListener('pointerdown', startDrag('exitBox', xBox));
+        if (eLine) eLine.addEventListener('pointerdown', startDrag('entryLine', eLine));
+        if (xLine) xLine.addEventListener('pointerdown', startDrag('exitLine', xLine));
+
+        const onMove = (ev) => {
+            const act = state.drag.active;
+            if (!act || !state.isOpen) return;
+            ev.preventDefault();
+            ev.stopPropagation();
+            const host = document.getElementById('mh-sc-chart-host');
+            const rect = wrap.getBoundingClientRect();
+            const plotW = Math.max(120, (host?.clientWidth || rect.width) - 66);
+            const plotH = Math.max(120, (host?.clientHeight || rect.height) - 30);
+
+            if (act.kind === 'entryBox' || act.kind === 'exitBox') {
+                const bw = act.el.offsetWidth || 180;
+                const bh = act.el.offsetHeight || 96;
+                const nx = Math.max(8, Math.min(plotW - bw - 8, act.originLeft + (ev.clientX - act.startX)));
+                const ny = Math.max(8, Math.min(plotH - bh - 8, act.originTop + (ev.clientY - act.startY)));
+                if (act.kind === 'entryBox') state.drag.entryBoxPos = { x: nx, y: ny };
+                else state.drag.exitBoxPos = { x: nx, y: ny };
+                syncResetButton();
+                scheduleTradeOverlay();
+                return;
+            }
+
+            if ((act.kind === 'entryLine' || act.kind === 'exitLine') && state.chart && state.activeCandles.length) {
+                const localX = Math.max(0, Math.min(plotW, ev.clientX - rect.left));
+                const logical = state.chart.timeScale().coordinateToLogical(localX);
+                if (Number.isFinite(logical)) {
+                    const idx = Math.max(0, Math.min(state.activeCandles.length - 1, Math.round(logical)));
+                    if (act.kind === 'entryLine') state.drag.entryBarIdx = idx;
+                    else state.drag.exitBarIdx = idx;
+                    renderOhlcBar(state.activeCandles[idx]);
+                    syncResetButton();
+                    scheduleTradeOverlay();
+                }
+            }
+        };
+
+        const endDrag = () => {
+            const act = state.drag.active;
+            if (!act) return;
+            act.el.classList.remove('is-dragging');
+            try { act.el.releasePointerCapture(act.pointerId); } catch (_) {}
+            state.drag.active = null;
+        };
+
+        window.addEventListener('pointermove', onMove, { passive: false });
+        window.addEventListener('pointerup', endDrag);
+        window.addEventListener('pointercancel', endDrag);
     }
 
     function syncToggleButtons() {
@@ -389,10 +561,10 @@
         if (ov) ov.classList.add('hidden');
         const svg = document.getElementById('mh-sc-trade-svg');
         if (svg) svg.innerHTML = '';
-        const eBox = document.getElementById('mh-sc-sugg-entry');
-        const xBox = document.getElementById('mh-sc-sugg-exit');
-        if (eBox) eBox.classList.add('hidden');
-        if (xBox) xBox.classList.add('hidden');
+        ['mh-sc-sugg-entry', 'mh-sc-sugg-exit', 'mh-sc-line-entry', 'mh-sc-line-exit'].forEach(id => {
+            const el = document.getElementById(id);
+            if (el) el.classList.add('hidden');
+        });
     }
 
     function scheduleTradeOverlay() {
@@ -426,12 +598,25 @@
         );
     }
 
+    function buildPnlMeta(sig, entryPx, exitPx) {
+        const lot = Number(sig.lotSize) || 1;
+        const refEntry = Number(entryPx) || 0;
+        const refExit = Number(exitPx) || 0;
+        const rawPnl = refEntry > 0 && refExit > 0 ? (refExit - refEntry) * lot : (Number(sig.pnl) || 0);
+        const rawPct = refEntry > 0 && refExit > 0 ? ((refExit - refEntry) / refEntry) * 100 : (Number(sig.changePct) || 0);
+        const cls = rawPnl > 0 ? 'is-pos' : (rawPnl < 0 ? 'is-neg' : '');
+        const pctStr = `${rawPct > 0 ? '+' : ''}${rawPct.toFixed(2)}%`;
+        return { pnl: rawPnl, pct: rawPct, cls, text: `${fmtSignedInr(rawPnl)} (${pctStr})` };
+    }
+
     function updateTradeOverlay() {
         const eng = getEng();
         const ov = document.getElementById('mh-sc-trade-overlay');
         const svg = document.getElementById('mh-sc-trade-svg');
         const eBox = document.getElementById('mh-sc-sugg-entry');
         const xBox = document.getElementById('mh-sc-sugg-exit');
+        const eLine = document.getElementById('mh-sc-line-entry');
+        const xLine = document.getElementById('mh-sc-line-exit');
         const host = document.getElementById('mh-sc-chart-host');
         if (!ov || !svg || !eBox || !xBox || !host || !state.chart || !state.series.candles || !eng || !state.signal) {
             hideTradeOverlay();
@@ -442,7 +627,11 @@
             return;
         }
 
-        const trade = eng.resolveTradeMarkers(state.activeCandles, state.signal, { mode: state.chartMode });
+        const trade = eng.resolveTradeMarkers(state.activeCandles, state.signal, {
+            mode: state.chartMode,
+            entryBarIdxOverride: state.drag.entryBarIdx,
+            exitBarIdxOverride: state.drag.exitBarIdx
+        });
         if (!trade || !trade.entry) {
             hideTradeOverlay();
             return;
@@ -497,56 +686,149 @@
         const xx = hasExit ? clamp(xxRaw, 6, plotW - 6) : 0;
         const xy = hasExit ? clamp(xyRaw, 8, plotH - 8) : 0;
 
+        // Position draggable vertical marker line handles
+        if (eLine) {
+            if (hasEntry) {
+                eLine.style.left = `${Math.round(ex)}px`;
+                eLine.style.height = `${Math.round(plotH)}px`;
+                eLine.classList.remove('hidden');
+            } else {
+                eLine.classList.add('hidden');
+            }
+        }
+        if (xLine) {
+            if (hasExit && trade.exit) {
+                xLine.style.left = `${Math.round(xx)}px`;
+                xLine.style.height = `${Math.round(plotH)}px`;
+                xLine.className = `mh-sc-line-handle is-exit ${trade.exit.tone === 'loss' ? 'is-loss' : (trade.exit.tone === 'sqoff' ? 'is-sqoff' : 'is-win')}`;
+                const cap = xLine.querySelector('.mh-sc-line-cap');
+                if (cap) {
+                    cap.textContent = trade.exit.tone === 'loss' ? '⋮ SL HIT' : (trade.exit.tone === 'sqoff' ? '⋮ SQ-OFF' : '⋮ EXIT');
+                    cap.style.top = (hasEntry && Math.abs(xx - ex) < 64) ? '30px' : '8px';
+                }
+                xLine.classList.remove('hidden');
+            } else {
+                xLine.classList.add('hidden');
+            }
+        }
+
         const sig = state.signal;
         const shortSide = String(sig.optionType || 'CE').toUpperCase() === 'PE' ? 'PE' : 'CE';
+        const t1Txt = Number(sig.target1) > 0 ? `₹${fmtPrice(sig.target1)}` : '--';
+        const t2Txt = Number(sig.target2) > 0 ? `₹${fmtPrice(sig.target2)}` : '--';
+        const slTxt = Number(sig.sl) > 0 ? `₹${fmtPrice(sig.sl)}` : '--';
+        const entryDisplay = trade.entry.isMoved ? trade.entry.displayPrice : (Number(sig.entry) || trade.entry.displayPrice);
+        const exitRefPx = trade.exit ? (trade.exit.isMoved ? trade.exit.displayPrice : (Number(sig.liveLtp) > 0 ? Number(sig.liveLtp) : trade.exit.displayPrice)) : Number(sig.liveLtp);
+        const pnlInfo = buildPnlMeta(sig, entryDisplay, exitRefPx);
+        const durTxt = (trade.exit && trade.exit.durationText) || trade.entry.durationText || '';
+        const light = isLightMode();
 
-        // Populate Entry suggestion box
+        // Populate rich Entry suggestion box (positioned comfortably ABOVE candles by default)
         let eRect = null;
         if (hasEntry) {
             eBox.innerHTML = `
-                <div class="mh-sc-sugg-head"><span class="mh-sc-sugg-dot is-entry"></span><strong>ENTRY CREATED</strong></div>
-                <div class="mh-sc-sugg-price">${esc(trade.entry.priceText)} <span class="mh-sc-sugg-sub">${esc(shortSide)}</span></div>
-                <div class="mh-sc-sugg-time">${esc(trade.entry.timeText)}</div>
+                <div class="mh-sc-sugg-head">
+                    <span class="mh-sc-sugg-dot is-entry"></span>
+                    <strong>ENTRY CREATED</strong>
+                    <span class="mh-sc-sugg-side">${esc(shortSide)}</span>
+                    <span class="mh-sc-drag-grip" aria-hidden="true">⋮⋮</span>
+                </div>
+                <div class="mh-sc-sugg-dt">${esc(trade.entry.dateText || '')}${trade.entry.timeOnlyText ? ` · ${esc(trade.entry.timeOnlyText)}` : ''}</div>
+                <div class="mh-sc-sugg-grid">
+                    <div><span>Entry</span><strong class="is-entry-val">${esc(trade.entry.priceText)}</strong></div>
+                    <div><span>SL</span><strong class="is-sl-val">${esc(slTxt)}</strong></div>
+                    <div><span>Target-1</span><strong class="is-t1-val">${esc(t1Txt)}</strong></div>
+                    <div><span>Target-2</span><strong class="is-t2-val">${esc(t2Txt)}</strong></div>
+                </div>
+                <div class="mh-sc-sugg-foot">
+                    <span class="mh-sc-sugg-pnl ${pnlInfo.cls}">P/L ${esc(pnlInfo.text)}</span>
+                    ${!trade.exit && durTxt ? `<span class="mh-sc-sugg-dur">⏱ ${esc(durTxt)}</span>` : ''}
+                </div>
             `;
             eBox.classList.remove('hidden');
-            const ew = Math.max(138, eBox.offsetWidth || 152);
-            const eh = Math.max(58, eBox.offsetHeight || 64);
-            let bx = ex - ew - 34;
-            if (bx < 10) bx = ex + 34;
-            bx = clamp(bx, 10, Math.max(10, plotW - ew - 8));
-            let by = ey - eh - 30;
-            if (by < 10) by = ey + 30;
-            by = clamp(by, 10, Math.max(10, plotH - eh - 8));
-            eRect = { x: bx, y: by, w: ew, h: eh };
+            const ew = Math.max(204, eBox.offsetWidth || 216);
+            const eh = Math.max(106, eBox.offsetHeight || 118);
+            if (state.drag.entryBoxPos) {
+                eRect = {
+                    x: clamp(state.drag.entryBoxPos.x, 8, Math.max(8, plotW - ew - 8)),
+                    y: clamp(state.drag.entryBoxPos.y, 8, Math.max(8, plotH - eh - 8)),
+                    w: ew,
+                    h: eh
+                };
+            } else {
+                let bx = ex - ew * 0.5;
+                bx = clamp(bx, 10, Math.max(10, plotW - ew - 10));
+                // Place WELL ABOVE the candle high so candlesticks underneath remain fully readable
+                const eBarHigh = state.activeCandles[trade.entry.index]?.high;
+                const eHighY = Number.isFinite(eBarHigh) ? state.series.candles.priceToCoordinate(eBarHigh) : null;
+                const eAnchorTop = Number.isFinite(eHighY) ? Math.min(ey, eHighY) : ey;
+                let by = eAnchorTop - eh - 90;
+                if (by < 44) by = Math.max(44, ey + 64);
+                by = clamp(by, 44, Math.max(44, plotH - eh - 8));
+                eRect = { x: bx, y: by, w: ew, h: eh };
+            }
         } else {
             eBox.classList.add('hidden');
         }
 
-        // Populate Exit suggestion box
+        // Populate rich Exit suggestion box
         let xRect = null;
         if (hasExit && trade.exit) {
             const toneCls = trade.exit.tone === 'loss' ? 'is-loss' : (trade.exit.tone === 'sqoff' ? 'is-sqoff' : 'is-win');
+            const exitPnl = buildPnlMeta(sig, entryDisplay, trade.exit.displayPrice);
             xBox.className = `mh-sc-sugg-box is-exit ${toneCls}`;
             xBox.innerHTML = `
-                <div class="mh-sc-sugg-head"><span class="mh-sc-sugg-dot ${toneCls}"></span><strong>${esc(trade.exit.label)}</strong></div>
-                <div class="mh-sc-sugg-price">${esc(trade.exit.priceText)}${trade.exit.durationText ? ` <span class="mh-sc-sugg-dur">⏱ ${esc(trade.exit.durationText)}</span>` : ''}</div>
-                <div class="mh-sc-sugg-time">${esc(trade.exit.timeText)}</div>
+                <div class="mh-sc-sugg-head">
+                    <span class="mh-sc-sugg-dot ${toneCls}"></span>
+                    <strong>${esc(trade.exit.label)}</strong>
+                    ${durTxt ? `<span class="mh-sc-sugg-dur">⏱ ${esc(durTxt)}</span>` : ''}
+                    <span class="mh-sc-drag-grip" aria-hidden="true">⋮⋮</span>
+                </div>
+                <div class="mh-sc-sugg-dt">${esc(trade.exit.dateText || '')}${trade.exit.timeOnlyText ? ` · ${esc(trade.exit.timeOnlyText)}` : ''}</div>
+                <div class="mh-sc-sugg-grid">
+                    <div><span>Entry</span><strong class="is-entry-val">${esc(trade.entry.priceText)}</strong></div>
+                    <div><span>Exit</span><strong class="is-exit-val">${esc(trade.exit.priceText)}</strong></div>
+                    <div><span>T1 / T2</span><strong class="is-t2-val">${esc(t1Txt)} / ${esc(t2Txt)}</strong></div>
+                    <div><span>SL</span><strong class="is-sl-val">${esc(slTxt)}</strong></div>
+                </div>
+                <div class="mh-sc-sugg-foot">
+                    <span class="mh-sc-sugg-pnl ${exitPnl.cls}">P/L ${esc(exitPnl.text)}</span>
+                </div>
             `;
             xBox.classList.remove('hidden');
-            const xw = Math.max(146, xBox.offsetWidth || 166);
-            const xh = Math.max(58, xBox.offsetHeight || 64);
-            let bx = xx + 34;
-            if (bx + xw > plotW - 8) bx = xx - xw - 34;
-            bx = clamp(bx, 10, Math.max(10, plotW - xw - 8));
-            let by = xy < plotH * 0.5 ? xy + 30 : xy - xh - 30;
-            by = clamp(by, 10, Math.max(10, plotH - xh - 8));
-            xRect = { x: bx, y: by, w: xw, h: xh };
+            const xw = Math.max(216, xBox.offsetWidth || 232);
+            const xh = Math.max(106, xBox.offsetHeight || 118);
+            if (state.drag.exitBoxPos) {
+                xRect = {
+                    x: clamp(state.drag.exitBoxPos.x, 8, Math.max(8, plotW - xw - 8)),
+                    y: clamp(state.drag.exitBoxPos.y, 8, Math.max(8, plotH - xh - 8)),
+                    w: xw,
+                    h: xh
+                };
+            } else {
+                let bx = xx - xw * 0.5;
+                bx = clamp(bx, 10, Math.max(10, plotW - xw - 10));
+                // Place WELL ABOVE the exit candle high so candles are unobstructed
+                const xBarHigh = state.activeCandles[trade.exit.index]?.high;
+                const xHighY = Number.isFinite(xBarHigh) ? state.series.candles.priceToCoordinate(xBarHigh) : null;
+                const xAnchorTop = Number.isFinite(xHighY) ? Math.min(xy, xHighY) : xy;
+                let by = xAnchorTop - xh - 90;
+                if (by < 44) by = Math.max(44, xy + 64);
+                by = clamp(by, 44, Math.max(44, plotH - xh - 8));
+                xRect = { x: bx, y: by, w: xw, h: xh };
 
-            // Avoid overlapping with Entry suggestion box
-            if (eRect && rectsOverlap(eRect, xRect, 12)) {
-                const tryBelow = clamp(eRect.y + eRect.h + 18, 10, Math.max(10, plotH - xh - 8));
-                const tryAbove = clamp(eRect.y - xh - 18, 10, Math.max(10, plotH - xh - 8));
-                xRect.y = !rectsOverlap(eRect, { ...xRect, y: tryBelow }, 8) ? tryBelow : tryAbove;
+                // Avoid overlapping with Entry suggestion box
+                if (eRect && rectsOverlap(eRect, xRect, 14)) {
+                    const tryRight = eRect.x + eRect.w + 18;
+                    const tryLeft = eRect.x - xw - 18;
+                    if (tryRight + xw <= plotW - 10) xRect.x = tryRight;
+                    else if (tryLeft >= 10) xRect.x = tryLeft;
+                    else {
+                        const tryBelow = clamp(eRect.y + eRect.h + 18, 38, Math.max(38, plotH - xh - 8));
+                        const tryAbove = clamp(eRect.y - xh - 18, 38, Math.max(38, plotH - xh - 8));
+                        xRect.y = !rectsOverlap(eRect, { ...xRect, y: tryBelow }, 8) ? tryBelow : tryAbove;
+                    }
+                }
             }
         } else {
             xBox.classList.add('hidden');
@@ -565,12 +847,12 @@
         const exitColor = trade.exit ? trade.exit.color : '#22c55e';
         const parts = [];
 
-        // Subtle vertical candle guide hairlines
+        // Subtle vertical candle guide hairlines (aligned with draggable line handles)
         if (hasEntry) {
-            parts.push(`<line x1="${ex.toFixed(1)}" y1="0" x2="${ex.toFixed(1)}" y2="${plotH}" stroke="${entryColor}" stroke-opacity="0.28" stroke-width="1" stroke-dasharray="3 4" />`);
+            parts.push(`<line x1="${ex.toFixed(1)}" y1="22" x2="${ex.toFixed(1)}" y2="${plotH}" stroke="${entryColor}" stroke-opacity="0.48" stroke-width="1.3" stroke-dasharray="4 4" />`);
         }
         if (hasExit) {
-            parts.push(`<line x1="${xx.toFixed(1)}" y1="0" x2="${xx.toFixed(1)}" y2="${plotH}" stroke="${exitColor}" stroke-opacity="0.28" stroke-width="1" stroke-dasharray="3 4" />`);
+            parts.push(`<line x1="${xx.toFixed(1)}" y1="22" x2="${xx.toFixed(1)}" y2="${plotH}" stroke="${exitColor}" stroke-opacity="0.48" stroke-width="1.3" stroke-dasharray="4 4" />`);
         }
 
         // Direct dashed span line connecting Entry candle -> Target/SL Hit candle
@@ -584,9 +866,11 @@
                 const mx = (ex + xx) * 0.5;
                 const my = (ey + xy) * 0.5;
                 const pillTxt = `⏱ ${trade.exit.durationText}`;
-                const pw = Math.max(58, pillTxt.length * 6.8 + 14);
-                parts.push(`<rect x="${(mx - pw * 0.5).toFixed(1)}" y="${(my - 11).toFixed(1)}" width="${pw.toFixed(1)}" height="22" rx="11" fill="rgba(15,23,42,0.92)" stroke="${exitColor}" stroke-width="1.2" />`);
-                parts.push(`<text x="${mx.toFixed(1)}" y="${(my + 4).toFixed(1)}" text-anchor="middle" fill="#f8fafc" font-size="10.5" font-weight="700" font-family="Inter,system-ui,sans-serif">${esc(pillTxt)}</text>`);
+                const pw = Math.max(64, pillTxt.length * 6.9 + 16);
+                const pillFill = light ? 'rgba(255,255,255,0.95)' : 'rgba(15,23,42,0.92)';
+                const pillTextColor = light ? '#0f172a' : '#f8fafc';
+                parts.push(`<rect x="${(mx - pw * 0.5).toFixed(1)}" y="${(my - 11).toFixed(1)}" width="${pw.toFixed(1)}" height="22" rx="11" fill="${pillFill}" stroke="${exitColor}" stroke-width="1.4" />`);
+                parts.push(`<text x="${mx.toFixed(1)}" y="${(my + 4).toFixed(1)}" text-anchor="middle" fill="${pillTextColor}" font-size="10.5" font-weight="700" font-family="Inter,system-ui,sans-serif">${esc(pillTxt)}</text>`);
             }
         }
 
@@ -594,14 +878,14 @@
         if (hasEntry && eRect) {
             const ea = closestBoxAnchor(eRect, ex, ey);
             parts.push(`<line x1="${ex.toFixed(1)}" y1="${ey.toFixed(1)}" x2="${ea.x.toFixed(1)}" y2="${ea.y.toFixed(1)}" stroke="${entryColor}" stroke-width="1.75" stroke-linecap="round" />`);
-            parts.push(`<circle cx="${ea.x.toFixed(1)}" cy="${ea.y.toFixed(1)}" r="3" fill="${entryColor}" />`);
+            parts.push(`<circle cx="${ea.x.toFixed(1)}" cy="${ea.y.toFixed(1)}" r="3.5" fill="${entryColor}" />`);
         }
 
         // Leader line: Exit candle -> Exit suggestion box
         if (hasExit && xRect) {
             const xa = closestBoxAnchor(xRect, xx, xy);
             parts.push(`<line x1="${xx.toFixed(1)}" y1="${xy.toFixed(1)}" x2="${xa.x.toFixed(1)}" y2="${xa.y.toFixed(1)}" stroke="${exitColor}" stroke-width="1.75" stroke-linecap="round" />`);
-            parts.push(`<circle cx="${xa.x.toFixed(1)}" cy="${xa.y.toFixed(1)}" r="3" fill="${exitColor}" />`);
+            parts.push(`<circle cx="${xa.x.toFixed(1)}" cy="${xa.y.toFixed(1)}" r="3.5" fill="${exitColor}" />`);
         }
 
         // Glowing candle anchor dots (drawn on top of lines)
@@ -832,6 +1116,27 @@
         try {
             chart.timeScale().subscribeVisibleLogicalRangeChange(() => scheduleTradeOverlay());
         } catch (_) {}
+        // Live OHLC crosshair readout for hovered candle strike price
+        const barByTime = new Map();
+        for (const c of candles) barByTime.set(c.time, c);
+        state.barByTime = barByTime;
+        renderOhlcBar(candles[candles.length - 1]);
+        try {
+            chart.subscribeCrosshairMove((param) => {
+                const liveCandles = state.activeCandles || [];
+                const fallbackBar = liveCandles[liveCandles.length - 1] || null;
+                if (!param || !param.time || !param.point || param.point.x < 0 || param.point.y < 0) {
+                    state.lastHoverBar = null;
+                    if (fallbackBar) renderOhlcBar(fallbackBar);
+                    return;
+                }
+                const hovered = state.barByTime ? state.barByTime.get(param.time) : null;
+                if (hovered) {
+                    state.lastHoverBar = hovered;
+                    renderOhlcBar(hovered);
+                }
+            });
+        } catch (_) {}
         scheduleTradeOverlay();
 
         if (typeof ResizeObserver === 'function') {
@@ -918,6 +1223,16 @@
                 <span class="mh-sc-arrow-count">▲${upCount} · ▼${dnCount}</span>
                 ${Number.isFinite(lastRsi) ? `<span class="mh-sc-rsi">RSI(14): ${lastRsi.toFixed(1)}</span>` : ''}
             `;
+        }
+
+        const barByTime = new Map();
+        for (const c of candles) barByTime.set(c.time, c);
+        state.barByTime = barByTime;
+        if (state.lastHoverBar && barByTime.has(state.lastHoverBar.time)) {
+            state.lastHoverBar = barByTime.get(state.lastHoverBar.time);
+            renderOhlcBar(state.lastHoverBar);
+        } else if (!state.lastHoverBar) {
+            renderOhlcBar(candles[candles.length - 1]);
         }
 
         applyMarkers();
@@ -1007,8 +1322,15 @@
         state.showStArrows = true;
         state.liveIv = null;
         state.spotCandles = [];
+        state.lastHoverBar = null;
+        state.drag.entryBoxPos = null;
+        state.drag.exitBoxPos = null;
+        state.drag.entryBarIdx = null;
+        state.drag.exitBarIdx = null;
+        state.drag.active = null;
         state.prevScrollY = window.scrollY || 0;
         state.prevOverflow = document.body.style.overflow || '';
+        syncResetButton();
 
         modal.querySelectorAll('button[data-sc-mode]').forEach(b => b.classList.toggle('active', b.dataset.scMode === 'option'));
         modal.querySelectorAll('button[data-sc-tf]').forEach(b => b.classList.toggle('active', b.dataset.scTf === '5m'));

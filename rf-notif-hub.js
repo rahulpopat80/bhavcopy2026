@@ -1702,6 +1702,7 @@
         }
 
         enforceContractOverTransitions();
+        purgeExpiredRecords(Date.now());
 
         let loadedSchemaV = 0;
         try {
@@ -2165,7 +2166,7 @@
         const stay = [];
         const moved = [];
         for (const rec of combined) {
-            if (isDeletedRecord(rec)) continue;
+            if (isDeletedRecord(rec) || isRecordExpired(rec)) continue;
             if (isPinnedRecord(rec)) {
                 rec.pinned = true;
                 rec.lockedAtMs = rec.lockedAtMs || Date.now();
@@ -2187,8 +2188,57 @@
         const unlockedStay = stay.filter(r => !r.pinned).slice(0, Math.max(0, MAX_ACTIVE_ROWS - lockedStay.length));
         state.entries = [...lockedStay, ...unlockedStay];
         state.archive = moved.slice(0, MAX_ARCHIVE_ROWS);
-        state.notifEvents = dedupEventsKeepEarliest(state.notifEvents);
+        state.notifEvents = dedupEventsKeepEarliest(state.notifEvents.filter(ev => !isRecordExpired(ev)));
         syncLockedRecordsMap();
+    }
+
+    function isRecordExpired(rec, nowMs = Date.now()) {
+        if (!rec) return false;
+        const expTag = rec.expiryTag || rec.expiry || '';
+        if (!expTag || expTag === '--') return false;
+        const mhEng = global.MasterHubEngine;
+        if (mhEng && typeof mhEng.isContractExpired === 'function') {
+            return mhEng.isContractExpired(expTag, nowMs);
+        }
+        const iso = expiryTagToIso(expTag);
+        if (!iso) return false;
+        const d = new Date(nowMs + 5.5 * 3600000);
+        const todayIso = `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}-${String(d.getUTCDate()).padStart(2, '0')}`;
+        return iso < todayIso;
+    }
+
+    let lastNotifPurgeAt = 0;
+    function purgeExpiredRecords(nowMs = Date.now()) {
+        let removed = 0;
+        const keep = r => {
+            if (!r) return false;
+            if (isRecordExpired(r, nowMs)) {
+                removed += 1;
+                try {
+                    const { ids, seKey } = getCanonicalSignalKeys(r);
+                    ids.forEach(t => state.deletedIds.add(t));
+                    if (seKey) state.deletedSeKeys.add(seKey);
+                } catch (_) {}
+                return false;
+            }
+            return true;
+        };
+        if (Array.isArray(state.entries)) state.entries = state.entries.filter(keep);
+        if (Array.isArray(state.archive)) state.archive = state.archive.filter(keep);
+        if (Array.isArray(state.notifEvents)) state.notifEvents = state.notifEvents.filter(r => !isRecordExpired(r, nowMs));
+        if (state.lockedRecordsMap && state.lockedRecordsMap.size > 0) {
+            for (const [lk, lv] of state.lockedRecordsMap.entries()) {
+                if (lv && isRecordExpired(lv, nowMs)) {
+                    state.lockedRecordsMap.delete(lk);
+                    removed += 1;
+                }
+            }
+        }
+        if (removed > 0) {
+            try { savePersisted(); } catch (_) {}
+        }
+        lastNotifPurgeAt = nowMs;
+        return removed;
     }
 
     function sortEntriesInPlace(arr) {
@@ -2218,7 +2268,7 @@
         __lastUpsertMutated = false;
         __lastUpsertIsBrandNew = false;
         const rec = normalizeRecord(raw);
-        if (!rec || isDeletedRecord(rec)) return null;
+        if (!rec || isDeletedRecord(rec) || isRecordExpired(rec)) return null;
 
         // Check existing in entries or archive (exact id, canonical id, same script+entry price, or same module/date/script/side/strike)
         const key = getDedupKey(rec);
@@ -4364,6 +4414,9 @@
         if (!state.scanTimer) {
             state.scanTimer = setInterval(() => {
                 syncFromExistingLedgers(false);
+                if ((Date.now() - lastNotifPurgeAt) >= 30000) {
+                    if (purgeExpiredRecords(Date.now()) > 0) renderTable();
+                }
                 if ((Date.now() - ccbLastScanAt) >= 60000) {
                     scanCandleChartBasicSignals(false);
                 }

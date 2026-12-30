@@ -237,18 +237,43 @@
             if (Array.isArray(parsed.signals) && eng) {
                 const rawNorm = parsed.signals
                     .map(s => eng.normalizeMasterSignal(s))
-                    .filter(s => s && eng.passesSegmentGate(s) && !eng.isTombstoned(s, state.tombstones, state.clearedBeforeMs))
+                    .filter(s => s && !eng.isContractExpired(s.expiryTag) && eng.passesSegmentGate(s) && !eng.isTombstoned(s, state.tombstones, state.clearedBeforeMs))
                     .map(s => ({ ...s, pinned: Boolean(s.pinned || state.pinnedKeys[s.id] || state.pinnedKeys[s.dedupKey]) }));
                 state.signals = eng.dedupeMasterSignals(rawNorm);
             }
             if (Array.isArray(parsed.specialMsgs)) {
                 const rawMsgs = parsed.specialMsgs
                     .map(m => eng ? (eng.normalizeMasterSignal(m) ? { ...eng.normalizeMasterSignal(m), msgTag: m.msgTag, msgKey: m.msgKey, msgTimeMs: m.msgTimeMs } : null) : m)
-                    .filter(m => m && (!eng || (eng.passesSegmentGate(m) && !eng.isTombstoned(m, state.tombstones, state.clearedBeforeMs))));
+                    .filter(m => m && (!eng || (!eng.isContractExpired(m.expiryTag) && eng.passesSegmentGate(m) && !eng.isTombstoned(m, state.tombstones, state.clearedBeforeMs))));
                 state.specialMsgs = (eng ? eng.dedupeMasterSignals(rawMsgs) : rawMsgs).slice(0, 200);
             }
             state.lastCloudUpdatedAt = Number(parsed.updatedAt) || 0;
         } catch (_) {}
+    }
+
+    function purgeExpiredSignals({ persist = true } = {}) {
+        const eng = getEngine();
+        if (!eng || typeof eng.partitionExpiredSignals !== 'function') return 0;
+        const now = Date.now();
+        const sigPart = eng.partitionExpiredSignals(state.signals, now);
+        const msgPart = eng.partitionExpiredSignals(state.specialMsgs, now);
+        const removedCount = sigPart.expired.length + msgPart.expired.length;
+        if (removedCount === 0) return 0;
+
+        for (const item of [...sigPart.expired, ...msgPart.expired]) {
+            if (item?.id) {
+                state.tombstones[item.id] = now;
+                delete state.pinnedKeys[item.id];
+            }
+            if (item?.dedupKey) {
+                state.tombstones[item.dedupKey] = now;
+                delete state.pinnedKeys[item.dedupKey];
+            }
+        }
+        state.signals = sigPart.active;
+        state.specialMsgs = msgPart.active;
+        if (persist) saveState({ pushImmediate: true });
+        return removedCount;
     }
 
     function buildPersistPayload() {
@@ -312,6 +337,7 @@
         for (const raw of combined) {
             const n = eng.normalizeMasterSignal(raw);
             if (!n || !eng.passesSegmentGate(n)) continue;
+            if (eng.isContractExpired(n.expiryTag)) continue;
             if (eng.isTombstoned(n, state.tombstones, state.clearedBeforeMs)) continue;
             const pinned = Boolean(state.pinnedKeys[n.id] || state.pinnedKeys[n.dedupKey] || n.pinned);
             const prev = byId.get(n.id);
@@ -387,10 +413,11 @@
                         const n = eng.normalizeMasterSignal(m);
                         return n ? { ...n, msgTag: m.msgTag, msgKey: m.msgKey, msgTimeMs: m.msgTimeMs } : null;
                     })
-                    .filter(m => m && eng.passesSegmentGate(m) && !eng.isTombstoned(m, state.tombstones, state.clearedBeforeMs));
+                    .filter(m => m && !eng.isContractExpired(m.expiryTag) && eng.passesSegmentGate(m) && !eng.isTombstoned(m, state.tombstones, state.clearedBeforeMs));
                 state.specialMsgs = eng.dedupeMasterSignals(rawMsgs).slice(0, 200);
             }
         }
+        const purgedOnSync = purgeExpiredSignals({ persist: false });
 
         if (!fromLocalChannel) {
             try {
@@ -407,6 +434,7 @@
         }
 
         const changed = isNewerMeta
+            || purgedOnSync > 0
             || state.signals.length !== prevSigCount
             || (state.signals[0]?.id || '') !== prevTopId
             || state.specialMsgs.length !== prevMsgCount
@@ -468,6 +496,9 @@
 
         // Enforce strict probability gate per segment (INDEX >75%, MCX >=85%, EQUITY >=85%)
         if (!eng.passesSegmentGate(norm)) return null;
+
+        // Auto-reject contracts whose expiry date has already passed
+        if (eng.isContractExpired(norm.expiryTag)) return null;
 
         // Never resurrect tombstoned or cleared records
         if (eng.isTombstoned(norm, state.tombstones, state.clearedBeforeMs)) return null;
@@ -1173,6 +1204,7 @@
     }
 
     function renderAll() {
+        purgeExpiredSignals({ persist: false });
         renderRiskPanel();
         renderTable();
     }
@@ -1335,6 +1367,9 @@
                 if (!state.cloudUid) subscribeCloud();
                 tickCount += 1;
                 if (tickCount % 16 === 0) refreshMinAgoLabels();
+                if (tickCount % 20 === 0) {
+                    if (purgeExpiredSignals({ persist: true }) > 0) renderAll();
+                }
             }, LTP_POLL_MS);
         }
     }
@@ -1351,6 +1386,7 @@
         overrideAndResetRiskLock,
         deleteRow,
         clearAllSignals,
+        purgeExpiredSignals,
         getSignals: () => [...state.signals],
         getSpecialMsgs: () => [...state.specialMsgs],
         audio: RfMasterAudio

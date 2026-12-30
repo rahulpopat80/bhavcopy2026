@@ -98,6 +98,23 @@
         return expIso < todayIso;
     }
 
+    function partitionExpiredSignals(list, epochMs = Date.now()) {
+        const active = [];
+        const expired = [];
+        if (!Array.isArray(list)) return { active, expired };
+        for (const item of list) {
+            if (!item) continue;
+            const expTag = item.expiryTag || item.expiry || '';
+            if (isContractExpired(expTag, epochMs)) expired.push(item);
+            else active.push(item);
+        }
+        return { active, expired };
+    }
+
+    function filterExpiredSignals(list, epochMs = Date.now()) {
+        return partitionExpiredSignals(list, epochMs).active;
+    }
+
     function isSegmentMarketOpen(segment, epochMs = Date.now()) {
         const ms = Number.isFinite(Number(epochMs)) ? Number(epochMs) : Date.now();
         const d = new Date(ms + IST_OFFSET_MS);
@@ -599,6 +616,8 @@
         expiryTagToIso,
         doesExpiryMatch,
         isContractExpired,
+        partitionExpiredSignals,
+        filterExpiredSignals,
         isSegmentMarketOpen,
         formatMinAgoSuffix,
         formatDurationLabel,

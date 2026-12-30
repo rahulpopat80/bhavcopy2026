@@ -225,3 +225,19 @@ test('formatNarration returns combined SCRIPTNAME CE/PE STRIKEPRICE label', () =
     assert.equal(Engine.formatNarration(null), '--');
 });
 
+test('partitionExpiredSignals and filterExpiredSignals auto-delete only expired contracts', () => {
+    const nowIstDec30 = Date.UTC(2026, 11, 30, 5, 0, 0); // 2026-12-30 10:30 IST
+    const list = [
+        { id: 'old-dec29', expiryTag: '29DEC2026', symbol: 'NIFTY' },
+        { id: 'old-dec22', expiry: '2026-12-22', symbol: 'BANKNIFTY' },
+        { id: 'today-dec30', expiryTag: '30DEC2026', symbol: 'SENSEX' },
+        { id: 'future-jan27', expiryTag: '25JAN2027', symbol: 'RELIANCE' },
+        { id: 'spot-no-exp', expiryTag: '--', symbol: 'TCS' }
+    ];
+    const part = Engine.partitionExpiredSignals(list, nowIstDec30);
+    assert.deepEqual(Array.from(part.expired, x => x.id), ['old-dec29', 'old-dec22']);
+    assert.deepEqual(Array.from(part.active, x => x.id), ['today-dec30', 'future-jan27', 'spot-no-exp']);
+    assert.deepEqual(Array.from(Engine.filterExpiredSignals(list, nowIstDec30), x => x.id), ['today-dec30', 'future-jan27', 'spot-no-exp']);
+});
+
+
