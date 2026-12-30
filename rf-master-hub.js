@@ -237,14 +237,14 @@
             if (Array.isArray(parsed.signals) && eng) {
                 const rawNorm = parsed.signals
                     .map(s => eng.normalizeMasterSignal(s))
-                    .filter(s => s && !eng.isContractExpired(s.expiryTag) && eng.passesSegmentGate(s) && !eng.isTombstoned(s, state.tombstones, state.clearedBeforeMs))
+                    .filter(s => s && !eng.isContractExpired(s.expiryTag) && eng.passesSegmentGate(s) && eng.hasMinTargetPoints(s) && !eng.isTombstoned(s, state.tombstones, state.clearedBeforeMs))
                     .map(s => ({ ...s, pinned: Boolean(s.pinned || state.pinnedKeys[s.id] || state.pinnedKeys[s.dedupKey]) }));
                 state.signals = eng.dedupeMasterSignals(rawNorm);
             }
             if (Array.isArray(parsed.specialMsgs)) {
                 const rawMsgs = parsed.specialMsgs
                     .map(m => eng ? (eng.normalizeMasterSignal(m) ? { ...eng.normalizeMasterSignal(m), msgTag: m.msgTag, msgKey: m.msgKey, msgTimeMs: m.msgTimeMs } : null) : m)
-                    .filter(m => m && (!eng || (!eng.isContractExpired(m.expiryTag) && eng.passesSegmentGate(m) && !eng.isTombstoned(m, state.tombstones, state.clearedBeforeMs))));
+                    .filter(m => m && (!eng || (!eng.isContractExpired(m.expiryTag) && eng.passesSegmentGate(m) && eng.hasMinTargetPoints(m) && !eng.isTombstoned(m, state.tombstones, state.clearedBeforeMs))));
                 state.specialMsgs = (eng ? eng.dedupeMasterSignals(rawMsgs) : rawMsgs).slice(0, 200);
             }
             state.lastCloudUpdatedAt = Number(parsed.updatedAt) || 0;
@@ -336,7 +336,7 @@
         const combined = [...(Array.isArray(localList) ? localList : []), ...(Array.isArray(incomingList) ? incomingList : [])];
         for (const raw of combined) {
             const n = eng.normalizeMasterSignal(raw);
-            if (!n || !eng.passesSegmentGate(n)) continue;
+            if (!n || !eng.passesSegmentGate(n) || !eng.hasMinTargetPoints(n)) continue;
             if (eng.isContractExpired(n.expiryTag)) continue;
             if (eng.isTombstoned(n, state.tombstones, state.clearedBeforeMs)) continue;
             const pinned = Boolean(state.pinnedKeys[n.id] || state.pinnedKeys[n.dedupKey] || n.pinned);
@@ -413,7 +413,7 @@
                         const n = eng.normalizeMasterSignal(m);
                         return n ? { ...n, msgTag: m.msgTag, msgKey: m.msgKey, msgTimeMs: m.msgTimeMs } : null;
                     })
-                    .filter(m => m && !eng.isContractExpired(m.expiryTag) && eng.passesSegmentGate(m) && !eng.isTombstoned(m, state.tombstones, state.clearedBeforeMs));
+                    .filter(m => m && !eng.isContractExpired(m.expiryTag) && eng.passesSegmentGate(m) && eng.hasMinTargetPoints(m) && !eng.isTombstoned(m, state.tombstones, state.clearedBeforeMs));
                 state.specialMsgs = eng.dedupeMasterSignals(rawMsgs).slice(0, 200);
             }
         }
@@ -496,6 +496,9 @@
 
         // Enforce strict probability gate per segment (INDEX >75%, MCX >=85%, EQUITY >=85%)
         if (!eng.passesSegmentGate(norm)) return null;
+
+        // Enforce strict minimum target points (> 15) for Call/Put entries
+        if (!eng.hasMinTargetPoints(norm)) return null;
 
         // Auto-reject contracts whose expiry date has already passed
         if (eng.isContractExpired(norm.expiryTag)) return null;

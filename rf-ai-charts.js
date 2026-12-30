@@ -5241,7 +5241,20 @@
         }
 
         const api = aidLedgerApi();
-        const ledger = getAiDigitalMasterLedger();
+        const passesAidTarget = (item) => {
+            if (!item) return false;
+            const mhEng = window.MasterHubEngine;
+            if (mhEng && typeof mhEng.hasMinTargetPoints === 'function') {
+                return mhEng.hasMinTargetPoints(item, 15);
+            }
+            const e = Number(String(item.entry ?? '').replace(/[^0-9.-]/g, '')) || 0;
+            const t1 = Number(String(item.tgt1 ?? item.target1 ?? '').replace(/[^0-9.-]/g, '')) || 0;
+            const t2 = Number(String(item.tgt2 ?? item.target2 ?? '').replace(/[^0-9.-]/g, '')) || 0;
+            if (e <= 0) return false;
+            const pts = t1 > 0 ? (t1 - e) : (t2 > 0 ? (t2 - e) : NaN);
+            return Number.isFinite(pts) && pts > 15;
+        };
+        const ledger = getAiDigitalMasterLedger().filter(passesAidTarget);
         const catItems = ledger.filter(item => {
             const isStock = item.category === 'stock' || isStockSymbol(item.symbol);
             if (activeAidCategory === 'stocks' ? !isStock : isStock) return false;
@@ -5509,7 +5522,7 @@
                 : (Number.isFinite(p1Val) ? `${fmtAidPt(p1Val)} pts` : '--');
             const aidTgtPtsPos = (Number.isFinite(p1Val) && p1Val > 0) || (Number.isFinite(p2Val) && p2Val > 0);
             const rawAidKey = String(item.id || item.sigId || '');
-            const aidNarration = (window.MasterHubEngine && typeof window.MasterHubEngine.formatNarration === 'function')
+            const aidNarration = ((window.MasterHubEngine && typeof window.MasterHubEngine.formatNarration === 'function')
                 ? window.MasterHubEngine.formatNarration({
                     symbol: displaySym,
                     optionType: rowOptType,
@@ -5517,7 +5530,8 @@
                     contractLabel: item.contractLabel || '',
                     direction: item.direction || ''
                 })
-                : [displaySym, rowOptType, rowStrike > 0 ? rowStrike : ''].filter(Boolean).join(' ') || '--';
+                : [displaySym, rowOptType, rowStrike > 0 ? rowStrike : ''].filter(Boolean).join(' ') || '--')
+                .replace(/\bPUT\b/g, 'PE').replace(/\bCALL\b/g, 'CE');
 
             return `
             <tr class="${rowClasses.join(' ')}" title="Double-click to open chart with this suggestion box" data-aid-sym="${escapeHtml(scriptCode)}" data-aid-expiry="${escapeHtml(String(item.expiryTag || item.expiry || ''))}" data-aid-source="${escapeHtml(itemSource)}" data-aid-interval="${escapeHtml(itemInterval)}" data-aid-sig-id="${escapeHtml(sigIdAttr)}" data-aid-raw-id="${escapeHtml(rawAidKey)}" data-aid-sec="${escapeHtml(sigSecAttr)}" data-aid-ts="${escapeHtml(String(parseEntryTimestamp(item)))}" data-aid-master="${isMaster ? '1' : '0'}" data-aid-strike="${escapeHtml(String(rowStrike))}" data-aid-opttype="${escapeHtml(rowOptType)}" data-aid-optdec="${escapeHtml(String(rowOptDec))}" data-aid-contract="${escapeHtml(String(item.contractLabel || ''))}" data-aid-entry="${escapeHtml(String(item.entry || ''))}" data-aid-dir="${escapeHtml(String(item.direction || 'BUY'))}">

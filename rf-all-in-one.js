@@ -764,6 +764,9 @@
 
             const existing = state.signalsById.get(sig.id);
             const persisted = !existing ? state.lockedSignalsStore[sig.id] : null;
+            if (!existing && !passesAioMinTargetPoints(persisted && persisted.isOptionPremium ? { ...sig, ...persisted } : sig)) {
+                continue;
+            }
 
             if (existing) {
                 // STRICT IMMUTABLE LOCK: Once issued, Entry, Targets, Stop Losses, Contract, Time & Locked Result NEVER mutate!
@@ -1898,8 +1901,22 @@
     // =========================================================================
     // Tab 4: Master Signal Log (Exact 13 Columns, Pinning, Filtering, CSV)
     // =========================================================================
+    function passesAioMinTargetPoints(sig) {
+        if (!sig) return false;
+        const mhEng = window.MasterHubEngine;
+        if (mhEng && typeof mhEng.hasMinTargetPoints === 'function') {
+            return mhEng.hasMinTargetPoints(sig, 15);
+        }
+        const entry = Number(sig.entry) || 0;
+        const t1 = Number(sig.tgt1 ?? sig.target1) || 0;
+        const t2 = Number(sig.tgt2 ?? sig.target2) || 0;
+        if (entry <= 0) return false;
+        const pts = t1 > 0 ? (t1 - entry) : (t2 > 0 ? (t2 - entry) : NaN);
+        return Number.isFinite(pts) && pts > 15;
+    }
+
     function updateTabCounts() {
-        const all = state.masterSignals;
+        const all = state.masterSignals.filter(passesAioMinTargetPoints);
         const pinCnt = all.filter(s => state.pinnedIds.has(s.id)).length;
         const mcxCnt = all.filter(s => s.module === 'MCX').length;
         const idxCnt = all.filter(s => s.module === 'INDEX').length;
@@ -1959,9 +1976,11 @@
         const eng = getEngine();
         if (!eng) return { visible: [], effectivePinned: new Set(state.pinnedIds) };
         const isDelFn = window.RfNotifHub?.isDeletedRecord;
-        const pool = typeof isDelFn === 'function'
-            ? state.masterSignals.filter(s => !isDelFn({ id: `aio_${s.id}`, sigId: s.id, symbol: s.symbolCode || s.symbol, entry: s.entry }))
-            : state.masterSignals;
+        const pool = state.masterSignals.filter(s => {
+            if (!passesAioMinTargetPoints(s)) return false;
+            if (typeof isDelFn === 'function' && isDelFn({ id: `aio_${s.id}`, sigId: s.id, symbol: s.symbolCode || s.symbol, entry: s.entry })) return false;
+            return true;
+        });
         const effectivePinned = new Set(state.pinnedIds);
         const isLockedFn = window.RfNotifHub?.isRecordLocked;
         if (typeof isLockedFn === 'function') {
@@ -2015,9 +2034,10 @@
                 ? `${fmtPt(p1)} / ${fmtPt(p2)}`
                 : (Number.isFinite(p1) ? `${fmtPt(p1)} pts` : '--');
             const tgtPtsCls = (Number.isFinite(p1) && p1 > 0) || (Number.isFinite(p2) && p2 > 0) ? 'aio-txt-green' : '';
-            const aioNarration = (window.MasterHubEngine && typeof window.MasterHubEngine.formatNarration === 'function')
+            const aioNarration = ((window.MasterHubEngine && typeof window.MasterHubEngine.formatNarration === 'function')
                 ? window.MasterHubEngine.formatNarration(sig)
-                : String(sig.scriptName || '--').trim().toUpperCase();
+                : String(sig.scriptName || '--').trim().toUpperCase())
+                .replace(/\bPUT\b/g, 'PE').replace(/\bCALL\b/g, 'CE');
 
             return `
                 <tr class="${pinned ? 'is-pinned' : ''}${isSeen ? '' : ' is-unseen'}" title="Double-click to open chart" data-aio-sig-row="${escapeHtml(sig.id)}" data-aio-tab="${escapeHtml(sig.tabId)}" data-aio-sym="${escapeHtml(sig.symbolCode)}">

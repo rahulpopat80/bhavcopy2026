@@ -21,6 +21,7 @@
 
     const IST_OFFSET_MS = 5.5 * 3600 * 1000;
     const MONTHS_SHORT = ['JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN', 'JUL', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC'];
+    const MIN_TARGET_POINTS = 15;
 
     const DEFAULT_RISK_CONFIG = Object.freeze({
         dailyMaxLoss: 5000,
@@ -193,18 +194,24 @@
             ? String(rawStrike).trim()
             : '';
 
-        // Parse strike & CE/PE from contractLabel or scriptName if missing (e.g. "NIFTY 25500 CE" or "GOLDM 124500 PE")
-        const parseSource = contractRaw || String(sig.scriptName || '').trim().toUpperCase();
+        // Parse strike & CE/PE/CALL/PUT from contractLabel, scriptName, or rawSym if missing
+        const toOptCode = (tok) => {
+            const t = String(tok || '').trim().toUpperCase();
+            if (t === 'PUT' || t === 'PE') return 'PE';
+            if (t === 'CALL' || t === 'CE') return 'CE';
+            return t;
+        };
+        const parseSource = contractRaw || String(sig.scriptName || '').trim().toUpperCase() || sym;
         if (parseSource) {
-            const optMatch = parseSource.match(/^([A-Z0-9&.^-]+)\s+(?:\d{1,2}[A-Z]{3}\d{2,4}\s+)?(\d+(?:\.\d+)?)\s*(CE|PE)\b/);
-            const optMatch2 = !optMatch && parseSource.match(/^([A-Z0-9&.^-]+)\s+(CE|PE)\s+(\d+(?:\.\d+)?)\b/);
+            const optMatch = parseSource.match(/^([A-Z0-9&.^-]+)\s+(?:\d{1,2}[A-Z]{3}\d{2,4}\s+)?(\d+(?:\.\d+)?)\s*(CE|PE|CALL|PUT)\b/);
+            const optMatch2 = !optMatch && parseSource.match(/^([A-Z0-9&.^-]+)\s+(?:\d{1,2}[A-Z]{3}\d{2,4}\s+)?(CE|PE|CALL|PUT)\s+(\d+(?:\.\d+)?)\b/);
             if (optMatch) {
                 if (!sym || sym.includes(' ')) sym = normalizeSymbol(optMatch[1]);
                 if (!strike) strike = optMatch[2];
-                if (!side) side = optMatch[3];
+                if (!side) side = toOptCode(optMatch[3]);
             } else if (optMatch2) {
                 if (!sym || sym.includes(' ')) sym = normalizeSymbol(optMatch2[1]);
-                if (!side) side = optMatch2[2];
+                if (!side) side = toOptCode(optMatch2[2]);
                 if (!strike) strike = optMatch2[3];
             }
         }
@@ -216,17 +223,23 @@
             return sym ? `${sym} FUT` : '--';
         }
 
-        // Plain equity / broker tip without CE/PE/strike -> return clean script name
+        // Plain equity / broker tip without CE/PE/strike -> return clean script name (still normalize PUT/CALL words)
         if (!strike && !side && !contractRaw) {
-            return sym || String(sig.scriptName || '').trim().toUpperCase() || '--';
+            const plain = (sym || String(sig.scriptName || '').trim().toUpperCase() || '--')
+                .replace(/\bPUT\b/g, 'PE')
+                .replace(/\bCALL\b/g, 'CE');
+            return plain;
         }
 
         // Keep existing default behavior: option signals with strike always output "SYMBOL CE/PE STRIKE"
         if (!side && strike) {
             side = normalizeOptionType(sig.direction || rawSide);
         }
+        if (side) side = toOptCode(side);
         const parts = [sym, side, strike].filter(Boolean);
-        return parts.length ? parts.join(' ') : '--';
+        return parts.length
+            ? parts.join(' ').replace(/\bPUT\b/g, 'PE').replace(/\bCALL\b/g, 'CE')
+            : '--';
     }
 
     function classifySegment(record) {
@@ -266,6 +279,50 @@
         if (seg === 'INDEX') return prob > 75;
         if (seg === 'MCX') return prob >= 85;
         return prob >= 85;
+    }
+
+    function isCallPutRecord(record) {
+        if (!record || typeof record !== 'object') return false;
+        const inst = String(record.instrumentType || '').trim().toUpperCase();
+        if (inst === 'CASH' || inst === 'EQUITY_CASH' || inst === 'STOCK' || inst === 'FUTURE' || inst === 'FUT') {
+            return false;
+        }
+        const sideRaw = String(record.optionType || record.optType || record.side || record.callPut || '').trim().toUpperCase();
+        if (/\b(CE|PE|CALL|PUT)\b/.test(sideRaw)) return true;
+        const strike = parseNum(record.strike ?? record.optStrike);
+        if (strike > 0) return true;
+        const labelRaw = String(record.contractLabel || record.scriptName || record.pipeLabel || '').trim().toUpperCase();
+        if (/\b(CE|PE|CALL|PUT)\b/.test(labelRaw)) return true;
+        return false;
+    }
+
+    function computeTargetPoints(record) {
+        if (!record || typeof record !== 'object') {
+            return { t1Pts: NaN, t2Pts: NaN, primaryPts: NaN };
+        }
+        const entry = parseNum(record.entry);
+        const t1 = parseNum(record.target1 ?? record.tgt1 ?? record.target ?? record.targetPrice);
+        const t2 = parseNum(record.target2 ?? record.tgt2);
+        const isShortOption = String(record.action || '').trim().toUpperCase() === 'SELL' && isCallPutRecord(record);
+        let t1Pts = NaN;
+        let t2Pts = NaN;
+        if (entry > 0) {
+            if (t1 > 0) t1Pts = isShortOption ? (entry - t1) : (t1 - entry);
+            if (t2 > 0) t2Pts = isShortOption ? (entry - t2) : (t2 - entry);
+        }
+        let primaryPts = Number.isFinite(t1Pts) ? t1Pts : (Number.isFinite(t2Pts) ? t2Pts : NaN);
+        if (!Number.isFinite(primaryPts)) {
+            const fallbackPts = parseNum(record.profitPts ?? record.optPts1 ?? record.targetPoints);
+            if (fallbackPts > 0) primaryPts = fallbackPts;
+        }
+        return { t1Pts, t2Pts, primaryPts };
+    }
+
+    function hasMinTargetPoints(record, minPts = MIN_TARGET_POINTS) {
+        if (!record || typeof record !== 'object') return false;
+        if (!isCallPutRecord(record)) return true;
+        const { primaryPts } = computeTargetPoints(record);
+        return Number.isFinite(primaryPts) && primaryPts > Number(minPts);
     }
 
     function normalizeOptionType(raw) {
@@ -657,6 +714,7 @@
 
     return {
         DEFAULT_RISK_CONFIG,
+        MIN_TARGET_POINTS,
         getIstParts,
         getIstDateKey,
         expiryTagToIso,
@@ -672,6 +730,9 @@
         classifySegment,
         getSegmentMinRule,
         passesSegmentGate,
+        isCallPutRecord,
+        computeTargetPoints,
+        hasMinTargetPoints,
         normalizeOptionType,
         normalizeStatus,
         statusToResultText,

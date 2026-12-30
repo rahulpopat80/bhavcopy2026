@@ -38,17 +38,31 @@
         return true;
     }
 
+    function passesMinTargetPoints(sig) {
+        if (!sig) return false;
+        const mhEng = window.MasterHubEngine;
+        if (mhEng && typeof mhEng.hasMinTargetPoints === 'function') {
+            return mhEng.hasMinTargetPoints(sig, 15);
+        }
+        const entry = Number(sig.entry) || 0;
+        const t1 = Number(sig.target1 ?? sig.tgt1) || 0;
+        const t2 = Number(sig.target2 ?? sig.tgt2) || 0;
+        if (entry <= 0) return false;
+        const pts = t1 > 0 ? (t1 - entry) : (t2 > 0 ? (t2 - entry) : NaN);
+        return Number.isFinite(pts) && pts > 15;
+    }
+
     function loadLocal() {
         try {
             const raw = localStorage.getItem(STORAGE_KEY);
             if (!raw) return;
             const parsed = JSON.parse(raw);
-            if (Array.isArray(parsed)) state.signals = parsed.filter(isSignalNotExpired).slice(0, 120);
+            if (Array.isArray(parsed)) state.signals = parsed.filter(s => isSignalNotExpired(s) && passesMinTargetPoints(s)).slice(0, 120);
         } catch (_) {}
     }
 
     function saveLocal() {
-        state.signals = state.signals.filter(isSignalNotExpired);
+        state.signals = state.signals.filter(s => isSignalNotExpired(s) && passesMinTargetPoints(s));
         try {
             localStorage.setItem(STORAGE_KEY, JSON.stringify(state.signals.slice(0, 120)));
         } catch (_) {}
@@ -207,6 +221,8 @@
                     }
                 } catch (_) {}
             }
+
+            if (!passesMinTargetPoints(sig)) return null;
 
             if (window.RfMasterHub && typeof window.RfMasterHub.shouldBlockNewSignal === 'function' && window.RfMasterHub.shouldBlockNewSignal(sig)) {
                 return null;

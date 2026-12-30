@@ -13478,7 +13478,20 @@ window.fetchOptionTipsData = async function(force = false, immediate = false) {
         const data = await res.json();
         if (mySeq !== optionTipsReqSeq) return;
 
-        const nextTips = Array.isArray(data.tips) ? data.tips : [];
+        const rawTips = Array.isArray(data.tips) ? data.tips : [];
+        const mhEng = window.MasterHubEngine;
+        const nextTips = rawTips.filter(tip => {
+            if (!tip) return false;
+            if (tip.exitFlag) return true;
+            if (mhEng && typeof mhEng.hasMinTargetPoints === 'function') {
+                return mhEng.hasMinTargetPoints(tip, 15);
+            }
+            const optText = `${tip.optionType || ''} ${tip.scriptName || ''}`.toUpperCase();
+            if (!/\b(CE|PE|CALL|PUT)\b/.test(optText)) return true;
+            const e = Number(tip.entry) || 0;
+            const t = Number(tip.target) || 0;
+            return e > 0 && t > 0 && (t - e) > 15;
+        });
         optionTipsState.tips = nextTips;
         optionTipsState.brokers = Array.isArray(data.brokers) ? data.brokers : [];
         optionTipsState.matchedCount = Number(data.matchedCount ?? nextTips.length);
@@ -13771,14 +13784,15 @@ function renderOptionTipsTable() {
         const statusHtml = buildOtStatusHtml(tip);
         const rowCls = tip.exitFlag ? 'ot-row-exit' : (isFresh ? 'ot-row-fresh' : '');
         const dtInnerHtml = buildOtDtInnerHtml(tip, dtParts, isFresh);
-        const otNarration = (window.MasterHubEngine && typeof window.MasterHubEngine.formatNarration === 'function')
+        const otNarration = ((window.MasterHubEngine && typeof window.MasterHubEngine.formatNarration === 'function')
             ? window.MasterHubEngine.formatNarration({
                 symbol: tip.chartSymbol || '',
                 scriptName: tip.scriptName || '',
                 strike: tip.strike || '',
                 optionType: tip.optionType || ''
             })
-            : String(tip.scriptName || '--').trim().toUpperCase();
+            : String(tip.scriptName || '--').trim().toUpperCase())
+            .replace(/\bPUT\b/g, 'PE').replace(/\bCALL\b/g, 'CE');
 
         return `
             <tr class="${rowCls}" data-tip-id="${escapeOtHtml(tip.id || '')}" data-chart-symbol="${chartSym}" title="Double-click to open ${script} in Candle Chart">

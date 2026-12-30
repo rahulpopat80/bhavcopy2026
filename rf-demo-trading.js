@@ -383,14 +383,15 @@
                     </div>
 
                     ${(() => {
-                        const demoNarr = (window.MasterHubEngine && typeof window.MasterHubEngine.formatNarration === 'function')
+                        const demoNarr = ((window.MasterHubEngine && typeof window.MasterHubEngine.formatNarration === 'function')
                             ? window.MasterHubEngine.formatNarration({
                                 symbol: pos.symbol || metrics.displaySymbol,
                                 instrumentType: pos.instrumentType || '',
                                 optionType: pos.optionType || '',
                                 strike: pos.strike || ''
                             })
-                            : [metrics.displaySymbol, pos.optionType, pos.strike].filter(Boolean).join(' ') || '--';
+                            : [metrics.displaySymbol, pos.optionType, pos.strike].filter(Boolean).join(' ') || '--')
+                            .replace(/\bPUT\b/g, 'PE').replace(/\bCALL\b/g, 'CE');
                         if (!demoNarr || demoNarr === '--') return '';
                         return `
                         <div class="demo-pos-narr-row">

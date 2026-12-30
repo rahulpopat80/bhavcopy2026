@@ -1831,6 +1831,16 @@ export default async function handler(req, res) {
         const sourcePool = segFilter === 'EXIT' ? (snap.exitTipsAll || []) : allTips;
 
         const filtered = sourcePool.filter(t => {
+            if (!t.exitFlag) {
+                const optText = `${t.optionType || ''} ${t.scriptName || ''}`.toUpperCase();
+                if (/\b(CE|PE|CALL|PUT)\b/.test(optText)) {
+                    const entry = Number(t.entry) || 0;
+                    const target = Number(t.target) || 0;
+                    const isSell = String(t.action || '').toUpperCase() === 'SELL';
+                    const pts = (entry > 0 && target > 0) ? (isSell ? entry - target : target - entry) : NaN;
+                    if (!Number.isFinite(pts) || pts <= 15) return false;
+                }
+            }
             if (segFilter === 'EXIT') {
                 if (!t.exitFlag) return false;
             } else if (segFilter !== 'all') {

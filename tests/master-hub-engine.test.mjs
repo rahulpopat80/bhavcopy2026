@@ -246,6 +246,30 @@ test('formatNarration returns combined SCRIPTNAME CE/PE STRIKEPRICE label', () =
         Engine.formatNarration({ scriptName: 'NIFTY 25600 PE' }),
         'NIFTY PE 25600'
     );
+    assert.equal(
+        Engine.formatNarration({ scriptName: 'BANKNIFTY PUT 62500' }),
+        'BANKNIFTY PE 62500'
+    );
+    assert.equal(
+        Engine.formatNarration({ scriptName: 'TCS CALL 2500' }),
+        'TCS CE 2500'
+    );
+    assert.equal(
+        Engine.formatNarration({ symbol: 'BANKNIFTY PUT 62500' }),
+        'BANKNIFTY PE 62500'
+    );
+    assert.equal(
+        Engine.formatNarration({ symbol: 'NIFTY', contractLabel: 'NIFTY 25500 PUT' }),
+        'NIFTY PE 25500'
+    );
+    assert.equal(
+        Engine.formatNarration({ symbol: 'GOLDM', contractLabel: 'GOLDM 124500 CALL' }),
+        'GOLDM CE 124500'
+    );
+    assert.equal(
+        Engine.formatNarration({ symbol: 'INFY', side: 'CALL', strike: 1800 }),
+        'INFY CE 1800'
+    );
     assert.equal(Engine.formatNarration(null), '--');
 });
 
@@ -263,5 +287,50 @@ test('partitionExpiredSignals and filterExpiredSignals auto-delete only expired 
     assert.deepEqual(Array.from(part.active, x => x.id), ['today-dec30', 'future-jan27', 'spot-no-exp']);
     assert.deepEqual(Array.from(Engine.filterExpiredSignals(list, nowIstDec30), x => x.id), ['today-dec30', 'future-jan27', 'spot-no-exp']);
 });
+
+test('hasMinTargetPoints requires strictly > 15 target points for Call/Put entries only', () => {
+    assert.equal(Engine.MIN_TARGET_POINTS, 15);
+    assert.equal(
+        Engine.hasMinTargetPoints({ symbol: 'HDFCBANK', optionType: 'PE', strike: 840, entry: 19.70, target1: 23.47, target2: 25.60 }),
+        false
+    );
+    assert.equal(
+        Engine.hasMinTargetPoints({ symbol: 'NIFTY', optionType: 'CE', strike: 25200, entry: 100, target1: 115, target2: 125 }),
+        false
+    );
+    assert.equal(
+        Engine.hasMinTargetPoints({ symbol: 'NIFTY', optionType: 'CE', strike: 25200, entry: 100, target1: 115.05, target2: 130 }),
+        true
+    );
+    assert.equal(
+        Engine.hasMinTargetPoints({ symbol: 'MARUTI', optionType: 'PE', strike: 13000, entry: 312.80, target1: 350.31, target2: 361.67 }),
+        true
+    );
+    assert.equal(
+        Engine.hasMinTargetPoints({ scriptName: 'FINNIFTY 27950 PE', entry: 422.60, target: 432.60 }),
+        false
+    );
+    assert.equal(
+        Engine.hasMinTargetPoints({ scriptName: 'FINNIFTY 27950 PE', entry: 422.60, target: 515.55 }),
+        true
+    );
+    assert.equal(
+        Engine.hasMinTargetPoints({ symbol: 'TCS', optionType: 'CE', strike: 2500, entry: 100, target1: 80 }),
+        false
+    );
+    assert.equal(
+        Engine.hasMinTargetPoints({ symbol: 'TCS', optionType: 'CE', strike: 2500, entry: 100 }),
+        false
+    );
+    assert.equal(
+        Engine.hasMinTargetPoints({ symbol: 'INFY', instrumentType: 'CASH', entry: 1800, target: 1810 }),
+        true
+    );
+    assert.equal(
+        Engine.hasMinTargetPoints({ scriptName: 'RELIANCE', entry: 1250, target: 1258 }),
+        true
+    );
+});
+
 
 

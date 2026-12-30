@@ -2166,7 +2166,7 @@
         const stay = [];
         const moved = [];
         for (const rec of combined) {
-            if (isDeletedRecord(rec) || isRecordExpired(rec)) continue;
+            if (isDeletedRecord(rec) || isRecordExpired(rec) || !passesMinTargetPoints(rec)) continue;
             if (isPinnedRecord(rec)) {
                 rec.pinned = true;
                 rec.lockedAtMs = rec.lockedAtMs || Date.now();
@@ -2188,8 +2188,22 @@
         const unlockedStay = stay.filter(r => !r.pinned).slice(0, Math.max(0, MAX_ACTIVE_ROWS - lockedStay.length));
         state.entries = [...lockedStay, ...unlockedStay];
         state.archive = moved.slice(0, MAX_ARCHIVE_ROWS);
-        state.notifEvents = dedupEventsKeepEarliest(state.notifEvents.filter(ev => !isRecordExpired(ev)));
+        state.notifEvents = dedupEventsKeepEarliest(state.notifEvents.filter(ev => !isRecordExpired(ev) && passesMinTargetPoints(ev)));
         syncLockedRecordsMap();
+    }
+
+    function passesMinTargetPoints(rec) {
+        if (!rec) return false;
+        const mhEng = global.MasterHubEngine;
+        if (mhEng && typeof mhEng.hasMinTargetPoints === 'function') {
+            return mhEng.hasMinTargetPoints(rec, 15);
+        }
+        const entry = Number(rec.entry) || 0;
+        const t1 = Number(rec.target1 ?? rec.tgt1) || 0;
+        const t2 = Number(rec.target2 ?? rec.tgt2) || 0;
+        if (entry <= 0) return false;
+        const pts = t1 > 0 ? (t1 - entry) : (t2 > 0 ? (t2 - entry) : NaN);
+        return Number.isFinite(pts) && pts > 15;
     }
 
     function isRecordExpired(rec, nowMs = Date.now()) {
@@ -2268,7 +2282,7 @@
         __lastUpsertMutated = false;
         __lastUpsertIsBrandNew = false;
         const rec = normalizeRecord(raw);
-        if (!rec || isDeletedRecord(rec) || isRecordExpired(rec)) return null;
+        if (!rec || isDeletedRecord(rec) || isRecordExpired(rec) || !passesMinTargetPoints(rec)) return null;
 
         // Check existing in entries or archive (exact id, canonical id, same script+entry price, or same module/date/script/side/strike)
         const key = getDedupKey(rec);
@@ -3186,13 +3200,15 @@
 
     function getFilteredRows() {
         if (state.activeView === 'contract_over') {
+            const baseArch = state.archive.filter(passesMinTargetPoints);
             if (state.contractOverFilter && state.contractOverFilter !== 'all') {
-                return state.archive.filter(r => r.moduleId === state.contractOverFilter);
+                return baseArch.filter(r => r.moduleId === state.contractOverFilter);
             }
-            return state.archive;
+            return baseArch;
         }
-        if (state.selectedModules.has('all')) return state.entries;
-        return state.entries.filter(r => state.selectedModules.has(r.moduleId));
+        const base = state.entries.filter(passesMinTargetPoints);
+        if (state.selectedModules.has('all')) return base;
+        return base.filter(r => state.selectedModules.has(r.moduleId));
     }
 
     function setContractOverFilter(val = 'all') {
@@ -3207,13 +3223,14 @@
         const show = state.activeView === 'contract_over';
         bar.classList.toggle('hidden', !show);
         if (!show) return;
+        const coRows = state.archive.filter(passesMinTargetPoints);
         const counts = {
-            all: state.archive.length,
-            aio: state.archive.filter(r => r.moduleId === 'aio').length,
-            candle_chart_basic: state.archive.filter(r => r.moduleId === 'candle_chart_basic').length,
-            ai_digital: state.archive.filter(r => r.moduleId === 'ai_digital').length,
-            ai_charts: state.archive.filter(r => r.moduleId === 'ai_charts').length,
-            special_equity: state.archive.filter(r => r.moduleId === 'special_equity').length
+            all: coRows.length,
+            aio: coRows.filter(r => r.moduleId === 'aio').length,
+            candle_chart_basic: coRows.filter(r => r.moduleId === 'candle_chart_basic').length,
+            ai_digital: coRows.filter(r => r.moduleId === 'ai_digital').length,
+            ai_charts: coRows.filter(r => r.moduleId === 'ai_charts').length,
+            special_equity: coRows.filter(r => r.moduleId === 'special_equity').length
         };
         Object.keys(counts).forEach(k => {
             const el = document.getElementById(`notif-co-cnt-${k}`);
@@ -3331,9 +3348,12 @@
     }
 
     function buildNarrationCellInner(rec) {
-        const narr = (window.MasterHubEngine && typeof window.MasterHubEngine.formatNarration === 'function')
+        const rawSide = String(rec?.optionType || rec?.side || '').trim().toUpperCase();
+        const optCode = (rawSide.includes('PE') || rawSide.includes('PUT')) ? 'PE' : ((rawSide.includes('CE') || rawSide.includes('CALL')) ? 'CE' : rawSide);
+        const rawNarr = (window.MasterHubEngine && typeof window.MasterHubEngine.formatNarration === 'function')
             ? window.MasterHubEngine.formatNarration(rec)
-            : [rec?.symbolBase || rec?.symbol, rec?.side, rec?.strike].filter(Boolean).join(' ') || '--';
+            : [rec?.symbolBase || rec?.symbol, optCode, rec?.strike].filter(Boolean).join(' ') || '--';
+        const narr = String(rawNarr || '--').replace(/\bPUT\b/g, 'PE').replace(/\bCALL\b/g, 'CE');
         if (!narr || narr === '--') return '<span class="mh-narr-txt">--</span>';
         return `<div class="mh-narr-wrap"><span class="mh-narr-txt" title="${escapeHtml(narr)}">${escapeHtml(narr)}</span><button type="button" class="mh-copy-narr-btn" data-mh-copy="${escapeHtml(narr)}" title="Copy Narration" aria-label="Copy ${escapeHtml(narr)}"><i class="fa-regular fa-copy" aria-hidden="true"></i></button></div>`;
     }
@@ -3355,7 +3375,7 @@
         for (const r of state.entries) liveById.set(r.id, r);
         for (const r of state.archive) if (!liveById.has(r.id)) liveById.set(r.id, r);
 
-        const list = dedupEventsKeepEarliest(state.notifEvents);
+        const list = dedupEventsKeepEarliest(state.notifEvents).filter(passesMinTargetPoints);
         syncHeaderSeenButtonState(document.getElementById('notif-events-toggle-all-seen-btn'), list);
         if (!list.length) {
             state.eventRowDomMap.clear();
@@ -3684,15 +3704,18 @@
         renderTipsCountPanel();
 
         // Update filter button counts
+        const visEntries = state.entries.filter(passesMinTargetPoints);
+        const visArchive = state.archive.filter(passesMinTargetPoints);
+        const visEvents = state.notifEvents.filter(passesMinTargetPoints);
         const countElMap = {
-            all: state.entries.length,
-            aio: state.entries.filter(r => r.moduleId === 'aio').length,
-            candle_chart_basic: state.entries.filter(r => r.moduleId === 'candle_chart_basic').length,
-            ai_digital: state.entries.filter(r => r.moduleId === 'ai_digital').length,
-            ai_charts: state.entries.filter(r => r.moduleId === 'ai_charts').length,
-            special_equity: state.entries.filter(r => r.moduleId === 'special_equity').length,
-            contract_over: state.archive.length,
-            notifications: state.notifEvents.length
+            all: visEntries.length,
+            aio: visEntries.filter(r => r.moduleId === 'aio').length,
+            candle_chart_basic: visEntries.filter(r => r.moduleId === 'candle_chart_basic').length,
+            ai_digital: visEntries.filter(r => r.moduleId === 'ai_digital').length,
+            ai_charts: visEntries.filter(r => r.moduleId === 'ai_charts').length,
+            special_equity: visEntries.filter(r => r.moduleId === 'special_equity').length,
+            contract_over: visArchive.length,
+            notifications: visEvents.length
         };
         Object.keys(countElMap).forEach(k => {
             const el = document.getElementById(`notif-cnt-${k}`);
@@ -3794,6 +3817,8 @@
                     if (cached.narrEl) {
                         cached.narrEl.innerHTML = buildNarrationCellInner(rec);
                     }
+                } else if (cached.narrEl && /\b(PUT|CALL)\b/.test(cached.narrEl.textContent || '')) {
+                    cached.narrEl.innerHTML = buildNarrationCellInner(rec);
                 }
                 if (cached.timeEl && cached.timeEl.textContent !== ageStr) cached.timeEl.textContent = ageStr;
                 const entryStr = `₹${fmtNum(rec.entry, 2)}`;

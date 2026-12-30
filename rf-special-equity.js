@@ -56,6 +56,14 @@
         const ch = Number(s.chancePct);
         if (!Number.isFinite(ch) || ch <= 75) return false;
         if (s.indicatorsAligned !== undefined && Number(s.indicatorsAligned) !== 5) return false;
+        const mhEng = window.MasterHubEngine;
+        if (mhEng && typeof mhEng.hasMinTargetPoints === 'function') {
+            if (!mhEng.hasMinTargetPoints(s, 15)) return false;
+        } else {
+            const entry = Number(s.entry) || 0;
+            const t1 = Number(s.target1 ?? s.tgt1) || 0;
+            if (entry <= 0 || (t1 - entry) <= 15) return false;
+        }
         return true;
     }
 
@@ -289,6 +297,7 @@
                         rvol: ev.rvol,
                         atr14: ev.atr14
                     };
+                    if (!isQualifiedSignal(newSig)) return;
                     state.signals.unshift(newSig);
                     saveLocal();
                     pushToNotifHub(newSig, false);
