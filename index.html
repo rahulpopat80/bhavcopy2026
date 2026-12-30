@@ -38,7 +38,7 @@
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
     <meta name="apple-mobile-web-app-title" content="RahulFinance">
     <!-- Stylesheet -->
-    <link rel="stylesheet" href="/style.css?v=20261229mh19">
+    <link rel="stylesheet" href="/style.css?v=20261230mh24">
     <!-- Import Map for @tanstack/table-core v9 ESM -->
     <script type="importmap">
     {
@@ -623,6 +623,7 @@
                                 <col class="col-time">
                                 <col class="col-mod">
                                 <col class="col-script">
+                                <col class="col-narr">
                                 <col class="col-pin">
                                 <col class="col-seen">
                                 <col class="col-entry">
@@ -641,6 +642,7 @@
                                     <th>Time</th>
                                     <th>Module / Tab</th>
                                     <th>Script / Notification Msg</th>
+                                    <th class="mh-th-narration">NARRATION</th>
                                     <th class="notif-th-lock">Lock</th>
                                     <th class="notif-th-seen"><button type="button" id="notif-toggle-all-seen-btn" class="notif-th-seen-btn" title="Click to toggle all visible entries Seen / Unseen" aria-label="Toggle all visible entries Seen or Unseen"><i class="fa-solid fa-eye" aria-hidden="true"></i></button></th>
                                     <th>Entry</th>
@@ -657,7 +659,7 @@
                                 </tr>
                             </thead>
                             <tbody id="notification-msg-tbody">
-                                <tr><td colspan="15" class="notif-empty-cell">Loading System Signals Log...</td></tr>
+                                <tr><td colspan="16" class="notif-empty-cell">Loading System Signals Log...</td></tr>
                             </tbody>
                             <tfoot id="notification-msg-tfoot"></tfoot>
                         </table>
@@ -675,6 +677,7 @@
                                 <col class="ev-col-sym">
                                 <col class="ev-col-exp">
                                 <col class="ev-col-strike">
+                                <col class="ev-col-narr">
                                 <col class="ev-col-entry">
                                 <col class="ev-col-ltp">
                                 <col class="ev-col-tgts">
@@ -694,6 +697,7 @@
                                     <th>Script</th>
                                     <th>Expiry Date</th>
                                     <th>Strike Price</th>
+                                    <th class="mh-th-narration">NARRATION</th>
                                     <th>Entry</th>
                                     <th>Live LTP</th>
                                     <th>Target-1/2</th>
@@ -707,7 +711,7 @@
                                 </tr>
                             </thead>
                             <tbody id="notification-events-tbody">
-                                <tr><td colspan="16" class="notif-empty-cell">No notifications generated yet.</td></tr>
+                                <tr><td colspan="17" class="notif-empty-cell">No notifications generated yet.</td></tr>
                             </tbody>
                             <tfoot id="notification-events-tfoot"></tfoot>
                         </table>
@@ -1243,6 +1247,7 @@
                                         <th>તારીખ<br><span>Date</span></th>
                                         <th>સમય<br><span>Time</span></th>
                                         <th>સ્ક્રીપ્ટનું નામ<br><span>Script</span></th>
+                                        <th class="mh-th-narration">NARRATION<br><span>Copy</span></th>
                                         <th>પોઇન્ટ ટાર્ગેટેડ<br><span>Points</span></th>
                                         <th>એન્ટ્રી<br><span>Entry</span></th>
                                         <th>લાઇવ ભાવ<br><span>Live LTP (ATM)</span></th>
@@ -1256,7 +1261,7 @@
                                     </tr>
                                 </thead>
                                 <tbody id="aio-master-log-tbody">
-                                    <tr><td colspan="15" class="aio-empty-row">Scanning 5-minute MCX, Index CE-PE &amp; NSE setups for 100% confluence...</td></tr>
+                                    <tr><td colspan="16" class="aio-empty-row">Scanning 5-minute MCX, Index CE-PE &amp; NSE setups for 100% confluence...</td></tr>
                                 </tbody>
                             </table>
                         </div>
@@ -2618,6 +2623,7 @@
                         <thead>
                             <tr>
                                 <th>SCRIPT NAME</th>
+                                <th class="mh-th-narration">NARRATION</th>
                                 <th class="ot-th-center">TIP DATE &amp; TIME</th>
                                 <th class="ot-th-center">BUY / SELL</th>
                                 <th class="ot-th-right">ENTRY</th>
@@ -2629,7 +2635,7 @@
                             </tr>
                         </thead>
                         <tbody id="option-tips-tbody">
-                            <tr><td colspan="9" class="ot-loading-cell">Loading 1-second live Option, Gold/Silver &amp; All NSE Tips...</td></tr>
+                            <tr><td colspan="10" class="ot-loading-cell">Loading 1-second live Option, Gold/Silver &amp; All NSE Tips...</td></tr>
                         </tbody>
                     </table>
                 </div>
@@ -3109,6 +3115,7 @@
                                 <th>તારીખ<br><span>(Date)</span></th>
                                 <th>સમય<br><span>(Time)</span></th>
                                 <th>સ્ક્રીપ્ટનું નામ<br><span>(Script)</span></th>
+                                <th class="mh-th-narration">NARRATION<br><span>(Copy)</span></th>
                                 <th>પોઇન્ટ ટાર્ગેટેડ<br><span>(Points)</span></th>
                                 <th>એન્ટ્રી<br><span>(Entry)</span></th>
                                 <th>લાઇવ ભાવ<br><span>(Live LTP)</span></th>
@@ -3121,7 +3128,7 @@
                             </tr>
                         </thead>
                         <tbody id="aid-list-tbody">
-                            <tr><td colspan="14" class="aid-list-empty">Loading AI DIGITAL signals history...</td></tr>
+                            <tr><td colspan="15" class="aid-list-empty">Loading AI DIGITAL signals history...</td></tr>
                         </tbody>
                     </table>
                 </div>
@@ -4276,25 +4283,25 @@
     <script src="/rf-tradingview-charts.js?v=20261221a" defer></script>
     <script src="/ai-charts-engine.js?v=20261222d" defer></script>
     <script src="/ai-digital-engine.js?v=20261221u" defer></script>
-    <script src="/rf-ai-charts.js?v=20261222h" defer></script>
+    <script src="/rf-ai-charts.js?v=20261230mh20" defer></script>
     <script src="/aio-strategy-engine.js?v=20261221a" defer></script>
-    <script src="/rf-all-in-one.js?v=20261229mh10" defer></script>
-    <script src="/rf-notif-hub.js?v=20261229mh17" defer></script>
+    <script src="/rf-all-in-one.js?v=20261230mh20" defer></script>
+    <script src="/rf-notif-hub.js?v=20261230mh20" defer></script>
     <script src="/rf-net-health.js?v=20261214a" defer></script>
     <script src="/rf-terminal-ui.js?v=20261221j" defer></script>
     <script type="module" src="/rf-tanstack-grid.js"></script>
     <script src="/rf-auth-admin.js?v=20261222f" defer></script>
     <script src="/rf-push.js?v=20261222h" defer></script>
     <script src="/demo-trading-engine.js?v=20261229demo3" defer></script>
-    <script src="/rf-demo-trading.js?v=20261229mh17" defer></script>
-    <script src="/master-hub-engine.js?v=20261229mh17" defer></script>
+    <script src="/rf-demo-trading.js?v=20261230mh20" defer></script>
+    <script src="/master-hub-engine.js?v=20261230mh20" defer></script>
     <script src="/strike-chart-engine.js?v=20261229mh17" defer></script>
     <script src="/rf-strike-chart.js?v=20261229mh19" defer></script>
     <script src="/intraday-scalping-engine.js?v=20261229mh5" defer></script>
-    <script src="/rf-master-hub.js?v=20261229mh17" defer></script>
+    <script src="/rf-master-hub.js?v=20261230mh20" defer></script>
     <script src="/rf-intraday-engine.js?v=20261229mh17" defer></script>
     <script src="/special-equity-engine.js?v=20261228seq4" defer></script>
-    <script src="/rf-special-equity.js?v=20261229mh17" defer></script>
-    <script src="/app.js?v=20261229mh16" defer></script>
+    <script src="/rf-special-equity.js?v=20261230mh20" defer></script>
+    <script src="/app.js?v=20261230mh20" defer></script>
 </body>
 </html>

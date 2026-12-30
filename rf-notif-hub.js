@@ -3330,6 +3330,14 @@
         }).join('');
     }
 
+    function buildNarrationCellInner(rec) {
+        const narr = (window.MasterHubEngine && typeof window.MasterHubEngine.formatNarration === 'function')
+            ? window.MasterHubEngine.formatNarration(rec)
+            : [rec?.symbolBase || rec?.symbol, rec?.side, rec?.strike].filter(Boolean).join(' ') || '--';
+        if (!narr || narr === '--') return '<span class="mh-narr-txt">--</span>';
+        return `<div class="mh-narr-wrap"><span class="mh-narr-txt" title="${escapeHtml(narr)}">${escapeHtml(narr)}</span><button type="button" class="mh-copy-narr-btn" data-mh-copy="${escapeHtml(narr)}" title="Copy Narration" aria-label="Copy ${escapeHtml(narr)}"><i class="fa-regular fa-copy" aria-hidden="true"></i></button></div>`;
+    }
+
     function renderNotificationsEventsPanel() {
         const panel = document.getElementById('notification-events-panel');
         const tbody = document.getElementById('notification-events-tbody');
@@ -3351,7 +3359,7 @@
         syncHeaderSeenButtonState(document.getElementById('notif-events-toggle-all-seen-btn'), list);
         if (!list.length) {
             state.eventRowDomMap.clear();
-            tbody.innerHTML = '<tr><td colspan="16" class="notif-empty-cell">No notifications generated yet.</td></tr>';
+            tbody.innerHTML = '<tr><td colspan="17" class="notif-empty-cell">No notifications generated yet.</td></tr>';
             if (tfoot) tfoot.innerHTML = '';
             syncSelectionControls();
             return;
@@ -3454,6 +3462,7 @@
                 <td class="notif-td-sym" data-label="Script"><span class="np-sym">${escapeHtml(merged.symbolBase)}</span></td>
                 <td class="notif-td-exp" data-label="Expiry"><span class="np-exp">${escapeHtml(merged.expiryTag)}</span>${expTodayHtml}</td>
                 <td class="notif-td-strike" data-label="Strike"><span class="np-strike">${escapeHtml(merged.strike)}</span></td>
+                <td class="mh-narration-cell notif-td-narr" data-label="Narration">${buildNarrationCellInner(merged)}</td>
                 <td class="notif-td-num notif-td-entry" data-label="Entry">₹${fmtNum(merged.entry, 2)}</td>
                 <td class="notif-td-num notif-td-ltp ${getLtpTrendClass(merged)}" data-role="ltp" data-label="Live LTP">₹${fmtNum(merged.liveLtp, 2)}</td>
                 <td class="notif-td-num notif-td-tgts" data-label="Target 1 / 2">₹${fmtNum(merged.target1, 2)} / ₹${fmtNum(merged.target2, 2)}</td>
@@ -3469,6 +3478,7 @@
                 merged,
                 seenBtn: tr.querySelector('.notif-seen-btn'),
                 selChk: tr.querySelector('.notif-sel-chk'),
+                narrEl: tr.querySelector('.notif-td-narr'),
                 ltpEl: tr.querySelector('[data-role="ltp"]'),
                 pnlEl: tr.querySelector('[data-role="pnl"]'),
                 resEl: tr.querySelector('[data-role="res"]'),
@@ -3534,7 +3544,7 @@
             const cls = net > 0 ? 'is-pos' : (net < 0 ? 'is-neg' : '');
             tfoot.innerHTML = `
                 <tr class="notif-total-row">
-                    <td colspan="13" class="notif-total-label">
+                    <td colspan="14" class="notif-total-label">
                         Total Suggestions: <strong>${list.length}</strong>
                         <span class="notif-tot-sep">·</span>
                         <span id="notif-events-total-profit" class="is-pos">Profit: ₹${p.toLocaleString('en-IN')}</span>
@@ -3704,7 +3714,7 @@
                     ? `No Contract Over signals found for ${getModuleMeta(state.contractOverFilter).label}.`
                     : 'Contract Over archive is empty. Settled Tgt 2 Hit and SL Hit signals appear here permanently.')
                 : 'No active signals yet. Live signals from All-in-One Terminal, Candle Chart Basic, AI DIGITAL, and AI CHARTS appear here automatically.';
-            tbody.innerHTML = `<tr><td colspan="15" class="notif-empty-cell">${escapeHtml(msg)}</td></tr>`;
+            tbody.innerHTML = `<tr><td colspan="16" class="notif-empty-cell">${escapeHtml(msg)}</td></tr>`;
             if (tfoot) tfoot.innerHTML = '';
             syncSelectionControls();
             return;
@@ -3781,6 +3791,9 @@
                             </div>
                         `;
                     }
+                    if (cached.narrEl) {
+                        cached.narrEl.innerHTML = buildNarrationCellInner(rec);
+                    }
                 }
                 if (cached.timeEl && cached.timeEl.textContent !== ageStr) cached.timeEl.textContent = ageStr;
                 const entryStr = `₹${fmtNum(rec.entry, 2)}`;
@@ -3835,6 +3848,7 @@
                         ${expTodayHtml}
                     </div>
                 </td>
+                <td class="mh-narration-cell notif-td-narr" data-label="Narration">${buildNarrationCellInner(rec)}</td>
                 <td class="notif-td-pin" data-label="Lock">
                     <button type="button" class="notif-lock-btn ${isPin ? 'is-locked' : 'is-unlocked'}" title="${isPin ? 'Locked at top (click to unlock)' : 'Lock entry at top'}" aria-pressed="${isPin ? 'true' : 'false'}" aria-label="Lock ${escapeHtml(rec.symbolBase)}">
                         <i class="fa-solid ${isPin ? 'fa-lock' : 'fa-lock-open'}" aria-hidden="true"></i>
@@ -3864,6 +3878,7 @@
                 contractSig,
                 modEl: tr.querySelector('.notif-td-mod'),
                 scriptEl: tr.querySelector('.notif-td-script'),
+                narrEl: tr.querySelector('.notif-td-narr'),
                 lockBtn: tr.querySelector('.notif-lock-btn'),
                 seenBtn: tr.querySelector('.notif-seen-btn'),
                 entryEl: tr.querySelector('.notif-td-entry'),
@@ -3952,7 +3967,7 @@
             const cls = tTotals.net > 0 ? 'is-pos' : (tTotals.net < 0 ? 'is-neg' : '');
             tfoot.innerHTML = `
                 <tr class="notif-total-row">
-                    <td colspan="11" class="notif-total-label">
+                    <td colspan="12" class="notif-total-label">
                         Total Suggestions: <strong>${tTotals.count}</strong>
                         <span class="notif-tot-sep">·</span>
                         <span id="notif-total-profit-val" class="is-pos">Profit: ₹${tTotals.profit.toLocaleString('en-IN')}</span>

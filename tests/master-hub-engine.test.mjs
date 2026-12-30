@@ -222,6 +222,30 @@ test('formatNarration returns combined SCRIPTNAME CE/PE STRIKEPRICE label', () =
         Engine.formatNarration({ symbol: 'SILVERM', optionType: 'CE', expiryTag: '--', strike: 149000 }),
         'SILVERM CE 149000'
     );
+    assert.equal(
+        Engine.formatNarration({ symbolBase: 'BANKNIFTY', side: 'PUT', strike: '62700' }),
+        'BANKNIFTY PE 62700'
+    );
+    assert.equal(
+        Engine.formatNarration({ symbol: 'NIFTY', contractLabel: 'NIFTY 25500 CE', direction: 'BUY' }),
+        'NIFTY CE 25500'
+    );
+    assert.equal(
+        Engine.formatNarration({ symbol: 'GOLDM', instrumentType: 'FUTURE' }),
+        'GOLDM FUT'
+    );
+    assert.equal(
+        Engine.formatNarration({ symbol: 'INFY', instrumentType: 'CASH' }),
+        'INFY'
+    );
+    assert.equal(
+        Engine.formatNarration({ scriptName: 'RELIANCE', direction: 'BUY' }),
+        'RELIANCE'
+    );
+    assert.equal(
+        Engine.formatNarration({ scriptName: 'NIFTY 25600 PE' }),
+        'NIFTY PE 25600'
+    );
     assert.equal(Engine.formatNarration(null), '--');
 });
 

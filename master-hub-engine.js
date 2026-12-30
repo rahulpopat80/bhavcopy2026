@@ -175,10 +175,56 @@
 
     function formatNarration(sig) {
         if (!sig || typeof sig !== 'object') return '--';
-        const sym = normalizeSymbol(sig.symbol || sig.script);
-        const side = normalizeOptionType(sig.optionType || sig.side || sig.callPut);
-        const strikeRaw = (sig.strike !== undefined && sig.strike !== null) ? String(sig.strike).trim() : '';
-        const strike = (strikeRaw && strikeRaw !== '--') ? strikeRaw : '';
+        const inst = String(sig.instrumentType || '').trim().toUpperCase();
+        const rawSym = sig.symbolBase || sig.symbolCode || sig.symbol || sig.script || sig.scriptName || '';
+        let sym = normalizeSymbol(rawSym);
+        const contractRaw = String(sig.contractLabel || '').trim().toUpperCase();
+        let side = '';
+        const rawSide = sig.optionType || sig.optType || sig.side || sig.callPut || '';
+        if (rawSide) {
+            const sUp = String(rawSide).trim().toUpperCase();
+            if (sUp.includes('PE') || sUp.includes('PUT') || sUp === 'SELL') side = 'PE';
+            else if (sUp.includes('CE') || sUp.includes('CALL') || sUp === 'BUY') side = 'CE';
+        }
+        const rawStrike = sig.strike !== undefined && sig.strike !== null && String(sig.strike).trim() !== ''
+            ? sig.strike
+            : (sig.optStrike !== undefined && sig.optStrike !== null ? sig.optStrike : '');
+        let strike = (String(rawStrike).trim() && String(rawStrike).trim() !== '--' && Number(rawStrike) !== 0)
+            ? String(rawStrike).trim()
+            : '';
+
+        // Parse strike & CE/PE from contractLabel or scriptName if missing (e.g. "NIFTY 25500 CE" or "GOLDM 124500 PE")
+        const parseSource = contractRaw || String(sig.scriptName || '').trim().toUpperCase();
+        if (parseSource) {
+            const optMatch = parseSource.match(/^([A-Z0-9&.^-]+)\s+(?:\d{1,2}[A-Z]{3}\d{2,4}\s+)?(\d+(?:\.\d+)?)\s*(CE|PE)\b/);
+            const optMatch2 = !optMatch && parseSource.match(/^([A-Z0-9&.^-]+)\s+(CE|PE)\s+(\d+(?:\.\d+)?)\b/);
+            if (optMatch) {
+                if (!sym || sym.includes(' ')) sym = normalizeSymbol(optMatch[1]);
+                if (!strike) strike = optMatch[2];
+                if (!side) side = optMatch[3];
+            } else if (optMatch2) {
+                if (!sym || sym.includes(' ')) sym = normalizeSymbol(optMatch2[1]);
+                if (!side) side = optMatch2[2];
+                if (!strike) strike = optMatch2[3];
+            }
+        }
+
+        if (inst === 'CASH' || inst === 'EQUITY_CASH' || inst === 'STOCK') {
+            return sym || '--';
+        }
+        if (inst === 'FUTURE' || inst === 'FUT') {
+            return sym ? `${sym} FUT` : '--';
+        }
+
+        // Plain equity / broker tip without CE/PE/strike -> return clean script name
+        if (!strike && !side && !contractRaw) {
+            return sym || String(sig.scriptName || '').trim().toUpperCase() || '--';
+        }
+
+        // Keep existing default behavior: option signals with strike always output "SYMBOL CE/PE STRIKE"
+        if (!side && strike) {
+            side = normalizeOptionType(sig.direction || rawSide);
+        }
         const parts = [sym, side, strike].filter(Boolean);
         return parts.length ? parts.join(' ') : '--';
     }

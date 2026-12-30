@@ -1986,7 +1986,7 @@
         }
 
         if (visible.length === 0) {
-            tbody.innerHTML = '<tr><td colspan="15" class="aio-empty-row">No signals match the active filter.</td></tr>';
+            tbody.innerHTML = '<tr><td colspan="16" class="aio-empty-row">No signals match the active filter.</td></tr>';
             return;
         }
 
@@ -2015,6 +2015,9 @@
                 ? `${fmtPt(p1)} / ${fmtPt(p2)}`
                 : (Number.isFinite(p1) ? `${fmtPt(p1)} pts` : '--');
             const tgtPtsCls = (Number.isFinite(p1) && p1 > 0) || (Number.isFinite(p2) && p2 > 0) ? 'aio-txt-green' : '';
+            const aioNarration = (window.MasterHubEngine && typeof window.MasterHubEngine.formatNarration === 'function')
+                ? window.MasterHubEngine.formatNarration(sig)
+                : String(sig.scriptName || '--').trim().toUpperCase();
 
             return `
                 <tr class="${pinned ? 'is-pinned' : ''}${isSeen ? '' : ' is-unseen'}" title="Double-click to open chart" data-aio-sig-row="${escapeHtml(sig.id)}" data-aio-tab="${escapeHtml(sig.tabId)}" data-aio-sym="${escapeHtml(sig.symbolCode)}">
@@ -2031,6 +2034,12 @@
                     <td>${escapeHtml(sig.dateStr)}</td>
                     <td>${escapeHtml(sig.timeStr)}</td>
                     <td class="aio-col-script">${dirTag} ${escapeHtml(sig.scriptName)}</td>
+                    <td class="mh-narration-cell">
+                        <div class="mh-narr-wrap">
+                            <span class="mh-narr-txt" title="${escapeHtml(aioNarration)}">${escapeHtml(aioNarration)}</span>
+                            ${aioNarration !== '--' ? `<button type="button" class="mh-copy-narr-btn" data-mh-copy="${escapeHtml(aioNarration)}" title="Copy Narration" aria-label="Copy ${escapeHtml(aioNarration)}"><i class="fa-regular fa-copy" aria-hidden="true"></i></button>` : ''}
+                        </div>
+                    </td>
                     <td>${fmtNum(sig.pointsTargeted, d)} pts</td>
                     <td>₹${fmtNum(sig.entry, d)}</td>
                     <td><span class="aio-ltp-tick${marketOpen ? '' : ' is-closed'}" data-aio-ltp-cell="${escapeHtml(sig.id)}">₹${fmtNum(sig.liveLtp, d)}</span>${marketOpen ? '' : '<span class="aio-closed-pill">CLOSED</span>'}</td>

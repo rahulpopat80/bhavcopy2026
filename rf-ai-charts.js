@@ -5392,7 +5392,7 @@
             const msg = catState?.inFlight
                 ? `Scanning live AI DIGITAL & AI CHARTS signals & Option Chain prices for ${activeAidCategory === 'stocks' ? 'NSE Equities / Stocks' : 'Indices & Bullions'}...`
                 : `No ${activeAidSourceFilter === 'ai_charts' ? 'AI CHARTS' : (activeAidSourceFilter === 'ai_digital' ? 'AI DIGITAL' : 'AI DIGITAL / AI CHARTS')} signals recorded yet for ${activeAidCategory === 'stocks' ? 'NSE Equities / Stocks' : 'Indices & Bullions'}. Click Refresh to scan live Option Chain signals.`;
-            tbody.innerHTML = `<tr><td colspan="14" class="aid-list-empty">${escapeHtml(msg)}</td></tr>`;
+            tbody.innerHTML = `<tr><td colspan="15" class="aid-list-empty">${escapeHtml(msg)}</td></tr>`;
             return;
         }
 
@@ -5509,6 +5509,15 @@
                 : (Number.isFinite(p1Val) ? `${fmtAidPt(p1Val)} pts` : '--');
             const aidTgtPtsPos = (Number.isFinite(p1Val) && p1Val > 0) || (Number.isFinite(p2Val) && p2Val > 0);
             const rawAidKey = String(item.id || item.sigId || '');
+            const aidNarration = (window.MasterHubEngine && typeof window.MasterHubEngine.formatNarration === 'function')
+                ? window.MasterHubEngine.formatNarration({
+                    symbol: displaySym,
+                    optionType: rowOptType,
+                    strike: rowStrike > 0 ? rowStrike : '',
+                    contractLabel: item.contractLabel || '',
+                    direction: item.direction || ''
+                })
+                : [displaySym, rowOptType, rowStrike > 0 ? rowStrike : ''].filter(Boolean).join(' ') || '--';
 
             return `
             <tr class="${rowClasses.join(' ')}" title="Double-click to open chart with this suggestion box" data-aid-sym="${escapeHtml(scriptCode)}" data-aid-expiry="${escapeHtml(String(item.expiryTag || item.expiry || ''))}" data-aid-source="${escapeHtml(itemSource)}" data-aid-interval="${escapeHtml(itemInterval)}" data-aid-sig-id="${escapeHtml(sigIdAttr)}" data-aid-raw-id="${escapeHtml(rawAidKey)}" data-aid-sec="${escapeHtml(sigSecAttr)}" data-aid-ts="${escapeHtml(String(parseEntryTimestamp(item)))}" data-aid-master="${isMaster ? '1' : '0'}" data-aid-strike="${escapeHtml(String(rowStrike))}" data-aid-opttype="${escapeHtml(rowOptType)}" data-aid-optdec="${escapeHtml(String(rowOptDec))}" data-aid-contract="${escapeHtml(String(item.contractLabel || ''))}" data-aid-entry="${escapeHtml(String(item.entry || ''))}" data-aid-dir="${escapeHtml(String(item.direction || 'BUY'))}">
@@ -5525,6 +5534,12 @@
                 <td>${escapeHtml(item.dateStr)}${newTag}</td>
                 <td>${escapeHtml(item.timeStr)}</td>
                 <td class="aid-script-cell"><span class="aid-script-wrap"><strong>${escapeHtml(displaySym)}</strong>${dirArrowHtml}${srcTag}${masterTag}</span></td>
+                <td class="mh-narration-cell">
+                    <div class="mh-narr-wrap">
+                        <span class="mh-narr-txt" title="${escapeHtml(aidNarration)}">${escapeHtml(aidNarration)}</span>
+                        ${aidNarration !== '--' ? `<button type="button" class="mh-copy-narr-btn" data-mh-copy="${escapeHtml(aidNarration)}" title="Copy Narration" aria-label="Copy ${escapeHtml(aidNarration)}"><i class="fa-regular fa-copy" aria-hidden="true"></i></button>` : ''}
+                    </div>
+                </td>
                 <td><span style="color: #fbbf24; font-weight: 650;">${escapeHtml(item.pointsTargeted)}</span></td>
                 <td>${escapeHtml(item.entry)}</td>
                 <td class="aid-ltp-cell" title="${escapeHtml(ltpTitle)}">

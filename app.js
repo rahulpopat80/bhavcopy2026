@@ -13517,7 +13517,7 @@ window.fetchOptionTipsData = async function(force = false, immediate = false) {
         if (optionTipsState.tips.length === 0) {
             const tbody = document.getElementById('option-tips-tbody');
             if (tbody) {
-                tbody.innerHTML = `<tr><td colspan="9" class="ot-loading-cell">Unable to load tips (${escapeOtHtml(err.message)}). Retrying...</td></tr>`;
+                tbody.innerHTML = `<tr><td colspan="10" class="ot-loading-cell">Unable to load tips (${escapeOtHtml(err.message)}). Retrying...</td></tr>`;
             }
         }
     } finally {
@@ -13686,7 +13686,7 @@ function renderOptionTipsTable() {
             : (optionTipsState.segment === 'EXIT'
                 ? 'No Exit / Book Profit alerts right now — active calls will show EXIT alert here automatically when triggered.'
                 : 'No active calls matched this filter. Select "All Sources" or clear search.');
-        tbody.innerHTML = `<tr><td colspan="9" class="ot-loading-cell">${escapeOtHtml(msg)}</td></tr>`;
+        tbody.innerHTML = `<tr><td colspan="10" class="ot-loading-cell">${escapeOtHtml(msg)}</td></tr>`;
         return;
     }
 
@@ -13771,6 +13771,14 @@ function renderOptionTipsTable() {
         const statusHtml = buildOtStatusHtml(tip);
         const rowCls = tip.exitFlag ? 'ot-row-exit' : (isFresh ? 'ot-row-fresh' : '');
         const dtInnerHtml = buildOtDtInnerHtml(tip, dtParts, isFresh);
+        const otNarration = (window.MasterHubEngine && typeof window.MasterHubEngine.formatNarration === 'function')
+            ? window.MasterHubEngine.formatNarration({
+                symbol: tip.chartSymbol || '',
+                scriptName: tip.scriptName || '',
+                strike: tip.strike || '',
+                optionType: tip.optionType || ''
+            })
+            : String(tip.scriptName || '--').trim().toUpperCase();
 
         return `
             <tr class="${rowCls}" data-tip-id="${escapeOtHtml(tip.id || '')}" data-chart-symbol="${chartSym}" title="Double-click to open ${script} in Candle Chart">
@@ -13783,6 +13791,12 @@ function renderOptionTipsTable() {
                         <button type="button" class="ot-chart-btn" data-chart-symbol="${chartSym}" title="Open Candle Chart">
                             <i class="fa-solid fa-chart-column"></i>
                         </button>
+                    </div>
+                </td>
+                <td class="mh-narration-cell">
+                    <div class="mh-narr-wrap">
+                        <span class="mh-narr-txt" title="${escapeOtHtml(otNarration)}">${escapeOtHtml(otNarration)}</span>
+                        ${otNarration !== '--' ? `<button type="button" class="mh-copy-narr-btn" data-mh-copy="${escapeOtHtml(otNarration)}" title="Copy Narration" aria-label="Copy ${escapeOtHtml(otNarration)}"><i class="fa-regular fa-copy" aria-hidden="true"></i></button>` : ''}
                     </div>
                 </td>
                 <td class="ot-th-center">

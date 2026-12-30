@@ -583,7 +583,7 @@
         if (countBadge) countBadge.textContent = `${ordered.length} Tips`;
 
         if (ordered.length === 0) {
-            tbody.innerHTML = `<tr><td colspan="16" class="seq-empty-row">No confirmed entries yet. Entry appears <strong>ONLY</strong> when <strong>ALL 5/5 indicators are positive</strong> AND <strong>profit chance &gt; 75% (85%–95%)</strong> during active IST windows (<strong>09:30–11:30 AM</strong> &amp; <strong>01:45–03:00 PM IST</strong>).</td></tr>`;
+            tbody.innerHTML = `<tr><td colspan="17" class="seq-empty-row">No confirmed entries yet. Entry appears <strong>ONLY</strong> when <strong>ALL 5/5 indicators are positive</strong> AND <strong>profit chance &gt; 75% (85%–95%)</strong> during active IST windows (<strong>09:30–11:30 AM</strong> &amp; <strong>01:45–03:00 PM IST</strong>).</td></tr>`;
             return;
         }
 
@@ -592,6 +592,9 @@
             const resCls = (sig.status === 'TGT_2_HIT' || sig.status === 'TGT_1_HIT') ? 'is-win' : (sig.status === 'SL_HIT' ? 'is-loss' : 'is-open');
             const pnlCls = sig.pnl > 0 ? 'is-pos' : (sig.pnl < 0 ? 'is-neg' : '');
             const chgCls = sig.changePct > 0 ? 'is-pos' : (sig.changePct < 0 ? 'is-neg' : '');
+            const seqNarr = (window.MasterHubEngine && typeof window.MasterHubEngine.formatNarration === 'function')
+                ? window.MasterHubEngine.formatNarration(sig)
+                : [sig.symbol, sig.optionType === 'PE' ? 'PE' : 'CE', sig.strike].filter(Boolean).join(' ') || '--';
             return `
                 <tr data-seq-id="${esc(sig.id)}" class="${sig.pinned ? 'is-pinned' : ''}">
                     <td class="seq-num">${esc(sig.dateStr || '--')}</td>
@@ -600,6 +603,12 @@
                     <td class="seq-sym-cell">${esc(sig.symbol)}</td>
                     <td class="seq-num">${esc(sig.expiryTag || '--')}</td>
                     <td class="seq-num">${esc(sig.strike || '--')}</td>
+                    <td class="mh-narration-cell">
+                        <div class="mh-narr-wrap">
+                            <span class="mh-narr-txt" title="${esc(seqNarr)}">${esc(seqNarr)}</span>
+                            ${seqNarr !== '--' ? `<button type="button" class="mh-copy-narr-btn" data-mh-copy="${esc(seqNarr)}" title="Copy Narration" aria-label="Copy ${esc(seqNarr)}"><i class="fa-regular fa-copy" aria-hidden="true"></i></button>` : ''}
+                        </div>
+                    </td>
                     <td class="seq-num">${esc(sig.lotSize || '--')}</td>
                     <td class="seq-chk-cell">
                         <input type="checkbox" class="seq-pin-chk" data-seq-pin="${esc(sig.id)}" ${sig.pinned ? 'checked' : ''} aria-label="Pin ${esc(sig.symbol)} ${esc(sig.strike)} ${esc(sig.optionType)} to top">

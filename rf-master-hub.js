@@ -1305,6 +1305,24 @@
             }
         });
 
+        // Global delegated Narration Copy button handler (works across ALL tabs!)
+        window.rfCopyNarration = copyNarrationText;
+        if (!window.__rfGlobalNarrCopyBound) {
+            window.__rfGlobalNarrCopyBound = true;
+            document.addEventListener('click', ev => {
+                const btn = ev.target && ev.target.closest ? ev.target.closest('button[data-mh-copy]') : null;
+                if (!btn) return;
+                if (tbodyEl && tbodyEl.contains(btn)) return; // already handled above
+                ev.stopPropagation();
+                copyNarrationText(btn.dataset.mhCopy || '', btn);
+            });
+            document.addEventListener('dblclick', ev => {
+                const btn = ev.target && ev.target.closest ? ev.target.closest('button[data-mh-copy]') : null;
+                if (!btn) return;
+                ev.stopPropagation();
+            });
+        }
+
         // Real-time custom event hook for 0ms dispatch from any segment
         window.addEventListener('rf:master-signal', ev => {
             if (ev && ev.detail) onHubSignalUpdate(ev.detail, { isBrandNew: true, silent: false });
