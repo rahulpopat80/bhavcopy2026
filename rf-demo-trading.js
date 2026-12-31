@@ -382,25 +382,6 @@
                         ${!metrics.hasLiveQuote && !metrics.isClosed ? '<span class="demo-pos-loading">Fetching live...</span>' : ''}
                     </div>
 
-                    ${(() => {
-                        const demoNarr = ((window.MasterHubEngine && typeof window.MasterHubEngine.formatNarration === 'function')
-                            ? window.MasterHubEngine.formatNarration({
-                                symbol: pos.symbol || metrics.displaySymbol,
-                                instrumentType: pos.instrumentType || '',
-                                optionType: pos.optionType || '',
-                                strike: pos.strike || ''
-                            })
-                            : [metrics.displaySymbol, pos.optionType, pos.strike].filter(Boolean).join(' ') || '--')
-                            .replace(/\bPUT\b/g, 'PE').replace(/\bCALL\b/g, 'CE');
-                        if (!demoNarr || demoNarr === '--') return '';
-                        return `
-                        <div class="demo-pos-narr-row">
-                            <span class="demo-pos-narr-lbl">NARRATION:</span>
-                            <span class="mh-narr-txt" title="${escapeHtml(demoNarr)}">${escapeHtml(demoNarr)}</span>
-                            <button type="button" class="mh-copy-narr-btn" data-mh-copy="${escapeHtml(demoNarr)}" title="Copy Narration" aria-label="Copy ${escapeHtml(demoNarr)}"><i class="fa-regular fa-copy" aria-hidden="true"></i></button>
-                        </div>`;
-                    })()}
-
                     <div class="demo-pos-divider"></div>
 
                     <div class="demo-pos-row demo-pos-bottom">

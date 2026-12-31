@@ -51,8 +51,10 @@
         const isLight = theme === 'light';
         if (isLight) {
             document.documentElement.setAttribute('data-theme', 'light');
+            if (document.body) document.body.classList.add('light-mode');
         } else {
             document.documentElement.removeAttribute('data-theme');
+            if (document.body) document.body.classList.remove('light-mode');
         }
         try {
             localStorage.setItem('rf_theme', isLight ? 'light' : 'dark');

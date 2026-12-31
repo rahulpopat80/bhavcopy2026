@@ -157,7 +157,7 @@
      *   Overnight • 300 @ ₹860.31   (10 lots × 30 lot size = 300)
      *   LTP = ₹872.60, Day Change = +42.35 (+5.10%) => prevClose = 830.25
      *   Total P/L = (872.60 - 860.31) * 300 = ₹3,687.00
-     *   Day P/L   = 42.35 * 300             = ₹12,705.00
+     *   Day P/L   = Total P/L               = ₹3,687.00
      * Also supports:
      *   - Open SELL short (only sellPrice provided)
      *   - Closed round-trip trade (both buyPrice & sellPrice provided)
@@ -221,11 +221,11 @@
         } else if (side === 'SELL') {
             avgPrice = sellPrice;
             totalPnl = avgPrice > 0 ? (sellPrice - ltp) * qty : 0;
-            dayPnl = (prevClose > 0 ? (prevClose - ltp) : -dayChange) * qty;
+            dayPnl = totalPnl;
         } else {
             avgPrice = buyPrice;
             totalPnl = avgPrice > 0 ? (ltp - buyPrice) * qty : 0;
-            dayPnl = dayChange * qty;
+            dayPnl = totalPnl;
         }
 
         const positionLine = isClosed

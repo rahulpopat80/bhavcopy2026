@@ -10,7 +10,7 @@ sandbox.window = sandbox;
 vm.runInNewContext(src, sandbox, { filename: 'demo-trading-engine.js' });
 const Engine = sandbox.DemoTradingEngine;
 
-test('exact screenshot math: BANKNIFTY 62500 PE 25JAN2027 reproduces Total P/L ₹3,687.00 and Day P/L ₹12,705.00', () => {
+test('exact math: BANKNIFTY 62500 PE 25JAN2027 sets both Total P/L and Day P/L to actual ₹3,687.00', () => {
     const pos = {
         symbol: 'BANKNIFTY',
         instrumentType: 'OPTION',
@@ -42,7 +42,7 @@ test('exact screenshot math: BANKNIFTY 62500 PE 25JAN2027 reproduces Total P/L �
     assert.equal(m.dayChange, 42.35);
     assert.equal(m.dayChangePct, 5.10);
     assert.equal(m.totalPnl, 3687.00);
-    assert.equal(m.dayPnl, 12705.00);
+    assert.equal(m.dayPnl, 3687.00);
 });
 
 test('supports open SELL short positions, closed round-trip trades, and NSE cash equities', () => {
@@ -63,7 +63,7 @@ test('supports open SELL short positions, closed round-trip trades, and NSE cash
     assert.equal(shortM.side, 'SELL');
     assert.equal(shortM.qty, 40);
     assert.equal(shortM.totalPnl, 2000);
-    assert.equal(shortM.dayPnl, 800);
+    assert.equal(shortM.dayPnl, 2000);
 
     const closedM = Engine.computeDemoPositionMetrics({
         symbol: 'GOLD MINI',
@@ -95,14 +95,14 @@ test('supports open SELL short positions, closed round-trip trades, and NSE cash
     assert.equal(eqM.exchange, 'NSE');
     assert.equal(eqM.subtitle, 'EQUITY CASH');
     assert.equal(eqM.totalPnl, 600);
-    assert.equal(eqM.dayPnl, 400);
+    assert.equal(eqM.dayPnl, 600);
 
     const sum = Engine.computePortfolioSummary([shortM, closedM, eqM]);
     assert.equal(sum.count, 3);
     assert.equal(sum.openCount, 2);
     assert.equal(sum.closedCount, 1);
     assert.equal(sum.totalPnl, 4100);
-    assert.equal(sum.dayPnl, 2700);
+    assert.equal(sum.dayPnl, 4100);
 });
 
 test('extractQuoteFromOptionChain matches exact strike & option type', () => {
@@ -151,7 +151,26 @@ test('preview with empty buy/sell price shows 0 Total P/L instead of ltp * qty',
         sellPrice: ''
     }, { ltp: 758.35, change: -71.90, prevClose: 830.25 });
     assert.equal(m.totalPnl, 0);
-    assert.equal(m.dayPnl, -21570.00);
+    assert.equal(m.dayPnl, 0);
+});
+
+test('GOLDM 125500 PE example matches actual P/L ₹18,140.00 in both Total P/L and Day P/L', () => {
+    const m = Engine.computeDemoPositionMetrics({
+        symbol: 'GOLDM',
+        instrumentType: 'OPTION',
+        optionType: 'PE',
+        strike: 125500,
+        expiry: '2027-01-29',
+        product: 'Intraday',
+        side: 'BUY',
+        lots: 2,
+        lotSize: 10,
+        buyPrice: 2962.50,
+        sellPrice: ''
+    }, { ltp: 3869.50, change: -476.50, prevClose: 4346.00 });
+    assert.equal(m.qty, 20);
+    assert.equal(m.totalPnl, 18140.00);
+    assert.equal(m.dayPnl, 18140.00);
 });
 
 test('keeps GOLD, GOLDM, SILVER, and SILVERM distinct with exact MCX lot sizes and exchanges', () => {
@@ -194,7 +213,7 @@ test('computes MCX and Equity Futures subtitles and long/short P/L accurately', 
     assert.equal(goldFut.subtitle, 'FUT 05FEB2027');
     assert.equal(goldFut.qty, 100);
     assert.equal(goldFut.totalPnl, 58000);
-    assert.equal(goldFut.dayPnl, 98900);
+    assert.equal(goldFut.dayPnl, 58000);
 
     const relFutShort = Engine.computeDemoPositionMetrics({
         symbol: 'RELIANCE',
@@ -211,7 +230,7 @@ test('computes MCX and Equity Futures subtitles and long/short P/L accurately', 
     assert.equal(relFutShort.subtitle, 'FUT 25JAN2027');
     assert.equal(relFutShort.side, 'SELL');
     assert.equal(relFutShort.totalPnl, 7250);
-    assert.equal(relFutShort.dayPnl, 5000);
+    assert.equal(relFutShort.dayPnl, 7250);
 });
 
 test('extractFutureQuoteFromLiveMarket selects benchmark or preferred expiry cleanly', () => {

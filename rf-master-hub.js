@@ -1100,9 +1100,35 @@
             const emptyMsg = state.activeView === 'contract_over'
                 ? 'No settled trades yet. <strong>TGT 2 HIT</strong>, <strong>SL HIT</strong>, and <strong>AUTO SQ-OFF</strong> entries move here automatically from <strong>MASTER LIVE SIGNALS</strong>.'
                 : 'No open qualifying signals right now. Active gates: <strong>INTRADAY (≥80%)</strong> · <strong>INDEX &gt; 75%</strong> · <strong>MCX ≥ 85%</strong> · <strong>EQUITY ≥ 85%</strong>.';
-            tbody.innerHTML = `<tr><td colspan="18" class="mh-empty-row">${emptyMsg}</td></tr>`;
+            tbody.innerHTML = `<tr><td colspan="19" class="mh-empty-row">${emptyMsg}</td></tr>`;
             return;
         }
+
+        const fmtPtsCompact = (val) => {
+            const n = Number(val);
+            if (!Number.isFinite(n)) return '--';
+            const rounded = Math.round(n * 10) / 10;
+            const sign = rounded > 0 ? '+' : '';
+            return `${sign}${Number.isInteger(rounded) ? rounded : rounded.toFixed(1)}`;
+        };
+        const computeMhTgtPts = (sig) => {
+            const entry = Number(sig?.entry) || 0;
+            const t1 = Number(sig?.target1) || 0;
+            const t2 = Number(sig?.target2) || 0;
+            if (entry <= 0) return { text: '--', title: 'Entry unavailable', pos: false };
+            const p1 = t1 > 0 ? (t1 - entry) : NaN;
+            const p2 = t2 > 0 ? (t2 - entry) : NaN;
+            if (Number.isFinite(p1) && Number.isFinite(p2)) {
+                return {
+                    text: `${fmtPtsCompact(p1)} / ${fmtPtsCompact(p2)}`,
+                    title: `Tgt 1 - Entry: ${fmtPtsCompact(p1)} pts | Tgt 2 - Entry: ${fmtPtsCompact(p2)} pts`,
+                    pos: p1 > 0 || p2 > 0
+                };
+            }
+            if (Number.isFinite(p1)) return { text: `${fmtPtsCompact(p1)} pts`, title: `Tgt 1 - Entry: ${fmtPtsCompact(p1)} pts`, pos: p1 > 0 };
+            if (Number.isFinite(p2)) return { text: `${fmtPtsCompact(p2)} pts`, title: `Tgt 2 - Entry: ${fmtPtsCompact(p2)} pts`, pos: p2 > 0 };
+            return { text: '--', title: 'Target unavailable', pos: false };
+        };
 
         const now = Date.now();
         tbody.innerHTML = rows.map(sig => {
@@ -1123,6 +1149,7 @@
             const narration = (eng && typeof eng.formatNarration === 'function')
                 ? eng.formatNarration(sig)
                 : [sig.symbol, shortSide, sig.strike !== '--' ? sig.strike : ''].filter(Boolean).join(' ') || '--';
+            const tgtPtsInfo = computeMhTgtPts(sig);
 
             return `
                 <tr data-mh-id="${esc(sig.id)}" class="${rowCls}" title="Double-click to open fullscreen strike chart (${esc(sig.symbol)} ${esc(sig.strike)} ${shortSide})">
@@ -1158,6 +1185,7 @@
                     <td class="mh-num is-t1">₹${fmtNum(sig.target1, 2)}</td>
                     <td class="mh-num is-t2">₹${fmtNum(sig.target2, 2)}</td>
                     <td class="mh-num is-sl">₹${fmtNum(sig.sl, 2)}</td>
+                    <td class="mh-num mh-td-tgtpts ${tgtPtsInfo.pos ? 'is-pos' : ''}" title="${esc(tgtPtsInfo.title)}">${esc(tgtPtsInfo.text)}</td>
                     <td><span class="mh-res-badge ${resCls}" data-f="res"${durText ? ` title="Completed in ${esc(durText)}"` : ''}>${esc(sig.resultText || 'OPEN')}</span></td>
                     <td class="mh-num mh-chg-del-cell">
                         <span class="${chgCls}" data-f="chg">${sig.changePct > 0 ? '+' : ''}${Number(sig.changePct || 0).toFixed(2)}%</span>
