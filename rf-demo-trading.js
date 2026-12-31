@@ -643,11 +643,17 @@
             symInput.value = meta.symbol;
         }
 
+        const lotsEl = document.getElementById('demo-lots-input');
         const lotSizeEl = document.getElementById('demo-lotsize-input');
         const instSel = document.getElementById('demo-inst-type');
         const expSel = document.getElementById('demo-expiry-select');
         const strikeSel = document.getElementById('demo-strike-select');
         const strikeManual = document.getElementById('demo-strike-manual');
+
+        if (!state.editingId) {
+            if (lotSizeEl) lotSizeEl.value = String(resolveAutoLotSize(meta.symbol, inst, 0));
+            if (lotsEl && (!(Number(lotsEl.value) > 0))) lotsEl.value = '1';
+        }
 
         state.loadingChain = true;
         state.formLiveQuote = null;
@@ -683,7 +689,7 @@
                     }
                     if (strikeManual) strikeManual.classList.add('hidden');
 
-                    const chainLot = Number(chain.lotSize) > 0 ? Number(chain.lotSize) : eng.getDefaultLotSize(meta.symbol, 'OPTION');
+                    const chainLot = resolveAutoLotSize(meta.symbol, 'OPTION', chain.lotSize);
                     if (lotSizeEl && !state.editingId) lotSizeEl.value = String(chainLot);
 
                     const optType = document.getElementById('demo-opt-type')?.value || 'PE';
@@ -737,7 +743,7 @@
                             ? preferredExpiry
                             : (chain.expiry || expiries[0] || '');
                         populateExpirySelect(expSel, expiries, targetExp, eng);
-                        const chainLot = Number(chain.lotSize) > 0 ? Number(chain.lotSize) : eng.getDefaultLotSize(meta.symbol, 'FUTURE');
+                        const chainLot = resolveAutoLotSize(meta.symbol, 'FUTURE', chain.lotSize);
                         if (lotSizeEl && !state.editingId) lotSizeEl.value = String(chainLot);
                         let q = extractUnderlyingQuoteFromChain(chain);
                         if (!q || !(q.ltp > 0)) {
@@ -791,6 +797,21 @@
         }
     }
 
+    function resolveAutoLotSize(rawSymbol, instrumentType, chainLot) {
+        const eng = getEngine();
+        const inst = eng ? eng.normalizeInstrumentType(instrumentType) : String(instrumentType || 'OPTION').toUpperCase();
+        if (inst === 'EQUITY') return 1;
+        const apiLot = Number(chainLot);
+        if (Number.isFinite(apiLot) && apiLot > 1) return Math.round(apiLot);
+        const sym = eng ? eng.normalizeScriptInput(rawSymbol) : String(rawSymbol || '').trim().toUpperCase();
+        const aiLots = window.RfAiChartsEngine && window.RfAiChartsEngine.SEGMENT_LOT_SIZES;
+        const defLot = eng ? eng.getDefaultLotSize(sym, inst) : 0;
+        if (aiLots && aiLots[sym] && !(eng && eng.resolveScriptMeta(sym) && defLot !== 250)) {
+            return Math.round(Number(aiLots[sym]));
+        }
+        return defLot > 0 ? Math.round(defLot) : 1;
+    }
+
     function resetFormAfterSubmit() {
         state.editingId = null;
         const submitBtn = document.getElementById('demo-submit-btn');
@@ -799,8 +820,10 @@
         if (cancelBtn) cancelBtn.classList.add('hidden');
         const buyEl = document.getElementById('demo-buy-price');
         const sellEl = document.getElementById('demo-sell-price');
+        const lotsEl = document.getElementById('demo-lots-input');
         if (buyEl) buyEl.value = '';
         if (sellEl) sellEl.value = '';
+        if (lotsEl) lotsEl.value = '1';
         updateFormLivePreview();
     }
 
@@ -1146,6 +1169,8 @@
                 } else if (instEl && instEl.value === 'EQUITY') {
                     instEl.value = 'OPTION';
                 }
+                const lotsEl = document.getElementById('demo-lots-input');
+                if (lotsEl) lotsEl.value = '1';
                 state.editingId = null;
                 toggleInstrumentFieldsVisibility();
                 loadFormScriptDetails();
@@ -1160,6 +1185,8 @@
                 if (!dl || dl.options.length < 1000) populateSymbolDatalist();
             });
             symInput.addEventListener('change', () => {
+                const lotsEl = document.getElementById('demo-lots-input');
+                if (lotsEl) lotsEl.value = '1';
                 state.editingId = null;
                 loadFormScriptDetails();
             });

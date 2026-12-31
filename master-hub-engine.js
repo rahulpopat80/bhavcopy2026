@@ -389,6 +389,44 @@
         return `${seg}|${sym}|${side}|${exp}`;
     }
 
+    function parseStrikeNumber(val) {
+        if (val === null || val === undefined) return 0;
+        const num = Number(String(val).replace(/[^0-9.]/g, ''));
+        return Number.isFinite(num) && num > 0 ? num : 0;
+    }
+
+    function strikesMatch(strikeA, strikeB) {
+        const a = parseStrikeNumber(strikeA);
+        const b = parseStrikeNumber(strikeB);
+        if (a <= 0 && b <= 0) return true;
+        if (a <= 0 || b <= 0) return false;
+        const ref = Math.max(a, b);
+        return Math.abs(a - b) <= Math.max(0.5, ref * 0.0001);
+    }
+
+    function extractExactStrikeLtp(chain, strike, optType, signalExpiryTag = '') {
+        if (!chain || !Array.isArray(chain.rows) || chain.rows.length === 0) return 0;
+        // Strictly reject mismatched expiry (e.g., never stamp 25JAN2027 onto 05JAN2027)
+        if (signalExpiryTag && String(signalExpiryTag).trim() !== '--' && !doesExpiryMatch(signalExpiryTag, chain.expiry || chain.expiryTag)) {
+            return 0;
+        }
+        const target = parseStrikeNumber(strike);
+        if (!(target > 0)) return 0;
+        let best = null;
+        let diffMin = Infinity;
+        for (const r of chain.rows) {
+            const rs = parseStrikeNumber(r?.strike);
+            if (!(rs > 0)) continue;
+            const d = Math.abs(rs - target);
+            if (d < diffMin) { diffMin = d; best = r; }
+        }
+        // Strict exact-strike tolerance: reject adjacent/distant strikes (e.g. 25150/25250/24200 vs 25200)
+        if (!best || diffMin > Math.max(0.5, target * 0.0001)) return 0;
+        const side = normalizeOptionType(optType);
+        const v = Number(side === 'PE' ? best.peLtp : best.ceLtp);
+        return Number.isFinite(v) && v > 0 ? round2(v) : 0;
+    }
+
     /**
      * Strict same-day contract deduplication key:
      * Prevents duplicate entries for the same Segment + Symbol + CE/PE + Expiry + IST Date,
@@ -510,24 +548,36 @@
             ? candidate
             : (exRank > caRank ? existing : (caTs >= exTs ? candidate : existing));
         const secondary = primary === existing ? candidate : existing;
-        const entry = primary.entry > 0 ? primary.entry : secondary.entry;
-        const liveLtp = primary.liveLtp > 0 ? primary.liveLtp : secondary.liveLtp;
+        const sameStrike = strikesMatch(primary.strike, secondary.strike);
+        const sameEntryPlan = sameStrike && (
+            !(primary.entry > 0) || !(secondary.entry > 0)
+            || Math.abs(primary.entry - secondary.entry) <= 0.01
+        );
+        // Never mix entry, target1, target2, or sl across different strikes or different entry plans
+        const entry = primary.entry > 0 ? primary.entry : (sameStrike ? secondary.entry : 0);
+        const liveLtp = primary.liveLtp > 0 ? primary.liveLtp : (sameStrike ? secondary.liveLtp : entry);
         const lotSize = primary.lotSize > 0 ? primary.lotSize : secondary.lotSize;
+        const target1 = primary.target1 > 0 ? primary.target1 : (sameEntryPlan ? secondary.target1 : 0);
+        const target2 = primary.target2 > 0 ? primary.target2 : (sameEntryPlan ? secondary.target2 : 0);
+        const sl = primary.sl > 0 ? primary.sl : (sameEntryPlan ? secondary.sl : 0);
         const calc = computePnlAndChange(entry, liveLtp, lotSize);
         return {
             ...secondary,
             ...primary,
+            strike: primary.strike || (sameStrike ? secondary.strike : '--'),
             pinned: Boolean(existing.pinned || candidate.pinned),
             chancePct: Math.max(Number(existing.chancePct) || 0, Number(candidate.chancePct) || 0),
-            target1: primary.target1 > 0 ? primary.target1 : secondary.target1,
-            target2: primary.target2 > 0 ? primary.target2 : secondary.target2,
-            sl: primary.sl > 0 ? primary.sl : secondary.sl,
+            target1,
+            target2,
+            sl,
             entry,
             liveLtp,
             lotSize,
             pnl: calc.pnl,
             changePct: calc.changePct,
-            settledAtMs: Math.max(Number(existing.settledAtMs) || 0, Number(candidate.settledAtMs) || 0),
+            settledAtMs: sameEntryPlan
+                ? Math.max(Number(existing.settledAtMs) || 0, Number(candidate.settledAtMs) || 0)
+                : (Number(primary.settledAtMs) || 0),
             newUntilMs: Math.max(Number(existing.newUntilMs) || 0, Number(candidate.newUntilMs) || 0),
             msgTag: primary.msgTag || secondary.msgTag,
             msgKey: primary.msgKey || secondary.msgKey,
@@ -739,6 +789,9 @@
         isContractOver,
         statusRank,
         getActiveLockKey,
+        parseStrikeNumber,
+        strikesMatch,
+        extractExactStrikeLtp,
         computePnlAndChange,
         buildDedupKey,
         normalizeMasterSignal,

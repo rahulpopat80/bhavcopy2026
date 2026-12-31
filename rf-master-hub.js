@@ -181,6 +181,8 @@
         liveChannel: null,
         ltpPolling: false,
         ocCache: new Map(),
+        lastClosedReconcileAt: 0,
+        pendingClosedReconcile: false,
         confirmClearArmed: false,
         confirmClearTimer: null,
         newSignalTimestamps: new Map(),
@@ -347,20 +349,32 @@
             }
             const prevRank = eng.statusRank(prev.status);
             const nextRank = eng.statusRank(n.status);
-            const keepStatus = nextRank >= prevRank ? n.status : prev.status;
-            const keepResultText = nextRank >= prevRank ? n.resultText : prev.resultText;
+            const useNextAsPrimary = nextRank > prevRank || (nextRank === prevRank && (Number(n.timestampMs) || 0) >= (Number(prev.timestampMs) || 0));
+            const primary = useNextAsPrimary ? n : prev;
+            const secondary = useNextAsPrimary ? prev : n;
+            const sameStrike = eng.strikesMatch(primary.strike, secondary.strike);
+            const sameEntryPlan = sameStrike && (
+                !(primary.entry > 0) || !(secondary.entry > 0)
+                || Math.abs(primary.entry - secondary.entry) <= 0.01
+            );
             const merged = {
-                ...prev,
-                ...n,
-                status: keepStatus,
-                resultText: keepResultText,
-                liveLtp: n.liveLtp > 0 ? n.liveLtp : prev.liveLtp,
-                target1: n.target1 > 0 ? n.target1 : prev.target1,
-                target2: n.target2 > 0 ? n.target2 : prev.target2,
-                sl: n.sl > 0 ? n.sl : prev.sl,
+                ...secondary,
+                ...primary,
+                strike: primary.strike || (sameStrike ? secondary.strike : '--'),
+                entry: primary.entry > 0 ? primary.entry : (sameStrike ? secondary.entry : 0),
+                liveLtp: sameStrike
+                    ? (n.liveLtp > 0 ? n.liveLtp : prev.liveLtp)
+                    : (primary.liveLtp > 0 ? primary.liveLtp : primary.entry),
+                target1: primary.target1 > 0 ? primary.target1 : (sameEntryPlan ? secondary.target1 : 0),
+                target2: primary.target2 > 0 ? primary.target2 : (sameEntryPlan ? secondary.target2 : 0),
+                sl: primary.sl > 0 ? primary.sl : (sameEntryPlan ? secondary.sl : 0),
+                status: primary.status,
+                resultText: primary.resultText,
                 chancePct: Math.max(prev.chancePct || 0, n.chancePct || 0),
                 pinned: Boolean(prev.pinned || pinned),
-                settledAtMs: Math.max(prev.settledAtMs || 0, n.settledAtMs || 0)
+                settledAtMs: sameEntryPlan
+                    ? Math.max(prev.settledAtMs || 0, n.settledAtMs || 0)
+                    : (Number(primary.settledAtMs) || 0)
             };
             const calc = eng.computePnlAndChange(merged.entry, merged.liveLtp, merged.lotSize);
             merged.pnl = calc.pnl;
@@ -442,6 +456,7 @@
         if (changed) {
             checkRiskTransitionAndAlert();
             renderAll();
+            reconcileExactOptionLtps();
         }
     }
 
@@ -520,23 +535,36 @@
             const prevLtp = ex.liveLtp;
             const exRank = eng.statusRank(ex.status);
             const normRank = eng.statusRank(norm.status);
+            const sameStrike = eng.strikesMatch(ex.strike, norm.strike);
+            const sameEntryPlan = sameStrike && (
+                !(ex.entry > 0) || !(norm.entry > 0)
+                || Math.abs(ex.entry - norm.entry) <= 0.01
+            );
+            const useNormPrimary = normRank > exRank || (normRank === exRank && (norm.timestampMs >= ex.timestampMs || (sameEntryPlan && norm.liveLtp > 0)));
+            const primary = useNormPrimary ? norm : ex;
+            const secondary = useNormPrimary ? ex : norm;
             const keepStatus = normRank >= exRank ? norm.status : ex.status;
             const keepResultText = normRank >= exRank ? norm.resultText : ex.resultText;
-            const keepNewerStrike = normRank > exRank || (norm.timestampMs >= ex.timestampMs);
+            // Strictly keep (strike, entry, target1, target2, sl) atomic to one contract trade plan
             const merged = {
                 ...ex,
-                strike: keepNewerStrike ? norm.strike : ex.strike,
-                liveLtp: norm.liveLtp > 0 ? norm.liveLtp : ex.liveLtp,
+                strike: sameStrike ? (primary.strike || secondary.strike) : primary.strike,
+                entry: sameEntryPlan ? (ex.entry > 0 ? ex.entry : norm.entry) : primary.entry,
+                liveLtp: sameStrike
+                    ? (norm.liveLtp > 0 ? norm.liveLtp : ex.liveLtp)
+                    : (primary.liveLtp > 0 ? primary.liveLtp : primary.entry),
                 status: keepStatus,
                 resultText: keepResultText,
-                target1: norm.target1 > 0 ? norm.target1 : ex.target1,
-                target2: norm.target2 > 0 ? norm.target2 : ex.target2,
-                sl: norm.sl > 0 ? norm.sl : ex.sl,
+                target1: sameEntryPlan ? (norm.target1 > 0 ? norm.target1 : ex.target1) : primary.target1,
+                target2: sameEntryPlan ? (norm.target2 > 0 ? norm.target2 : ex.target2) : primary.target2,
+                sl: sameEntryPlan ? (norm.sl > 0 ? norm.sl : ex.sl) : primary.sl,
                 chancePct: Math.max(ex.chancePct, norm.chancePct),
                 isIntraday: Boolean(ex.isIntraday || norm.isIntraday),
                 tradeType: (ex.isIntraday || norm.isIntraday || String(ex.tradeType || '').toUpperCase() === 'INTRADAY' || String(norm.tradeType || '').toUpperCase() === 'INTRADAY') ? 'INTRADAY' : (ex.tradeType || norm.tradeType || ''),
                 pinned: Boolean(ex.pinned || state.pinnedKeys[ex.id] || state.pinnedKeys[ex.dedupKey]),
-                settledAtMs: Math.max(ex.settledAtMs || 0, norm.settledAtMs || 0)
+                settledAtMs: sameEntryPlan
+                    ? Math.max(ex.settledAtMs || 0, norm.settledAtMs || 0)
+                    : (Number(primary.settledAtMs) || 0)
             };
             const calc = eng.computePnlAndChange(merged.entry, merged.liveLtp, merged.lotSize);
             merged.pnl = calc.pnl;
@@ -623,7 +651,8 @@
             return false;
         });
         if (idx !== -1) {
-            state.specialMsgs[idx] = { ...state.specialMsgs[idx], ...entry, pinned: Boolean(state.specialMsgs[idx].pinned || entry.pinned) };
+            const prev = state.specialMsgs[idx];
+            state.specialMsgs[idx] = { ...entry, pinned: Boolean(prev.pinned || entry.pinned) };
         } else {
             state.specialMsgs.unshift(entry);
         }
@@ -725,33 +754,52 @@
 
     function extractStrikeLtp(chain, strike, optType, signalExpiryTag = '') {
         const eng = getEngine();
+        if (eng && typeof eng.extractExactStrikeLtp === 'function') {
+            return eng.extractExactStrikeLtp(chain, strike, optType, signalExpiryTag);
+        }
         if (!chain || !Array.isArray(chain.rows)) return 0;
-        // Strictly reject mismatched expiry (e.g., never stamp 25JAN2027 onto 29DEC2026!)
         if (eng && signalExpiryTag && !eng.doesExpiryMatch(signalExpiryTag, chain.expiry || chain.expiryTag)) {
             return 0;
         }
-        const target = Number(strike);
+        const target = Number(String(strike ?? '').replace(/[^0-9.]/g, ''));
         if (!(target > 0)) return 0;
         let best = null;
         let diffMin = Infinity;
         for (const r of chain.rows) {
-            const d = Math.abs(Number(r.strike) - target);
+            const rs = Number(String(r?.strike ?? '').replace(/[^0-9.]/g, ''));
+            if (!(rs > 0)) continue;
+            const d = Math.abs(rs - target);
             if (d < diffMin) { diffMin = d; best = r; }
         }
-        if (!best || diffMin > Math.max(1, target * 0.008)) return 0;
+        if (!best || diffMin > Math.max(0.5, target * 0.0001)) return 0;
         const v = Number(optType === 'CE' ? best.ceLtp : best.peLtp);
         return Number.isFinite(v) && v > 0 ? v : 0;
     }
 
-    async function pollLiveLtps() {
-        const eng = getEngine();
-        if (!eng || state.ltpPolling || state.signals.length === 0) return;
+    function reconcileExactOptionLtps({ force = false } = {}) {
         const now = Date.now();
-        // Poll ALL signals (including Contract Over) whose segment market is CURRENTLY OPEN & contract not expired
+        if (!force && (now - state.lastClosedReconcileAt) < 60000) return;
+        state.lastClosedReconcileAt = now;
+        if (state.ltpPolling) {
+            state.pendingClosedReconcile = true;
+            return;
+        }
+        pollLiveLtps({ allowClosed: true });
+    }
+
+    async function pollLiveLtps({ allowClosed = false } = {}) {
+        const eng = getEngine();
+        if (!eng || state.signals.length === 0) return;
+        if (state.ltpPolling) {
+            if (allowClosed) state.pendingClosedReconcile = true;
+            return;
+        }
+        const now = Date.now();
+        // Normally poll only signals whose segment market is open; allowClosed runs one-shot reconciliation to heal stale/corrupted LTPs
         const eligibleSignals = state.signals.filter(s => {
             if (!s) return false;
-            if (!eng.isSegmentMarketOpen(s.segment, now)) return false;
             if (eng.isContractExpired(s.expiryTag, now)) return false;
+            if (!allowClosed && !eng.isSegmentMarketOpen(s.segment, now)) return false;
             return true;
         });
         if (eligibleSignals.length === 0) return;
@@ -771,10 +819,12 @@
             }));
 
             let statusMutated = false;
+            let ltpHealed = false;
             for (let i = 0; i < state.signals.length; i++) {
                 const sig = state.signals[i];
-                if (!eng.isSegmentMarketOpen(sig.segment, now)) continue;
-                if (eng.isContractExpired(sig.expiryTag, now)) continue;
+                if (!sig || eng.isContractExpired(sig.expiryTag, now)) continue;
+                const isOpenNow = eng.isSegmentMarketOpen(sig.segment, now);
+                if (!allowClosed && !isOpenNow) continue;
                 const expIso = eng.expiryTagToIso(sig.expiryTag);
                 const chain = chains.get(`${sig.symbol}::${expIso || 'NEAR'}`);
                 if (!chain) continue;
@@ -783,22 +833,49 @@
 
                 const prevLtp = sig.liveLtp;
                 const prevStatus = sig.status;
+                const ltpChanged = Math.abs(ltp - (Number(prevLtp) || 0)) > 0.009;
                 const updated = eng.reconcileMasterStatus(sig, ltp);
                 state.signals[i] = updated;
+                if (ltpChanged && allowClosed && !isOpenNow) {
+                    ltpHealed = true;
+                    // Keep matching SPECIAL MSG entries aligned with the reconciled exact closing LTP
+                    for (let j = 0; j < state.specialMsgs.length; j++) {
+                        const m = state.specialMsgs[j];
+                        if (!m) continue;
+                        const sameContract = m.id === updated.id || (
+                            m.symbol === updated.symbol
+                            && m.optionType === updated.optionType
+                            && eng.doesExpiryMatch(m.expiryTag, updated.expiryTag)
+                            && eng.strikesMatch(m.strike, updated.strike)
+                        );
+                        if (sameContract) {
+                            const mCalc = eng.computePnlAndChange(m.entry, ltp, m.lotSize);
+                            state.specialMsgs[j] = {
+                                ...m,
+                                liveLtp: ltp,
+                                pnl: mCalc.pnl,
+                                changePct: mCalc.changePct,
+                                resultText: eng.statusToResultText(m.status, ltp, m.resultText)
+                            };
+                        }
+                    }
+                }
 
                 if (updated.status !== prevStatus) {
                     statusMutated = true;
-                    if (updated.status === 'TGT_1_HIT' || updated.status === 'TGT_2_HIT') {
-                        RfMasterAudio.playTargetChime(false);
-                        pushSpecialMsgEntry(updated, updated.status === 'TGT_2_HIT' ? 'TGT 2 HIT' : 'TGT 1 HIT');
-                    } else if (updated.status === 'SL_HIT') {
-                        pushSpecialMsgEntry(updated, 'SL HIT');
+                    if (isOpenNow) {
+                        if (updated.status === 'TGT_1_HIT' || updated.status === 'TGT_2_HIT') {
+                            RfMasterAudio.playTargetChime(false);
+                            pushSpecialMsgEntry(updated, updated.status === 'TGT_2_HIT' ? 'TGT 2 HIT' : 'TGT 1 HIT');
+                        } else if (updated.status === 'SL_HIT') {
+                            pushSpecialMsgEntry(updated, 'SL HIT');
+                        }
                     }
                 }
                 if (isTabVisible()) patchRowDom(updated, prevLtp);
             }
             const risk = checkRiskTransitionAndAlert();
-            if (statusMutated) {
+            if (statusMutated || ltpHealed) {
                 saveState();
                 if (isTabVisible()) renderAll();
             } else if (isTabVisible()) {
@@ -806,6 +883,10 @@
             }
         } finally {
             state.ltpPolling = false;
+            if (state.pendingClosedReconcile) {
+                state.pendingClosedReconcile = false;
+                setTimeout(() => pollLiveLtps({ allowClosed: true }), 80);
+            }
         }
     }
 
@@ -1261,6 +1342,7 @@
         window.RfTerminalUI?.updateActiveWorkspaceTitle?.();
         syncFromExistingSources();
         renderAll();
+        reconcileExactOptionLtps();
     }
 
     function wireEvents() {
@@ -1403,6 +1485,7 @@
         state.hydrated = true;
         renderAll();
         subscribeCloud();
+        reconcileExactOptionLtps({ force: true });
 
         // Sub-300ms fingerprinted catch-up loop (zero wasted CPU when unchanged)
         if (!state.fastSyncTimer) {
@@ -1436,6 +1519,7 @@
         deleteRow,
         clearAllSignals,
         purgeExpiredSignals,
+        reconcileExactOptionLtps,
         getSignals: () => [...state.signals],
         getSpecialMsgs: () => [...state.specialMsgs],
         audio: RfMasterAudio

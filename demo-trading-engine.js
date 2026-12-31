@@ -67,6 +67,26 @@
         return cleaned.replace(/[^A-Z0-9&-]/g, '');
     }
 
+    const EXTRA_FNO_LOT_SIZES = Object.freeze({
+        BANKEX: 30,
+        HCLTECH: 400,
+        MARUTI: 100,
+        BAJFINANCE: 125,
+        TATASTEEL: 5500,
+        WIPRO: 3000,
+        SUNPHARMA: 350,
+        'M&M': 350,
+        M_M: 350,
+        HINDUNILVR: 300,
+        ADANIENT: 300,
+        BEL: 2850,
+        INDUSINDBK: 500,
+        ETERNAL: 2000,
+        IRFC: 5000,
+        SUZLON: 10000,
+        TMPV: 550
+    });
+
     function resolveScriptMeta(rawSymbol) {
         const symbol = normalizeScriptInput(rawSymbol);
         if (!symbol) return null;
@@ -81,7 +101,7 @@
             ocSymbol: symbol,
             exchangeFno: 'NFO',
             exchangeCash: 'NSE',
-            lotSize: 250,
+            lotSize: EXTRA_FNO_LOT_SIZES[symbol] || 250,
             strikeStep: 10,
             isIndex: false,
             isMcx: false

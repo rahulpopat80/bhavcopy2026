@@ -268,3 +268,16 @@ test('extractFutureQuoteFromLiveMarket selects benchmark or preferred expiry cle
 
     assert.equal(Engine.extractFutureQuoteFromLiveMarket(lm, 'RELIANCE'), null);
 });
+
+test('auto lot size lookup resolves INDEX, MCX, and extra NSE F&O Call/Put scripts accurately', () => {
+    assert.equal(Engine.getDefaultLotSize('NIFTY', 'OPTION'), 75);
+    assert.equal(Engine.getDefaultLotSize('BANKNIFTY', 'OPTION'), 30);
+    assert.equal(Engine.getDefaultLotSize('SENSEX', 'OPTION'), 20);
+    assert.equal(Engine.getDefaultLotSize('GOLDM', 'OPTION'), 10);
+    assert.equal(Engine.getDefaultLotSize('SILVERM', 'OPTION'), 5);
+    assert.equal(Engine.getDefaultLotSize('MARUTI', 'OPTION'), 100);
+    assert.equal(Engine.getDefaultLotSize('BAJFINANCE', 'OPTION'), 125);
+    assert.equal(Engine.getDefaultLotSize('TATASTEEL', 'OPTION'), 5500);
+    assert.equal(Engine.getDefaultLotSize('RELIANCE', 'OPTION'), 500);
+    assert.equal(Engine.getDefaultLotSize('RELIANCE', 'EQUITY'), 1);
+});

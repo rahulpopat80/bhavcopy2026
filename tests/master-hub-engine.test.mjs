@@ -332,5 +332,113 @@ test('hasMinTargetPoints requires strictly > 15 target points for Call/Put entri
     );
 });
 
+test('strikesMatch and extractExactStrikeLtp strictly reject adjacent or distant strikes and mismatched expiry', () => {
+    assert.equal(Engine.strikesMatch('25200', 25200), true);
+    assert.equal(Engine.strikesMatch('25,200', 25200), true);
+    assert.equal(Engine.strikesMatch('25200', '25250'), false);
+    assert.equal(Engine.strikesMatch('25200', '24200'), false);
+    assert.equal(Engine.strikesMatch('148000', '149000'), false);
 
+    const chain = {
+        expiry: '2027-01-05',
+        rows: [
+            { strike: 24200, ceLtp: 1099.16, peLtp: 12.5 },
+            { strike: 25150, ceLtp: 199.4, peLtp: 78.2 },
+            { strike: 25200, ceLtp: 166, peLtp: 96.3 },
+            { strike: 25250, ceLtp: 136.5, peLtp: 118.9 }
+        ]
+    };
+    assert.equal(Engine.extractExactStrikeLtp(chain, '25200', 'CE', '05JAN2027'), 166);
+    assert.equal(Engine.extractExactStrikeLtp(chain, '25200', 'PE', '05JAN2027'), 96.3);
+    // Missing strike must NOT snap to adjacent 25150 / 25250 / 24200
+    assert.equal(Engine.extractExactStrikeLtp(chain, '25220', 'CE', '05JAN2027'), 0);
+    assert.equal(Engine.extractExactStrikeLtp(chain, '25300', 'CE', '05JAN2027'), 0);
+    // Wrong expiry must be rejected even when strike matches
+    assert.equal(Engine.extractExactStrikeLtp(chain, '25200', 'CE', '25JAN2027'), 0);
+});
 
+test('dedupeMasterSignals never mixes entry, liveLtp, targets, or SL across different strikes', () => {
+    const tBase = Date.UTC(2026, 11, 30, 5, 0, 0);
+    const deepItm = Engine.normalizeMasterSignal({
+        id: 'n_deep',
+        symbol: 'NIFTY',
+        optionType: 'CE',
+        expiryTag: '05JAN2027',
+        strike: '24200',
+        lotSize: 75,
+        entry: 1020,
+        liveLtp: 1099.16,
+        target1: 1120,
+        target2: 1180,
+        sl: 960,
+        status: 'OPEN',
+        chancePct: 82,
+        timestampMs: tBase
+    });
+    const atm = Engine.normalizeMasterSignal({
+        id: 'n_atm',
+        symbol: 'NIFTY',
+        optionType: 'CE',
+        expiryTag: '05JAN2027',
+        strike: '25200',
+        lotSize: 75,
+        entry: 145,
+        liveLtp: 166,
+        target1: 199.97,
+        target2: 211.18,
+        sl: 129,
+        status: 'OPEN',
+        chancePct: 85,
+        timestampMs: tBase + 60000
+    });
+
+    const deduped = Engine.dedupeMasterSignals([deepItm, atm]);
+    assert.equal(deduped.length, 1);
+    const kept = deduped[0];
+    assert.equal(kept.strike, '25200');
+    assert.equal(kept.entry, 145);
+    assert.equal(kept.liveLtp, 166);
+    assert.equal(kept.target1, 199.97);
+    assert.equal(kept.target2, 211.18);
+    assert.equal(kept.sl, 129);
+    assert.equal(kept.pnl, Math.round((166 - 145) * 75));
+
+    // Same strike with different entry plans must keep (entry, target1, target2, sl) atomic (no SL > ENTRY)
+    const planA = Engine.normalizeMasterSignal({
+        id: 'p_a',
+        symbol: 'NIFTY',
+        optionType: 'CE',
+        expiryTag: '05JAN2027',
+        strike: '25200',
+        lotSize: 75,
+        entry: 48.7,
+        liveLtp: 166,
+        target1: 0,
+        target2: 0,
+        sl: 0,
+        status: 'OPEN',
+        chancePct: 84,
+        timestampMs: tBase
+    });
+    const planB = Engine.normalizeMasterSignal({
+        id: 'p_b',
+        symbol: 'NIFTY',
+        optionType: 'CE',
+        expiryTag: '05JAN2027',
+        strike: '25200',
+        lotSize: 75,
+        entry: 109.5,
+        liveLtp: 166,
+        target1: 161.61,
+        target2: 179.03,
+        sl: 94,
+        status: 'TGT_1_HIT',
+        chancePct: 90,
+        timestampMs: tBase + 120000
+    });
+    const mergedSameStrike = Engine.dedupeMasterSignals([planA, planB]);
+    assert.equal(mergedSameStrike.length, 1);
+    assert.equal(mergedSameStrike[0].entry, 109.5);
+    assert.equal(mergedSameStrike[0].sl, 94);
+    assert.ok(mergedSameStrike[0].sl < mergedSameStrike[0].entry);
+});

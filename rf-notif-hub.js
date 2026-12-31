@@ -2906,20 +2906,27 @@
         if (!optBatchInFlight) pollLiveOptionLtps(true);
     }
 
-    async function pollLiveOptionLtps(force = false) {
+    let closedReconcileLastAt = 0;
+
+    async function pollLiveOptionLtps(force = false, allowClosed = false) {
         if (document.hidden && !force) return;
         if (optBatchInFlight) return;
         const now = Date.now();
         if (!force && (now - optBatchLastAt) < 195) return;
+        if (allowClosed) {
+            closedReconcileLastAt = now;
+        }
 
         const keySet = new Set();
         const mhEng = global.MasterHubEngine;
         const canPollRec = r => {
             if (!r) return false;
             if (!mhEng || typeof mhEng.isSegmentMarketOpen !== 'function') return true;
-            const seg = mhEng.classifySegment(r);
-            if (!mhEng.isSegmentMarketOpen(seg, now)) return false;
             if (typeof mhEng.isContractExpired === 'function' && mhEng.isContractExpired(r.expiryTag, now)) return false;
+            if (!allowClosed) {
+                const seg = mhEng.classifySegment(r);
+                if (!mhEng.isSegmentMarketOpen(seg, now)) return false;
+            }
             return true;
         };
         const collectSource = state.activeView === 'contract_over'
@@ -2950,6 +2957,22 @@
             const json = await res.json();
             if (!json || !Array.isArray(json.quotes)) return;
             ingestOptionBatchQuotes(json.quotes);
+            if (allowClosed) {
+                let anyUpdated = false;
+                for (const rec of [...state.entries, ...state.archive]) {
+                    if (!rec) continue;
+                    const dir = applyOptionBatchQuoteToRecord(rec);
+                    if (dir !== 0) {
+                        reconcileOptionResultFromPrices(rec, true);
+                        anyUpdated = true;
+                    }
+                }
+                if (anyUpdated) {
+                    savePersisted();
+                    const panel = document.getElementById('notification-msg-tab-content');
+                    if (panel && !panel.classList.contains('hidden')) renderTable();
+                }
+            }
         } catch (_) {
             // Silent retry on next 220ms tick
         } finally {
@@ -2999,7 +3022,7 @@
         const recStrike = Number(String(rec.strike || '').replace(/[^0-9.]/g, '')) || 0;
         if (recStrike > 0) {
             if (q.matchedExact === false) return 0;
-            if (q.strike > 0 && Math.abs(q.strike - recStrike) > Math.max(0.5, recStrike * 0.002)) return 0;
+            if (q.strike > 0 && Math.abs(q.strike - recStrike) > Math.max(0.5, recStrike * 0.0001)) return 0;
         }
         const recExpIso = expiryTagToIso(rec.expiryTag);
         const qExpIso = expiryTagToIso(q.expiry);
@@ -4444,8 +4467,8 @@
         // Only play beep alerts for genuinely NEW suggestions arriving after initial load
         setTimeout(() => { state.hydrated = true; }, 300);
 
-        // Trigger initial live scans & exact option LTP fetch immediately
-        pollLiveOptionLtps(true);
+        // Trigger initial live scans & exact option LTP reconciliation immediately (including closed-market closing LTP sync)
+        pollLiveOptionLtps(true, true);
         setTimeout(() => { triggerAllModuleScans(false); }, 150);
 
         if (!state.liveTimer) {
@@ -4542,6 +4565,9 @@
         }
         bindUiEvents();
         renderTable();
+        if ((Date.now() - closedReconcileLastAt) >= 60000) {
+            pollLiveOptionLtps(true, true);
+        }
         global.RfTerminalUI?.updateActiveWorkspaceTitle?.();
     }
 

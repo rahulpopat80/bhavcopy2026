@@ -293,6 +293,7 @@ function startDashboardAfterLogin() {
 
     // Load Master File from Local Storage after painting UI, then refresh from Cloud in background
     loadMasterOnStartup();
+    initDailyAutoBhavcopyScheduler();
 
     // Connect real-time WebSocket stream (2x/sec push) with automatic HTTP fallback
     if (window.RfTerminalUI && typeof window.RfTerminalUI.connectMarketStream === 'function') {
@@ -1189,25 +1190,19 @@ function initEvents() {
         autoFetchTrigger.addEventListener('click', () => {
             const dateInput = document.getElementById('fetch-date');
             if (dateInput) {
-                const now = new Date();
-                const hour = now.getHours();
-                const minute = now.getMinutes();
-                // If before 18:30 (6:30 PM) set to yesterday
-                if (hour < 18 || (hour === 18 && minute < 30)) {
-                    now.setDate(now.getDate() - 1);
+                const ist = getIstClockPartsForBhavcopy();
+                const dt = new Date(`${ist.isoDate}T12:00:00Z`);
+                // If before 18:00 (6:00 PM IST), default to previous trading day
+                if (ist.hour < 18) {
+                    dt.setUTCDate(dt.getUTCDate() - 1);
                 }
-                
                 // If weekend, set to Friday
-                if (now.getDay() === 0) { // Sunday
-                    now.setDate(now.getDate() - 2);
-                } else if (now.getDay() === 6) { // Saturday
-                    now.setDate(now.getDate() - 1);
+                if (dt.getUTCDay() === 0) {
+                    dt.setUTCDate(dt.getUTCDate() - 2);
+                } else if (dt.getUTCDay() === 6) {
+                    dt.setUTCDate(dt.getUTCDate() - 1);
                 }
-                
-                const yyyy = now.getFullYear();
-                const mm = String(now.getMonth() + 1).padStart(2, '0');
-                const dd = String(now.getDate()).padStart(2, '0');
-                dateInput.value = `${yyyy}-${mm}-${dd}`;
+                dateInput.value = dt.toISOString().slice(0, 10);
             }
             
             fetchModal.classList.remove('hidden');
@@ -1241,7 +1236,7 @@ function initEvents() {
         });
     }
 
-    // Modal Option A: Cloud Fetch
+    // Modal Option A: Server-Side Auto Fetch & Upload (NSE primary -> Samco fallback)
     const btnCloudFetch = document.getElementById('btn-cloud-fetch');
     if (btnCloudFetch) {
         btnCloudFetch.addEventListener('click', async () => {
@@ -1250,123 +1245,27 @@ function initEvents() {
                 showFetchStatus("Please select a date.", "error");
                 return;
             }
-            
-            const dateParts = dateVal.split('-');
-            const yyyy = dateParts[0];
-            const mm = dateParts[1];
-            const dd = dateParts[2];
-            
-            const nseFilename = `BhavCopy_NSE_CM_0_0_0_${yyyy}${mm}${dd}_F_0000.csv.zip`;
-            const nseUrl = `https://nsearchives.nseindia.com/content/cm/${nseFilename}`;
-            
-            showFetchStatus("Trying direct fetch from NSE archives...", "info", true);
-            
-            let success = false;
-            
-            // Try Direct Fetch (Works instantly if the user has a CORS extension enabled!)
-            try {
-                console.log(`Trying direct fetch: ${nseUrl}`);
-                const response = await fetch(nseUrl);
-                if (response.ok) {
-                    const arrayBuffer = await response.arrayBuffer();
-                    if (arrayBuffer.byteLength > 1000) {
-                        showFetchStatus("Direct fetch succeeded! Unzipping...", "info", true);
-                        
-                        const zip = await JSZip.loadAsync(arrayBuffer);
-                        const csvFileKey = Object.keys(zip.files).find(k => k.toLowerCase().endsWith('.csv'));
-                        if (!csvFileKey) throw new Error("No CSV file found inside the ZIP.");
-                        
-                        const csvFile = zip.files[csvFileKey];
-                        const csvText = await csvFile.async("string");
-                        
-                        showFetchStatus("Bhavcopy fetched successfully! Loading data...", "success");
-                        
-                        const blob = new Blob([csvText], { type: 'text/csv' });
-                        const fileObj = new File([blob], csvFileKey, { type: 'text/csv' });
-                        
-                        state.csvFiles = [fileObj];
-                        state.csvFile = fileObj;
-                        
-                        csvFilename.textContent = fileObj.name;
-                        csvFilesize.textContent = formatBytes(fileObj.size);
-                        csvDropzone.classList.add('hidden');
-                        csvStatus.classList.remove('hidden');
-                        
-                        parseCSVFile(fileObj);
-                        
-                        success = true;
-                        setTimeout(() => {
-                            fetchModal.classList.add('hidden');
-                        }, 1500);
-                        return;
-                    }
-                }
-            } catch (directErr) {
-                console.warn("Direct fetch failed (CORS block). Trying proxies...", directErr);
-            }
-            
-            // Fallback: Try Proxies (CORS proxies)
-            const proxies = [
-                `https://corsproxy.io/?url=${encodeURIComponent(nseUrl)}`,
-                `https://api.allorigins.win/raw?url=${encodeURIComponent(nseUrl)}`,
-                `https://api.codetabs.com/v1/proxy?quest=${encodeURIComponent(nseUrl)}`
-            ];
-            
-            showFetchStatus("Direct fetch blocked by CORS. Contacting NSE via proxy...", "info", true);
-            
-            for (let i = 0; i < proxies.length; i++) {
-                const proxyUrl = proxies[i];
-                try {
-                    console.log(`Trying proxy ${i + 1}: ${proxyUrl}`);
-                    const response = await fetch(proxyUrl);
-                    if (!response.ok) throw new Error(`HTTP error! status: ${response.status}`);
-                    
-                    const arrayBuffer = await response.arrayBuffer();
-                    if (arrayBuffer.byteLength < 1000) {
-                        throw new Error("Response is too small (likely blocked by NSE firewall).");
-                    }
-                    
-                    showFetchStatus("Zip file downloaded! Unzipping...", "info", true);
-                    
-                    const zip = await JSZip.loadAsync(arrayBuffer);
-                    const csvFileKey = Object.keys(zip.files).find(k => k.toLowerCase().endsWith('.csv'));
-                    if (!csvFileKey) throw new Error("No CSV file found inside the downloaded ZIP.");
-                    
-                    const csvFile = zip.files[csvFileKey];
-                    const csvText = await csvFile.async("string");
-                    
-                    showFetchStatus("Bhavcopy fetched successfully! Loading data...", "success");
-                    
-                    const blob = new Blob([csvText], { type: 'text/csv' });
-                    const fileObj = new File([blob], csvFileKey, { type: 'text/csv' });
-                    
-                    state.csvFiles = [fileObj];
-                    state.csvFile = fileObj;
-                    
-                    csvFilename.textContent = fileObj.name;
-                    csvFilesize.textContent = formatBytes(fileObj.size);
-                    csvDropzone.classList.add('hidden');
-                    csvStatus.classList.remove('hidden');
-                    
-                    parseCSVFile(fileObj);
-                    
-                    success = true;
-                    setTimeout(() => {
-                        fetchModal.classList.add('hidden');
-                    }, 1500);
-                    break;
-                } catch (err) {
-                    console.warn(`Proxy ${i + 1} failed:`, err);
-                }
-            }
-            
-            if (!success) {
-                showFetchStatus("Direct Fetch blocked by CORS & Cloud Proxy blocked by NSE firewall.<br><strong style='color:var(--success-color);'>Tip: Install a 'CORS Unblock' browser extension to enable 1-click Direct Fetch!</strong> or use Option B.", "error");
+            showFetchStatus(`Fetching NSE / Samco bhavcopy for ${dateVal}...`, "info", true);
+            const result = await autoFetchAndUploadBhavcopy({
+                isoDate: dateVal,
+                trigger: 'manual',
+                silentIfAlreadyUploaded: false
+            });
+            if (result.ok) {
+                const actionLabel = result.processed
+                    ? `uploaded next to HIGH (${result.tradingDate})`
+                    : `loaded into Step 2 (${result.tradingDate})`;
+                showFetchStatus(`Bhavcopy fetched from ${result.source} & ${actionLabel}!`, "success");
+                setTimeout(() => {
+                    fetchModal.classList.add('hidden');
+                }, 1500);
+            } else {
+                showFetchStatus(result.error || "Bhavcopy not available for the selected date yet.", "error");
             }
         });
     }
 
-    // Modal Option B: Samco Direct Download Form Submission
+    // Modal Option B: Verified CSV Download & Load into Step 2
     const btnDirectDownload = document.getElementById('btn-direct-download');
     if (btnDirectDownload) {
         btnDirectDownload.addEventListener('click', async () => {
@@ -1375,107 +1274,40 @@ function initEvents() {
                 showFetchStatus("Please select a date.", "error");
                 return;
             }
-            
-            showFetchStatus("Contacting Samco servers to download CSV...", "info", true);
-            
+            showFetchStatus(`Downloading bhavcopy CSV for ${dateVal}...`, "info", true);
             try {
-                // Construct urlencoded body parameters
-                const bodyParams = new URLSearchParams();
-                bodyParams.append('start_date', dateVal);
-                bodyParams.append('end_date', dateVal);
-                bodyParams.append('bhavcopy_data[]', 'NSE');
-                bodyParams.append('show_or_down', '2'); // 2 = Download ZIP
-                
-                // Fetch directly from Samco (works because CORS is disabled via .bat file!)
-                const response = await fetch('https://www.samco.in/bse_nse_mcx/getBhavcopy', {
-                    method: 'POST',
-                    headers: {
-                        'Content-Type': 'application/x-www-form-urlencoded'
-                    },
-                    body: bodyParams.toString()
-                });
-                
-                if (!response.ok) throw new Error(`HTTP error! status: ${response.status}`);
-                
-                const arrayBuffer = await response.arrayBuffer();
-                if (arrayBuffer.byteLength < 1000) {
-                    throw new Error("Response is too small (likely blocked by Cloudflare challenge).");
+                const res = await fetch(`/api/bhavcopy?date=${encodeURIComponent(dateVal)}`, { cache: 'no-store' });
+                const data = await res.json();
+                if (!res.ok || !data || !data.ok || !data.csvText) {
+                    throw new Error(data?.error || `HTTP ${res.status}`);
                 }
-                
-                showFetchStatus("Zip file downloaded! Unzipping to CSV...", "info", true);
-                
-                // Unzip
-                const zip = await JSZip.loadAsync(arrayBuffer);
-                const csvFileKey = Object.keys(zip.files).find(k => k.toLowerCase().endsWith('.csv'));
-                if (!csvFileKey) throw new Error("No CSV file found inside the downloaded ZIP.");
-                
-                const csvFile = zip.files[csvFileKey];
-                const csvText = await csvFile.async("string");
-                
-                showFetchStatus("CSV extracted! Starting download...", "success");
-                
-                // Trigger download of the raw CSV file
-                const blob = new Blob([csvText], { type: 'text/csv' });
+                const safeFilename = String(data.filename || `${dateVal.replace(/-/g, '')}_NSE.csv`).replace(/[^A-Za-z0-9._-]/g, '_');
+                const blob = new Blob([data.csvText], { type: 'text/csv;charset=utf-8' });
                 const downloadUrl = URL.createObjectURL(blob);
                 const a = document.createElement('a');
                 a.href = downloadUrl;
-                a.download = csvFileKey; // download as the raw CSV filename!
+                a.download = safeFilename;
                 document.body.appendChild(a);
                 a.click();
                 document.body.removeChild(a);
                 URL.revokeObjectURL(downloadUrl);
-                
-                // Also automatically feed it into the uploader!
-                const fileObj = new File([blob], csvFileKey, { type: 'text/csv' });
+
+                const fileObj = new File([blob], safeFilename, { type: 'text/csv' });
                 state.csvFiles = [fileObj];
                 state.csvFile = fileObj;
-                csvFilename.textContent = fileObj.name;
-                csvFilesize.textContent = formatBytes(fileObj.size);
-                csvDropzone.classList.add('hidden');
-                csvStatus.classList.remove('hidden');
+                if (csvFilename) csvFilename.textContent = fileObj.name;
+                if (csvFilesize) csvFilesize.textContent = formatBytes(fileObj.size);
+                if (csvDropzone) csvDropzone.classList.add('hidden');
+                if (csvStatus) csvStatus.classList.remove('hidden');
                 parseCSVFile(fileObj);
-                
+
+                showFetchStatus(`Downloaded ${safeFilename} from ${data.source} & loaded into Step 2!`, "success");
                 setTimeout(() => {
                     fetchModal.classList.add('hidden');
                 }, 1500);
-                
             } catch (err) {
-                console.warn("Direct Samco download failed:", err);
-                showFetchStatus("Direct download failed. Falling back to native browser form submission...", "warning");
-                
-                // Fallback: Submit form natively (this will download the ZIP as a fallback if the fetch failed)
-                const form = document.createElement('form');
-                form.method = 'POST';
-                form.action = 'https://www.samco.in/bse_nse_mcx/getBhavcopy';
-                form.target = '_blank';
-                
-                const startInput = document.createElement('input');
-                startInput.type = 'hidden';
-                startInput.name = 'start_date';
-                startInput.value = dateVal;
-                form.appendChild(startInput);
-                
-                const endInput = document.createElement('input');
-                endInput.type = 'hidden';
-                endInput.name = 'end_date';
-                endInput.value = dateVal;
-                form.appendChild(endInput);
-                
-                const segmentInput = document.createElement('input');
-                segmentInput.type = 'hidden';
-                segmentInput.name = 'bhavcopy_data[]';
-                segmentInput.value = 'NSE';
-                form.appendChild(segmentInput);
-                
-                const showDownInput = document.createElement('input');
-                showDownInput.type = 'hidden';
-                showDownInput.name = 'show_or_down';
-                showDownInput.value = '2';
-                form.appendChild(showDownInput);
-                
-                document.body.appendChild(form);
-                form.submit();
-                document.body.removeChild(form);
+                console.warn("Server bhavcopy download failed:", err);
+                showFetchStatus(err?.message || "Bhavcopy download failed for the selected date.", "error");
             }
         });
     }
@@ -2102,11 +1934,157 @@ async function loadMasterOnStartup() {
         hasLocalCache = Boolean(state.masterData && state.masterData.length > 0);
     }
 
-    // Background cloud refresh (never blocks startup UI)
-    loadMasterFromCloud({ isBackgroundRefresh: true, hasLocalCache }).catch(err => {
-        console.warn('Background cloud master refresh error:', err);
-    });
+    // Background cloud refresh (never blocks startup UI), then check 6:00 PM IST daily auto-bhavcopy
+    loadMasterFromCloud({ isBackgroundRefresh: true, hasLocalCache })
+        .catch(err => {
+            console.warn('Background cloud master refresh error:', err);
+        })
+        .finally(() => {
+            checkDailyAutoBhavcopySchedule();
+        });
 }
+
+// -------------------------------------------------------------------------
+// Automated Daily 6:00 PM IST Bhavcopy Fetch & Auto-Upload (next to HIGH)
+// Preserves exact Master Excel column structure by reusing processFiles().
+// -------------------------------------------------------------------------
+const AUTO_BHAVCOPY_LAST_DATE_KEY = 'rf_auto_bhavcopy_last_date';
+const AUTO_BHAVCOPY_LAST_ATTEMPT_KEY = 'rf_auto_bhavcopy_last_attempt_ms';
+const AUTO_BHAVCOPY_LAST_SOURCE_KEY = 'rf_auto_bhavcopy_last_source';
+const AUTO_BHAVCOPY_RETRY_MS = 15 * 60 * 1000;
+let autoBhavcopyInFlight = false;
+let autoBhavcopyTimer = null;
+
+function getIstClockPartsForBhavcopy(nowMs = Date.now()) {
+    const parts = new Intl.DateTimeFormat('en-US', {
+        timeZone: 'Asia/Kolkata',
+        weekday: 'short',
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+        hour: '2-digit',
+        minute: '2-digit',
+        hour12: false
+    }).formatToParts(new Date(nowMs));
+    const map = {};
+    for (const p of parts) map[p.type] = p.value;
+    return {
+        weekday: map.weekday,
+        isoDate: `${map.year}-${map.month}-${map.day}`,
+        ddmmyyyy: `${map.day}-${map.month}-${map.year}`,
+        hour: Number(map.hour) % 24,
+        minute: Number(map.minute)
+    };
+}
+
+function hasMasterDateColumn(ddmmyyyy) {
+    if (!ddmmyyyy || !Array.isArray(state.masterData) || !Array.isArray(state.masterData[0])) {
+        return false;
+    }
+    const target = String(ddmmyyyy).trim();
+    return state.masterData[0].some(h => String(h || '').trim() === target);
+}
+
+async function autoFetchAndUploadBhavcopy({ isoDate = '', trigger = 'auto-6pm', silentIfAlreadyUploaded = true } = {}) {
+    if (autoBhavcopyInFlight) {
+        return { ok: false, error: 'Bhavcopy fetch is already running.' };
+    }
+    const ist = getIstClockPartsForBhavcopy();
+    const targetIso = isoDate || ist.isoDate;
+    autoBhavcopyInFlight = true;
+    try {
+        if (trigger !== 'manual') {
+            setLocalStorageItem(AUTO_BHAVCOPY_LAST_ATTEMPT_KEY, String(Date.now()));
+        }
+        const res = await fetch(`/api/bhavcopy?date=${encodeURIComponent(targetIso)}`, { cache: 'no-store' });
+        const data = await res.json();
+        if (!res.ok || !data || !data.ok || !data.csvText) {
+            return { ok: false, error: data?.error || `Bhavcopy unavailable for ${targetIso}.` };
+        }
+        const tradingDate = String(data.tradingDate || '').trim();
+        if (trigger !== 'manual' && tradingDate && hasMasterDateColumn(tradingDate)) {
+            setLocalStorageItem(AUTO_BHAVCOPY_LAST_DATE_KEY, tradingDate);
+            setLocalStorageItem(AUTO_BHAVCOPY_LAST_SOURCE_KEY, String(data.source || 'NSE/SAMCO'));
+            if (!silentIfAlreadyUploaded) {
+                log(`Bhavcopy ${tradingDate} already exists in Master Excel.`, 'info');
+            }
+            return { ok: true, skipped: true, source: data.source, tradingDate, processed: false };
+        }
+
+        const safeName = String(data.filename || `${targetIso.replace(/-/g, '')}_NSE.csv`).replace(/[^A-Za-z0-9._-]/g, '_');
+        const blob = new Blob([data.csvText], { type: 'text/csv;charset=utf-8' });
+        const fileObj = new File([blob], safeName, { type: 'text/csv' });
+
+        state.csvFiles = [fileObj];
+        state.csvFile = fileObj;
+        if (csvFilename) csvFilename.textContent = `${fileObj.name} (${data.source})`;
+        if (csvFilesize) csvFilesize.textContent = formatBytes(fileObj.size);
+        if (csvDropzone) csvDropzone.classList.add('hidden');
+        if (csvStatus) csvStatus.classList.remove('hidden');
+
+        parseCSVFile(fileObj);
+
+        const hasMaster = Boolean(state.masterData && state.masterData.length >= 2);
+        let processed = false;
+        if (hasMaster) {
+            log(`Auto-fetched ${data.source} bhavcopy (${tradingDate || targetIso}, ${data.rowCount} rows). Inserting next to HIGH...`, 'info');
+            await processFiles({
+                autoTrigger: trigger !== 'manual',
+                skipCloudIfReadOnly: true,
+                preferredDate: tradingDate
+            });
+            processed = true;
+            if (tradingDate) {
+                setLocalStorageItem(AUTO_BHAVCOPY_LAST_DATE_KEY, tradingDate);
+                setLocalStorageItem(AUTO_BHAVCOPY_LAST_SOURCE_KEY, String(data.source || 'NSE/SAMCO'));
+            }
+            if (trigger !== 'manual') {
+                showNotification(`Auto-uploaded ${data.source} Bhavcopy (${tradingDate || targetIso}) next to HIGH!`, 'success');
+            }
+        }
+        return {
+            ok: true,
+            source: data.source,
+            filename: safeName,
+            tradingDate: tradingDate || targetIso,
+            rowCount: data.rowCount,
+            processed
+        };
+    } catch (err) {
+        return { ok: false, error: err?.message || 'Failed to auto-fetch bhavcopy.' };
+    } finally {
+        autoBhavcopyInFlight = false;
+    }
+}
+
+function checkDailyAutoBhavcopySchedule() {
+    if (autoBhavcopyInFlight) return;
+    if (!state.masterData || state.masterData.length < 2) return;
+
+    const nowMs = Date.now();
+    const ist = getIstClockPartsForBhavcopy(nowMs);
+    if (ist.weekday === 'Sat' || ist.weekday === 'Sun') return;
+    if (ist.hour < 18) return; // Wait until 6:00 PM IST
+
+    const lastDate = getLocalStorageItem(AUTO_BHAVCOPY_LAST_DATE_KEY) || '';
+    if (lastDate === ist.ddmmyyyy || hasMasterDateColumn(ist.ddmmyyyy)) {
+        return;
+    }
+    const lastAttempt = Number(getLocalStorageItem(AUTO_BHAVCOPY_LAST_ATTEMPT_KEY) || 0);
+    if (lastAttempt > 0 && (nowMs - lastAttempt) < AUTO_BHAVCOPY_RETRY_MS) {
+        return;
+    }
+    autoFetchAndUploadBhavcopy({ isoDate: ist.isoDate, trigger: 'auto-6pm', silentIfAlreadyUploaded: true });
+}
+
+function initDailyAutoBhavcopyScheduler() {
+    if (autoBhavcopyTimer) return;
+    // Check immediately after local cache load (with short delay so initial paint finishes first)
+    setTimeout(checkDailyAutoBhavcopySchedule, 2500);
+    // Re-check every 60 seconds so at exactly 6:00 PM IST it automatically fetches & uploads
+    autoBhavcopyTimer = setInterval(checkDailyAutoBhavcopySchedule, 60000);
+}
+window.rfAutoFetchBhavcopy = autoFetchAndUploadBhavcopy;
 
 // Delete Master Excel Data from Firestore
 async function deleteMasterFromCloud() {
@@ -2187,12 +2165,15 @@ async function extractCsvFromZip(zipFile) {
 function showFetchStatus(msg, type, isSpinner = false) {
     const statusEl = document.getElementById('fetch-status');
     if (!statusEl) return;
-    
+
     statusEl.className = `fetch-status-bar ${type}`;
-    statusEl.innerHTML = `
-        ${isSpinner ? '<i class="fa-solid fa-spinner fa-spin"></i>' : (type === 'success' ? '<i class="fa-solid fa-circle-check"></i>' : (type === 'error' ? '<i class="fa-solid fa-triangle-exclamation"></i>' : '<i class="fa-solid fa-circle-info"></i>'))}
-        <span>${msg}</span>
-    `;
+    const icon = document.createElement('i');
+    icon.className = isSpinner
+        ? 'fa-solid fa-spinner fa-spin'
+        : (type === 'success' ? 'fa-solid fa-circle-check' : (type === 'error' ? 'fa-solid fa-triangle-exclamation' : 'fa-solid fa-circle-info'));
+    const textSpan = document.createElement('span');
+    textSpan.textContent = String(msg ?? '');
+    statusEl.replaceChildren(icon, textSpan);
     statusEl.classList.remove('hidden');
 }
 
@@ -3507,9 +3488,9 @@ function extractDateFromBhavcopy(csvData, csvKeys, filename) {
     for (const dk of dateKeys) {
         const found = csvKeys.find(k => k.toUpperCase().trim() === dk);
         if (found && csvData.length > 0) {
-            const val = String(csvData[0][found] || '').trim();
-            if (val) {
-                const normalized = normalizeDateString(val);
+            const rawVal = csvData[0][found];
+            if (rawVal !== undefined && rawVal !== null && String(rawVal).trim() !== '') {
+                const normalized = normalizeDateString(rawVal);
                 if (isValidDDMMYYYY(normalized)) {
                     return normalized;
                 }
@@ -3555,12 +3536,40 @@ function extractDateFromBhavcopy(csvData, csvKeys, filename) {
         if (isValidDDMMYYYY(candidate)) return candidate;
     }
 
+    // Check Samco / compact YYYYMMDD format: 20261231_NSE.csv
+    const matchCompactISO = filename.match(/(?:^|[^0-9])(20\d{2})(0[1-9]|1[0-2])(0[1-9]|[12]\d|3[01])(?:[^0-9]|$)/);
+    if (matchCompactISO) {
+        const candidate = `${matchCompactISO[3]}-${matchCompactISO[2]}-${matchCompactISO[1]}`;
+        if (isValidDDMMYYYY(candidate)) return candidate;
+    }
+
     return null;
 }
 
-// Normalize various date formats to DD-MM-YYYY
+// Normalize various date formats (including Excel serial numbers) to DD-MM-YYYY
 function normalizeDateString(str) {
+    if (typeof str === 'number' && Number.isFinite(str) && str > 20000 && str < 80000) {
+        const d = new Date(Math.round((str - 25569) * 86400 * 1000));
+        if (!Number.isNaN(d.getTime())) {
+            const dd = String(d.getUTCDate()).padStart(2, '0');
+            const mm = String(d.getUTCMonth() + 1).padStart(2, '0');
+            const yyyy = d.getUTCFullYear();
+            return `${dd}-${mm}-${yyyy}`;
+        }
+    }
     const clean = String(str || '').trim().split(/[T\s]/)[0];
+    if (/^\d{5}(?:\.\d+)?$/.test(clean)) {
+        const serial = Number(clean);
+        if (serial > 20000 && serial < 80000) {
+            const d = new Date(Math.round((serial - 25569) * 86400 * 1000));
+            if (!Number.isNaN(d.getTime())) {
+                const dd = String(d.getUTCDate()).padStart(2, '0');
+                const mm = String(d.getUTCMonth() + 1).padStart(2, '0');
+                const yyyy = d.getUTCFullYear();
+                return `${dd}-${mm}-${yyyy}`;
+            }
+        }
+    }
     const matchISO = clean.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/);
     if (matchISO) {
         return `${matchISO[3].padStart(2, '0')}-${matchISO[2].padStart(2, '0')}-${matchISO[1]}`;
@@ -3661,12 +3670,23 @@ function getFileDate(file) {
         return new Date(year, month, day);
     }
     
+    // 5. Check Samco / compact YYYYMMDD format: 20261231_NSE.csv
+    const matchCompactISO = filename.match(/(?:^|[^0-9])(20\d{2})(0[1-9]|1[0-2])(0[1-9]|[12]\d|3[01])(?:[^0-9]|$)/);
+    if (matchCompactISO) {
+        return new Date(parseInt(matchCompactISO[1]), parseInt(matchCompactISO[2]) - 1, parseInt(matchCompactISO[3]));
+    }
+    
     // Fallback to last modified date
     return new Date(file.lastModified || Date.now());
 }
 
 // Match and Process files
-async function processFiles() {
+async function processFiles(options = {}) {
+    const {
+        skipCloudIfReadOnly = false,
+        autoTrigger = false,
+        preferredDate = ''
+    } = (options && !(options instanceof Event)) ? options : {};
     processLogContainer.classList.remove('hidden');
     log('Data update and processing starting...', 'info');
     
@@ -3732,9 +3752,16 @@ async function processFiles() {
                 continue;
             }
             
-            // FIX: Use extractDateFromBhavcopy() to get validated DD-MM-YYYY trading date; prompt user if not found
+            // FIX: Use extractDateFromBhavcopy() to get validated DD-MM-YYYY trading date; prompt user only for manual runs
             let dateStr = extractDateFromBhavcopy(csvData, csvKeys, file.name);
+            if (!isValidDDMMYYYY(dateStr) && isValidDDMMYYYY(preferredDate)) {
+                dateStr = String(preferredDate).trim();
+            }
             if (!isValidDDMMYYYY(dateStr)) {
+                if (autoTrigger) {
+                    log(`- Skipped file ${file.name}: Could not auto-detect a valid trading date.`, 'warning');
+                    continue;
+                }
                 dateStr = await askUserForBhavcopyDate(file.name);
                 if (!isValidDDMMYYYY(dateStr)) {
                     log(`- Skipped file ${file.name}: No valid trading date confirmed.`, 'warning');
@@ -4093,8 +4120,13 @@ async function processFiles() {
         // =====================================================================
         
         saveMasterToLocalStorage();
-        await saveMasterToCloud(); // Push to Firebase Cloud Firestore!
-        log('All files processed successfully, saved locally and synced to Cloud.', 'success');
+        const canCloudSync = !skipCloudIfReadOnly || !window.RfAuthAdmin || window.RfAuthAdmin.canMutateCloud();
+        if (canCloudSync) {
+            await saveMasterToCloud(); // Push to Firebase Cloud Firestore!
+            log('All files processed successfully, saved locally and synced to Cloud.', 'success');
+        } else {
+            log('All files processed and saved locally (read-only role skipped Cloud write).', 'info');
+        }
 
         
         state.latestDateColIndex = lastInsertIndex;

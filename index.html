@@ -971,7 +971,7 @@
 
                                 <div class="demo-field">
                                     <label for="demo-lots-input">Lots (લોટ)</label>
-                                    <input type="number" id="demo-lots-input" step="1" min="1" value="10">
+                                    <input type="number" id="demo-lots-input" step="1" min="1" value="1">
                                 </div>
 
                                 <div class="demo-field">
@@ -1397,7 +1397,7 @@
                         <i class="fa-solid fa-cloud-arrow-down"></i> Auto Fetch
                     </button>
                 </div>
-                <p class="card-desc">Upload one or more daily Bhavcopy CSV files downloaded from BSE or NSE.</p>
+                <p class="card-desc">Upload one or more daily Bhavcopy CSV files downloaded from BSE or NSE. Auto-fetches from NSE/Samco daily at 6:00 PM IST.</p>
                 
                 <div class="drop-zone" id="csv-dropzone">
                     <div class="drop-zone-content">
@@ -3861,25 +3861,25 @@
                 <div class="form-group">
                     <label for="fetch-date" style="font-weight: 600; margin-bottom: 0.5rem; display: block;">Select Trading Date</label>
                     <input type="date" id="fetch-date" style="width: 100%;">
-                    <small style="color: var(--text-secondary); margin-top: 0.35rem; display: block;">Bhavcopy is typically published on trading days after 6:30 PM.</small>
+                    <small style="color: var(--text-secondary); margin-top: 0.35rem; display: block;">Auto-fetches daily at 6:00 PM IST from NSE / Samco and adds today's column next to HIGH.</small>
                 </div>
 
                 <div style="border-top: 1px solid var(--card-border); padding-top: 1.2rem; display: flex; flex-direction: column; gap: 0.5rem;">
                     <h3 style="display: flex; align-items: center; justify-content: space-between;">
-                        <span>Option A: Auto Cloud Fetch</span>
-                        <span style="font-size: 0.7rem; color: var(--danger-color);">May Block</span>
+                        <span>Option A: Auto Fetch &amp; Upload (NSE / Samco)</span>
+                        <span style="font-size: 0.7rem; color: var(--success-color); font-weight: bold;">Server Ready</span>
                     </h3>
-                    <p style="font-size: 0.8rem; color: var(--text-secondary); line-height: 1.4;">Attempts to fetch and parse the ZIP dynamically via a public proxy.</p>
-                    <button class="btn btn-primary" id="btn-cloud-fetch"><i class="fa-solid fa-cloud-arrow-down"></i> Try Cloud Fetch</button>
+                    <p style="font-size: 0.8rem; color: var(--text-secondary); line-height: 1.4;">Fetches directly from NSE or Samco via server and updates Master Excel next to HIGH automatically.</p>
+                    <button class="btn btn-primary" id="btn-cloud-fetch"><i class="fa-solid fa-cloud-arrow-down"></i> Fetch &amp; Auto Upload</button>
                 </div>
 
                 <div style="border-top: 1px solid var(--card-border); padding-top: 1.2rem; display: flex; flex-direction: column; gap: 0.5rem;">
                     <h3 style="display: flex; align-items: center; justify-content: space-between;">
-                        <span>Option B: Direct Samco Download</span>
+                        <span>Option B: Download Bhavcopy CSV</span>
                         <span style="font-size: 0.7rem; color: var(--success-color); font-weight: bold;">100% Working</span>
                     </h3>
-                    <p style="font-size: 0.8rem; color: var(--text-secondary); line-height: 1.4;">Downloads the ZIP directly using your browser's local connection.</p>
-                    <button class="btn btn-success" id="btn-direct-download"><i class="fa-solid fa-download"></i> Download Zip &amp; Drag-Drop</button>
+                    <p style="font-size: 0.8rem; color: var(--text-secondary); line-height: 1.4;">Downloads the verified CSV directly to your device and loads it into Step 2.</p>
+                    <button class="btn btn-success" id="btn-direct-download"><i class="fa-solid fa-download"></i> Download CSV &amp; Load</button>
                 </div>
                 <div id="fetch-status" class="hidden" style="margin-top: 0.5rem;"></div>
             </div>
@@ -4284,25 +4284,25 @@
     <script src="/rf-tradingview-charts.js?v=20261221a" defer></script>
     <script src="/ai-charts-engine.js?v=20261222d" defer></script>
     <script src="/ai-digital-engine.js?v=20261221u" defer></script>
-    <script src="/master-hub-engine.js?v=20261230mh26" defer></script>
+    <script src="/master-hub-engine.js?v=20261231mh31" defer></script>
     <script src="/rf-ai-charts.js?v=20261230mh26" defer></script>
     <script src="/aio-strategy-engine.js?v=20261221a" defer></script>
     <script src="/rf-all-in-one.js?v=20261230mh26" defer></script>
-    <script src="/rf-notif-hub.js?v=20261230mh26" defer></script>
+    <script src="/rf-notif-hub.js?v=20261231mh30" defer></script>
     <script src="/rf-net-health.js?v=20261214a" defer></script>
     <script src="/rf-terminal-ui.js?v=20261231mh28" defer></script>
     <script type="module" src="/rf-tanstack-grid.js"></script>
     <script src="/rf-auth-admin.js?v=20261222f" defer></script>
     <script src="/rf-push.js?v=20261222h" defer></script>
-    <script src="/demo-trading-engine.js?v=20261231demo4" defer></script>
-    <script src="/rf-demo-trading.js?v=20261231demo4" defer></script>
+    <script src="/demo-trading-engine.js?v=20261231demo5" defer></script>
+    <script src="/rf-demo-trading.js?v=20261231demo5" defer></script>
     <script src="/strike-chart-engine.js?v=20261229mh17" defer></script>
     <script src="/rf-strike-chart.js?v=20261229mh19" defer></script>
     <script src="/intraday-scalping-engine.js?v=20261229mh5" defer></script>
-    <script src="/rf-master-hub.js?v=20261231mh27" defer></script>
+    <script src="/rf-master-hub.js?v=20261231mh31" defer></script>
     <script src="/rf-intraday-engine.js?v=20261230mh26" defer></script>
     <script src="/special-equity-engine.js?v=20261228seq4" defer></script>
     <script src="/rf-special-equity.js?v=20261230mh26" defer></script>
-    <script src="/app.js?v=20261230mh26" defer></script>
+    <script src="/app.js?v=20261231bhav2" defer></script>
 </body>
 </html>
