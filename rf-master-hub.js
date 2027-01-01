@@ -1492,7 +1492,7 @@
     // Tab Navigation & Event Wiring
     // ---------------------------------------------------------------------
     function openMasterHubTab() {
-        document.body.classList.remove('samco-fullscreen-mode', 'wa-fullscreen-mode');
+        document.body.classList.remove('samco-fullscreen-mode', 'wa-fullscreen-mode', 'rf-leader-focus-mode');
         const samcoDock = document.getElementById('samco-minimized-dock');
         const samcoIframe = document.getElementById('samco-web-iframe');
         if (samcoDock && !window.__rfSamcoDockDismissed && samcoIframe && samcoIframe.getAttribute('src')) {

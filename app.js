@@ -248,10 +248,10 @@ window.onRfAuthSessionChanged = function() {
     if (state && state.portfolioLivePrices && typeof state.portfolioLivePrices.clear === 'function') {
         state.portfolioLivePrices.clear();
     }
-    if (typeof loadWatchlistFromStorage === 'function') {
+    if (document.getElementById('tab-watchlist') && typeof loadWatchlistFromStorage === 'function') {
         loadWatchlistFromStorage();
     }
-    if (typeof loadPortfolioFromCloud === 'function') {
+    if (document.getElementById('tab-portfolio') && typeof loadPortfolioFromCloud === 'function') {
         loadPortfolioFromCloud();
     }
     if (typeof renderGainersAnalysis === 'function') renderGainersAnalysis();
@@ -283,17 +283,20 @@ function startDashboardAfterLogin() {
         }
     } catch (_) {}
 
-    // Load Watchlist & Portfolio strictly for current Google UID or local device scope
-    if (typeof loadWatchlistFromStorage === 'function') {
+    // Load Watchlist & Portfolio only if those tabs exist in the DOM (removed to reduce load).
+    if (document.getElementById('tab-watchlist') && typeof loadWatchlistFromStorage === 'function') {
         loadWatchlistFromStorage();
     }
-    if (typeof loadPortfolioFromCloud === 'function') {
+    if (document.getElementById('tab-portfolio') && typeof loadPortfolioFromCloud === 'function') {
         loadPortfolioFromCloud();
     }
 
-    // Load Master File from Local Storage after painting UI, then refresh from Cloud in background
-    loadMasterOnStartup();
-    initDailyAutoBhavcopyScheduler();
+    // Legacy Master Excel File & Bhavcopy CSV upload sections were replaced by server-cached NSE Leader table.
+    // Skip cloud Master Excel download on startup when those inputs are not present to save Firebase/storage load.
+    if (document.getElementById('master-file')) {
+        loadMasterOnStartup();
+        initDailyAutoBhavcopyScheduler();
+    }
 
     // Connect real-time WebSocket stream (2x/sec push) with automatic HTTP fallback
     if (window.RfTerminalUI && typeof window.RfTerminalUI.connectMarketStream === 'function') {
@@ -343,12 +346,10 @@ function startDashboardAfterLogin() {
                         }
                     }
                 } else if (tabId === 'tab-research') {
-                    const visibleSymbols = Array.from(document.querySelectorAll('#movement-table tbody tr')).map(tr => {
-                        const symCell = tr.cells[0];
-                        return symCell ? symCell.textContent.trim().toUpperCase() : null;
-                    }).filter(Boolean);
-                    if (visibleSymbols.length > 0) {
-                        await fetchGainersLivePrices(visibleSymbols);
+                    // NSE Leader table manages its own 20s visible-tab-only live refresh to avoid hammering upstream quotes.
+                    if (window.RfLeaders && typeof window.RfLeaders.onTabOpen === 'function' && !document.getElementById('rf-ldr-tbody')?.dataset.init) {
+                        const tb = document.getElementById('rf-ldr-tbody');
+                        if (tb) tb.dataset.init = '1';
                     }
                 } else if (tabId === 'tab-results') {
                     const visibleSymbols = Array.from(document.querySelectorAll('#results-dividends-tbody .live-price-cell-results[data-symbol]'))
@@ -595,27 +596,27 @@ function initEvents() {
         appVisObserver.observe(mainApp, { attributes: true, attributeFilter: ['class'] });
     }
 
-    // Master Upload
-    masterFile.addEventListener('change', (e) => handleFileSelect(e, 'master'));
-    setupDragAndDrop(masterDropzone, 'master');
-    masterRemove.addEventListener('click', () => resetFile('master'));
+    // Master Upload (guarded — replaced by NSE Leader table in Stock Research)
+    if (masterFile) masterFile.addEventListener('change', (e) => handleFileSelect(e, 'master'));
+    if (masterDropzone) setupDragAndDrop(masterDropzone, 'master');
+    if (masterRemove) masterRemove.addEventListener('click', () => resetFile('master'));
 
-    // CSV Upload
-    csvFile.addEventListener('change', (e) => handleFileSelect(e, 'csv'));
-    setupDragAndDrop(csvDropzone, 'csv');
-    csvRemove.addEventListener('click', () => resetFile('csv'));
+    // CSV Upload (guarded)
+    if (csvFile) csvFile.addEventListener('change', (e) => handleFileSelect(e, 'csv'));
+    if (csvDropzone) setupDragAndDrop(csvDropzone, 'csv');
+    if (csvRemove) csvRemove.addEventListener('click', () => resetFile('csv'));
 
-    // Processing & Saving
-    processBtn.addEventListener('click', processFiles);
-    downloadBtn.addEventListener('click', downloadUpdatedFile);
+    // Processing & Saving (guarded)
+    if (processBtn) processBtn.addEventListener('click', processFiles);
+    if (downloadBtn) downloadBtn.addEventListener('click', downloadUpdatedFile);
 
-    // Filters (FIX: Debounced so typing in Search never drops keystrokes or freezes UI)
-    searchCompany.addEventListener('input', debouncedApplyFilters);
-    priceMin.addEventListener('input', debouncedApplyFilters);
-    priceMax.addEventListener('input', debouncedApplyFilters);
-    diffMin.addEventListener('input', debouncedApplyFilters);
-    diffMax.addEventListener('input', debouncedApplyFilters);
-    resetFiltersBtn.addEventListener('click', resetFilters);
+    // Filters (guarded)
+    if (searchCompany) searchCompany.addEventListener('input', debouncedApplyFilters);
+    if (priceMin) priceMin.addEventListener('input', debouncedApplyFilters);
+    if (priceMax) priceMax.addEventListener('input', debouncedApplyFilters);
+    if (diffMin) diffMin.addEventListener('input', debouncedApplyFilters);
+    if (diffMax) diffMax.addEventListener('input', debouncedApplyFilters);
+    if (resetFiltersBtn) resetFiltersBtn.addEventListener('click', resetFilters);
 
     const loadMoreBtn = document.getElementById('results-load-more-btn');
     const showAllBtn = document.getElementById('results-show-all-btn');
@@ -632,36 +633,40 @@ function initEvents() {
         });
     }
 
-    // Check if XLSX library loaded
-    if (typeof XLSX === 'undefined') {
+    // Check if XLSX library loaded (only warn when upload UI is present)
+    if (typeof XLSX === 'undefined' && processLogContainer && masterFile) {
         processLogContainer.classList.remove('hidden');
         log('Error: Excel reading library (SheetJS) not loaded. Please check your internet connection.', 'error');
         showNotification('Excel reading library (SheetJS) failed to load. Check internet connection.', 'error');
     }
 
-    // Results Table Row Click (Delegated)
-    resultsTable.addEventListener('click', (e) => {
-        const row = e.target.closest('tr');
-        if (row && row.parentNode.tagName === 'TBODY') {
-            const symbolCell = row.cells[state.symbolColIndex];
-            if (symbolCell) {
-                const symbol = symbolCell.textContent.trim().toUpperCase();
-                showResearchModal(symbol);
+    // Results Table Row Click (Delegated, guarded)
+    if (resultsTable) {
+        resultsTable.addEventListener('click', (e) => {
+            const row = e.target.closest('tr');
+            if (row && row.parentNode.tagName === 'TBODY') {
+                const symbolCell = row.cells[state.symbolColIndex];
+                if (symbolCell) {
+                    const symbol = symbolCell.textContent.trim().toUpperCase();
+                    showResearchModal(symbol);
+                }
             }
-        }
-    });
+        });
+    }
 
-    // Movement Table Row Click (Delegated)
-    movementTable.addEventListener('click', (e) => {
-        const row = e.target.closest('tr');
-        if (row && row.parentNode.tagName === 'TBODY') {
-            const symbolCell = row.cells[0]; // Symbol is first column in gainers
-            if (symbolCell) {
-                const symbol = symbolCell.textContent.trim().toUpperCase();
-                showResearchModal(symbol);
+    // Movement Table Row Click (Delegated, guarded)
+    if (movementTable) {
+        movementTable.addEventListener('click', (e) => {
+            const row = e.target.closest('tr');
+            if (row && row.parentNode.tagName === 'TBODY') {
+                const symbolCell = row.cells[0]; // Symbol is first column in gainers
+                if (symbolCell) {
+                    const symbol = symbolCell.textContent.trim().toUpperCase();
+                    showResearchModal(symbol);
+                }
             }
-        }
-    });
+        });
+    }
 
     // Close Modal Button Click
     document.getElementById('modal-close-btn').addEventListener('click', () => {
@@ -774,6 +779,7 @@ function initEvents() {
         if (!keepWaFullscreen) {
             document.body.classList.remove('wa-fullscreen-mode');
         }
+        document.body.classList.remove('rf-leader-focus-mode');
         [notificationMsgTabContent, otherEquitiesTabContent, overviewTabContent, researchTabContent, portfolioTabContent, resultsTabContent, watchlistTabContent, morningPicksTabContent, adviceTabContent, volPromoterTabContent, circuitsTabContent, globalIndicesTabContent, intradayTabContent, masterPieceTabContent, callPutTabContent, optionChainTabContent, optionTipsTabContent, candleChartTabContent, aiChartsTabContent, aiDigitalTabContent, aiDigitalListTabContent, samcoWebTabContent, whatsappWebTabContent, adminTabContent]
             .forEach(el => el && el.classList.add('hidden'));
         [tabNotificationMsg, tabOtherEquities, tabOverview, tabResearch, tabPortfolio, tabResults, tabWatchlist, tabMorning, tabAdvice, tabVolPromoter, tabCircuits, tabGlobalIndices, tabIntraday, tabMasterPiece, tabCallPut, tabOptionChain, tabOptionTips, tabCandleChart, tabAiCharts, tabAiDigital, tabAiDigitalList, tabSamcoWeb, tabWhatsappWeb, tabAdmin]
@@ -841,9 +847,13 @@ function initEvents() {
         tabResearch.addEventListener('click', () => {
             lastNonSamcoTabBtn = tabResearch;
             hideAllTabs();
+            document.body.classList.add('rf-leader-focus-mode');
             tabResearch.classList.add('active');
             researchTabContent.classList.remove('hidden');
             window.RfTerminalUI?.updateActiveWorkspaceTitle();
+            if (window.RfLeaders && typeof window.RfLeaders.onTabOpen === 'function') {
+                window.RfLeaders.onTabOpen();
+            }
         });
     }
 

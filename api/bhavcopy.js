@@ -60,11 +60,11 @@ export function sanitizeCsvFilename(rawName, fallback = 'bhavcopy_NSE.csv') {
   return cleaned.slice(0, 120);
 }
 
-export function extractFirstCsvFromZip(buf) {
+export function extractAllCsvsFromZip(buf, { maxZipBytes = 15 * 1024 * 1024, maxEntryBytes = MAX_CSV_BYTES, maxTotalBytes = 60 * 1024 * 1024 } = {}) {
   if (!Buffer.isBuffer(buf) || buf.length < 22) {
     throw new Error('Archive is empty or truncated');
   }
-  if (buf.length > MAX_ZIP_BYTES) {
+  if (buf.length > maxZipBytes) {
     throw new Error('Archive exceeds maximum allowed size');
   }
   let eocdOffset = -1;
@@ -84,6 +84,8 @@ export function extractFirstCsvFromZip(buf) {
     throw new Error('ZIP archive contains no entries');
   }
 
+  const files = [];
+  let totalUncomp = 0;
   let pos = cdOffset;
   for (let i = 0; i < totalEntries; i++) {
     if (pos + 46 > buf.length || buf.readUInt32LE(pos) !== 0x02014b50) break;
@@ -98,7 +100,7 @@ export function extractFirstCsvFromZip(buf) {
     pos += 46 + nameLen + extraLen + commentLen;
 
     if (!name.toLowerCase().endsWith('.csv')) continue;
-    if (uncompSize > MAX_CSV_BYTES) {
+    if (uncompSize > maxEntryBytes) {
       throw new Error('CSV entry exceeds maximum allowed size');
     }
     if (localHeaderOffset + 30 > buf.length || buf.readUInt32LE(localHeaderOffset) !== 0x04034b50) {
@@ -114,20 +116,29 @@ export function extractFirstCsvFromZip(buf) {
     const csvBuf = method === 0
       ? compData
       : (method === 8
-        ? zlib.inflateRawSync(compData, { maxOutputLength: MAX_CSV_BYTES })
+        ? zlib.inflateRawSync(compData, { maxOutputLength: maxEntryBytes })
         : null);
     if (!csvBuf) {
       throw new Error(`Unsupported ZIP compression method: ${method}`);
     }
-    if (csvBuf.length > MAX_CSV_BYTES) {
+    totalUncomp += csvBuf.length;
+    if (csvBuf.length > maxEntryBytes || totalUncomp > maxTotalBytes) {
       throw new Error('Decompressed CSV exceeds maximum allowed size');
     }
-    return {
+    files.push({
       filename: sanitizeCsvFilename(name),
       csvText: csvBuf.toString('utf8').replace(/^\uFEFF/, '')
-    };
+    });
   }
-  throw new Error('No CSV file found inside ZIP archive');
+  if (files.length === 0) {
+    throw new Error('No CSV file found inside ZIP archive');
+  }
+  return files;
+}
+
+export function extractFirstCsvFromZip(buf) {
+  const files = extractAllCsvsFromZip(buf, { maxZipBytes: MAX_ZIP_BYTES, maxEntryBytes: MAX_CSV_BYTES, maxTotalBytes: MAX_CSV_BYTES });
+  return files[0];
 }
 
 function normalizeDateToDdMmYyyy(rawVal) {

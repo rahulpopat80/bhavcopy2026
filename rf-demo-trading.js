@@ -1106,6 +1106,7 @@
     // Tab Switching & DOM Event Wiring
     // ---------------------------------------------------------------------
     function openDemoTradingTab() {
+        document.body.classList.remove('rf-leader-focus-mode', 'samco-fullscreen-mode', 'wa-fullscreen-mode');
         document.querySelectorAll('.nav-btn').forEach(b => b.classList.remove('active'));
         document.getElementById('tab-demo-trading')?.classList.add('active');
 

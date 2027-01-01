@@ -38,7 +38,7 @@
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
     <meta name="apple-mobile-web-app-title" content="RahulFinance">
     <!-- Stylesheet -->
-    <link rel="stylesheet" href="/style.css?v=20270101uni3">
+    <link rel="stylesheet" href="/style.css?v=20270101ldr3">
     <!-- Import Map for @tanstack/table-core v9 ESM -->
     <script type="importmap">
     {
@@ -203,6 +203,10 @@
                         <i data-lucide="table-properties" class="rf-icon"></i>
                         <span data-i18n="nav_option_chain">Option Chain</span>
                     </button>
+                    <button class="nav-btn" id="tab-research" data-workspace-title="Stock Research — Leader">
+                        <i data-lucide="trophy" class="rf-icon"></i>
+                        <span data-i18n="nav_research">Stock Research</span>
+                    </button>
                     <button class="nav-btn" id="tab-demo-trading" data-workspace-title="Demo Trading — Live Positions">
                         <i data-lucide="wallet" class="rf-icon demo-nav-icon"></i>
                         <span>Demo Trading</span>
@@ -210,54 +214,10 @@
                 </div>
 
                 <div class="nav-group">
-                    <span class="nav-group-label" data-i18n="nav_group_portfolio">Portfolio &amp; Research</span>
-                    <button class="nav-btn" id="tab-portfolio" data-workspace-title="My Portfolio" data-i18n-workspace-title="ws_portfolio">
-                        <i data-lucide="briefcase" class="rf-icon"></i>
-                        <span data-i18n="nav_portfolio">My Portfolio</span>
-                    </button>
-                    <button class="nav-btn" id="tab-watchlist" data-workspace-title="Watchlist" data-i18n-workspace-title="ws_watchlist">
-                        <i data-lucide="star" class="rf-icon"></i>
-                        <span data-i18n="nav_watchlist">Watchlist</span>
-                    </button>
-                    <button class="nav-btn" id="tab-research" data-workspace-title="Stock Research" data-i18n-workspace-title="ws_research">
-                        <i data-lucide="file-spreadsheet" class="rf-icon"></i>
-                        <span data-i18n="nav_research">Stock Research</span>
-                    </button>
-                    <button class="nav-btn" id="tab-morning-picks" data-workspace-title="Morning Buy Picks" data-i18n-workspace-title="ws_morning_picks">
-                        <i data-lucide="sunrise" class="rf-icon"></i>
-                        <span data-i18n="nav_morning_picks">Morning Picks</span>
-                    </button>
-                    <button class="nav-btn" id="tab-investor-advice" data-workspace-title="Super Investor Advice" data-i18n-workspace-title="ws_investor_advice">
-                        <i data-lucide="lightbulb" class="rf-icon"></i>
-                        <span data-i18n="nav_investor_advice">Investor Advice</span>
-                    </button>
-                </div>
-
-                <div class="nav-group">
-                    <span class="nav-group-label" data-i18n="nav_group_scanners">Scanners &amp; Markets</span>
-                    <button class="nav-btn" id="tab-volume-promoter" data-workspace-title="Vol &amp; Promoter" data-i18n-workspace-title="ws_vol_promoter">
-                        <i data-lucide="flame" class="rf-icon"></i>
-                        <span data-i18n="nav_vol_promoter">Vol &amp; Promoter</span>
-                    </button>
-                    <button class="nav-btn" id="tab-circuits" data-workspace-title="Circuits Scanner" data-i18n-workspace-title="ws_circuits">
-                        <i data-lucide="activity" class="rf-icon"></i>
-                        <span data-i18n="nav_circuits">Circuits</span>
-                    </button>
-                    <button class="nav-btn" id="tab-intraday" data-workspace-title="Intraday Scanner" data-i18n-workspace-title="ws_intraday">
-                        <i data-lucide="gauge" class="rf-icon"></i>
-                        <span data-i18n="nav_intraday">Intraday</span>
-                    </button>
-                    <button class="nav-btn" id="tab-master-piece" data-workspace-title="MASTER PIECE (Top 5)" data-i18n-workspace-title="ws_master_piece">
-                        <i data-lucide="gem" class="rf-icon"></i>
-                        <span data-i18n="nav_master_piece">MASTER PIECE</span>
-                    </button>
+                    <span class="nav-group-label" data-i18n="nav_group_scanners">Markets</span>
                     <button class="nav-btn" id="tab-global-indices" data-workspace-title="Global Indices" data-i18n-workspace-title="ws_global_indices">
                         <i data-lucide="globe" class="rf-icon"></i>
                         <span data-i18n="nav_global_indices">Global Indices</span>
-                    </button>
-                    <button class="nav-btn" id="tab-results" data-workspace-title="Results &amp; Dividends" data-i18n-workspace-title="ws_results">
-                        <i data-lucide="calendar-days" class="rf-icon"></i>
-                        <span data-i18n="nav_results">Results &amp; Dividends</span>
                     </button>
                 </div>
 
@@ -1159,689 +1119,91 @@
                     </div>
                 </div>
 
-        <!-- Tab 1: Stock Research Content -->
+        <!-- Tab 1: Stock Research — NSE EQ Leader (લીડર) Content (Compact Minimal-Scroll Layout) -->
         <div id="research-tab-content" class="hidden">
-            <!-- Step 1 & 2: File Uploads -->
-            <main class="dashboard-grid">
-            <!-- Upload Card 1: Master Excel File -->
-            <div class="card upload-card" id="master-card">
-                <div class="card-header">
-                    <span class="step-badge">Step 1</span>
-                    <h2>Master Excel File</h2>
-                </div>
-                <p class="card-desc">Upload your Master Excel file containing company symbols. This file will be saved in browser storage.</p>
-                
-                <div class="drop-zone" id="master-dropzone">
-                    <div class="drop-zone-content">
-                        <i class="fa-regular fa-file-excel drop-icon"></i>
-                        <p class="drop-text">Drag &amp; drop Master file here or <span>Browse</span></p>
-                        <p class="file-limit">Max size: 25MB</p>
+            <section class="rf-ldr-shell">
+                <div class="rf-ldr-topbar" id="rf-ldr-topbar">
+                    <div class="rf-ldr-brand">
+                        <span class="rf-ldr-icon"><i class="fa-solid fa-trophy" aria-hidden="true"></i></span>
+                        <h2 class="rf-ldr-title">NSE Leader <span class="rf-ldr-title-gu">(લીડર)</span></h2>
+                        <span id="rf-ldr-meta-badge" class="rf-ldr-status-pill">Loading...</span>
                     </div>
-                    <input type="file" id="master-file" accept=".xlsx, .xls" class="file-input">
-                </div>
 
-                <div class="file-status hidden" id="master-status">
-                    <div class="file-info">
-                        <i class="fa-solid fa-circle-check success-icon" id="master-status-icon"></i>
-                        <div class="file-details">
-                            <span class="file-name" id="master-filename">Master.xlsx</span>
-                            <span class="file-size" id="master-filesize">2.4 MB</span>
-                            <span class="storage-badge" id="master-storage-status">Saved in Storage</span>
+                    <div class="rf-ldr-tabs" id="rf-ldr-tabs" role="tablist" aria-label="Leader Timeframes">
+                        <button type="button" class="rf-ldr-tab active" data-ldr-tab="1d" role="tab" aria-selected="true">
+                            <span>1D</span>
+                            <span class="rf-ldr-tab-cnt" id="rf-ldr-cnt-1d">0</span>
+                        </button>
+                        <button type="button" class="rf-ldr-tab" data-ldr-tab="2d" role="tab" aria-selected="false">
+                            <span>2D</span>
+                            <span class="rf-ldr-tab-cnt" id="rf-ldr-cnt-2d">0</span>
+                        </button>
+                        <button type="button" class="rf-ldr-tab" data-ldr-tab="3d" role="tab" aria-selected="false">
+                            <span>3D</span>
+                            <span class="rf-ldr-tab-cnt" id="rf-ldr-cnt-3d">0</span>
+                        </button>
+                        <button type="button" class="rf-ldr-tab" data-ldr-tab="5d" role="tab" aria-selected="false">
+                            <span>5D</span>
+                            <span class="rf-ldr-tab-cnt" id="rf-ldr-cnt-5d">0</span>
+                        </button>
+                        <button type="button" class="rf-ldr-tab" data-ldr-tab="30d" role="tab" aria-selected="false">
+                            <span>30D</span>
+                            <span class="rf-ldr-tab-cnt" id="rf-ldr-cnt-30d">0</span>
+                        </button>
+                        <button type="button" class="rf-ldr-tab is-common" data-ldr-tab="common" role="tab" aria-selected="false">
+                            <i class="fa-solid fa-layer-group" aria-hidden="true"></i>
+                            <span>Common</span>
+                            <span class="rf-ldr-tab-cnt" id="rf-ldr-cnt-common">0</span>
+                        </button>
+                    </div>
+
+                    <div class="rf-ldr-actions">
+                        <div class="rf-ldr-search-wrap">
+                            <i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i>
+                            <input type="text" id="rf-ldr-search" placeholder="Search symbol..." autocomplete="off" spellcheck="false">
                         </div>
-                    </div>
-                    <button class="remove-btn" id="master-remove" title="Remove Master File from storage"><i class="fa-solid fa-trash"></i></button>
-                </div>
-
-                <div class="data-preview hidden" id="master-preview-container">
-                    <h3>Master File Data (Preview - EQ Series)</h3>
-                    <div class="table-wrapper">
-                        <table id="master-table">
-                            <thead></thead>
-                            <tbody></tbody>
-                        </table>
-                    </div>
-                    <div class="row-count" id="master-row-count">Total Rows: 0</div>
-                </div>
-            </div>
-
-            <!-- Upload Card 2: Daily Bhavcopy CSV -->
-            <div class="card upload-card" id="csv-card">
-                <div class="card-header" style="display: flex; align-items: center; justify-content: space-between; width: 100%;">
-                    <div style="display: flex; align-items: center; gap: 0.5rem;">
-                        <span class="step-badge">Step 2</span>
-                        <h2>Daily Bhavcopy (CSV)</h2>
-                    </div>
-                    <button class="btn btn-secondary" id="btn-auto-fetch-trigger" style="padding: 0.35rem 0.65rem; font-size: 0.75rem; font-weight: 600; border-radius: 6px; border: 1px solid var(--accent-color); cursor: pointer; display: flex; align-items: center; gap: 0.3rem;">
-                        <i class="fa-solid fa-cloud-arrow-down"></i> Auto Fetch
-                    </button>
-                </div>
-                <p class="card-desc">Upload one or more daily Bhavcopy CSV files downloaded from BSE or NSE. Auto-fetches from NSE/Samco daily at 6:00 PM IST.</p>
-                
-                <div class="drop-zone" id="csv-dropzone">
-                    <div class="drop-zone-content">
-                        <i class="fa-solid fa-file-csv drop-icon"></i>
-                        <p class="drop-text">Drag &amp; drop CSV files here or <span>Browse</span></p>
-                        <p class="file-limit">Max size: 25MB per file</p>
-                    </div>
-                    <input type="file" id="csv-file" accept=".csv" class="file-input" multiple>
-                </div>
-
-                <div class="file-status hidden" id="csv-status">
-                    <div class="file-info">
-                        <i class="fa-solid fa-circle-check success-icon"></i>
-                        <div class="file-details">
-                            <span class="file-name" id="csv-filename">Bhavcopy.csv</span>
-                            <span class="file-size" id="csv-filesize">1.8 MB</span>
-                        </div>
-                    </div>
-                    <button class="remove-btn" id="csv-remove" title="Remove uploaded CSV files"><i class="fa-solid fa-trash"></i></button>
-                </div>
-
-                <div class="data-preview hidden" id="csv-preview-container">
-                    <h3>Bhavcopy File Data (Sample Preview - EQ Series)</h3>
-                    <div class="table-wrapper">
-                        <table id="csv-table">
-                            <thead></thead>
-                            <tbody></tbody>
-                        </table>
-                    </div>
-                    <div class="row-count" id="csv-row-count">Total Rows: 0</div>
-                </div>
-            </div>
-        </main>
-
-        <!-- Actions Section -->
-        <section class="actions-section">
-            <div class="card actions-card">
-                <h2>Data Processing &amp; Updates</h2>
-                <p>After uploading both files, click the button below to update the Master file with CLOSE prices and compute differences (DIFF = CLOSE - PREVCLOSE) dynamically.</p>
-                
-                <div class="actions-btn-group">
-                    <button class="btn btn-primary" id="process-btn" disabled>
-                        <i class="fa-solid fa-arrows-rotate"></i> Process Data
-                    </button>
-                    <button class="btn btn-success" id="download-btn" disabled>
-                        <i class="fa-solid fa-file-arrow-download"></i> Download Updated Master
-                    </button>
-                    <button class="btn btn-danger" id="clear-storage-btn" style="margin-left: auto;">
-                        <i class="fa-solid fa-circle-xmark"></i> Clear Local Storage
-                    </button>
-                </div>
-
-                <div class="process-log hidden" id="process-log-container">
-                    <h3>Processing Log Messages</h3>
-                    <div class="log-console" id="log-console"></div>
-                </div>
-            </div>
-        </section>
-
-        <!-- Interactive Research & Search Filters -->
-        <section class="research-section hidden" id="research-section">
-            <div class="card filters-card">
-                <div class="filters-header">
-                    <i class="fa-solid fa-sliders filter-icon"></i>
-                    <h2>Search Filters &amp; Advanced Research</h2>
-                </div>
-                <p class="card-desc">Filter processed stock list by symbol, closing price range, or net difference values.</p>
-
-                <div class="filters-grid">
-                    <div class="filter-group">
-                        <label for="search-company"><i class="fa-solid fa-search"></i> Company Symbol (SYMBOL)</label>
-                        <input type="text" id="search-company" placeholder="e.g. RELIANCE">
-                    </div>
-                    <div class="filter-group">
-                        <label><i class="fa-solid fa-indian-rupee-sign"></i> Latest Price Range</label>
-                        <div class="range-inputs">
-                            <input type="number" id="price-min" placeholder="Min Price">
-                            <span class="range-separator">to</span>
-                            <input type="number" id="price-max" placeholder="Max Price">
-                        </div>
-                    </div>
-                    <div class="filter-group" id="diff-filter-group">
-                        <label><i class="fa-solid fa-arrows-left-right"></i> Net Change (DIFF) Range</label>
-                        <div class="range-inputs">
-                            <input type="number" id="diff-min" step="0.01" placeholder="Min Change">
-                            <span class="range-separator">to</span>
-                            <input type="number" id="diff-max" step="0.01" placeholder="Max Change">
-                        </div>
-                    </div>
-                </div>
-                <div class="filter-actions">
-                    <button class="btn btn-secondary" id="reset-filters-btn">
-                        <i class="fa-solid fa-rotate-left"></i> Reset Filters
-                    </button>
-                </div>
-            </div>
-
-            <div class="results-grid">
-                <div class="card results-table-card">
-                    <div class="results-table-header">
-                        <h2>Updated Master File Data (All EQ Series Companies)</h2>
-                        <span class="results-badge" id="results-count">Found Stocks: 0 / 0</span>
-                    </div>
-                    <div class="table-wrapper results-table-wrapper">
-                        <table id="results-table">
-                            <thead></thead>
-                            <tbody></tbody>
-                        </table>
-                    </div>
-                    <div id="results-pagination-bar" class="hidden" style="display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:0.5rem; margin-top:0.65rem; padding-top:0.55rem; border-top:1px solid var(--card-border);">
-                        <span id="results-showing-info" style="font-size:0.78rem; color:var(--text-secondary);"></span>
-                        <div style="display:flex; gap:0.5rem;">
-                            <button type="button" class="btn btn-secondary" id="results-load-more-btn" style="font-size:0.78rem; padding:0.35rem 0.75rem;">Show More (+100)</button>
-                            <button type="button" class="btn btn-secondary" id="results-show-all-btn" style="font-size:0.78rem; padding:0.35rem 0.75rem;">Show All</button>
-                        </div>
+                        <button type="button" id="rf-ldr-refresh-btn" class="rf-ldr-refresh-btn" title="Refresh Live Prices &amp; Bhavcopy">
+                            <i class="fa-solid fa-arrows-rotate" aria-hidden="true"></i>
+                            <span>Live</span>
+                        </button>
                     </div>
                 </div>
 
-                <div class="movement-column-wrapper">
-                    <div class="card segment-analyzer-card" id="segment-analyzer-card" style="display: none; margin-bottom: 1.25rem;">
-                        <div class="movement-header" style="margin-bottom: 0.5rem;">
-                            <i class="fa-solid fa-chart-pie movement-icon" style="color: var(--accent-color);"></i>
-                            <h2 style="font-size: 1.1rem;">સેગમેન્ટ પર્ફોર્મન્સ (Large, Mid &amp; Small Cap)</h2>
-                        </div>
-                        <p class="card-desc" style="margin-bottom: 1rem;">આજે ક્યો સેગમેન્ટ (લાર્જકેપ, મિડકેપ કે સ્મોલકેપ) બજારમાં વધુ મજબૂત છે તેનું રીઅલ-ટાઇમ વિશ્લેષણ.</p>
-                        
-                        <div style="display: flex; flex-direction: column; gap: 0.75rem;">
-                            <div class="segment-row" id="seg-large">
-                                <div style="display: flex; align-items: center; gap: 0.5rem;">
-                                    <span class="badge" style="color: #3b82f6; font-size: 0.72rem; font-weight: 700;">LARGE CAP</span>
-                                    <span style="font-weight: 600; font-size: 0.88rem;">NIFTY 100</span>
-                                </div>
-                                <div style="text-align: right;">
-                                    <div id="seg-large-val" style="font-weight: 700; font-size: 0.95rem;">—</div>
-                                    <div id="seg-large-chg" style="font-size: 0.78rem; font-weight: 600; color: var(--text-secondary);">-</div>
-                                </div>
-                            </div>
-                            <div class="segment-row" id="seg-mid">
-                                <div style="display: flex; align-items: center; gap: 0.5rem;">
-                                    <span class="badge" style="color: #a855f7; font-size: 0.72rem; font-weight: 700;">MID CAP</span>
-                                    <span style="font-weight: 600; font-size: 0.88rem;">NIFTY MID 100</span>
-                                </div>
-                                <div style="text-align: right;">
-                                    <div id="seg-mid-val" style="font-weight: 700; font-size: 0.95rem;">—</div>
-                                    <div id="seg-mid-chg" style="font-size: 0.78rem; font-weight: 600; color: var(--text-secondary);">-</div>
-                                </div>
-                            </div>
-                            <div class="segment-row" id="seg-small">
-                                <div style="display: flex; align-items: center; gap: 0.5rem;">
-                                    <span class="badge" style="color: #ec4899; font-size: 0.72rem; font-weight: 700;">SMALL CAP</span>
-                                    <span style="font-weight: 600; font-size: 0.88rem;">NIFTY SMALL 100</span>
-                                </div>
-                                <div style="text-align: right;">
-                                    <div id="seg-small-val" style="font-weight: 700; font-size: 0.95rem;">—</div>
-                                    <div id="seg-small-chg" style="font-size: 0.78rem; font-weight: 600; color: var(--text-secondary);">-</div>
-                                </div>
-                            </div>
-                        </div>
+                <div class="rf-ldr-spotlight" id="rf-ldr-spotlight" aria-label="Top Leaders Spotlight"></div>
 
-                        <div id="segment-leader-container" style="margin-top: 1rem; padding: 0.65rem 0.85rem; background: rgba(16,185,129,0.08); border: 1px solid rgba(16,185,129,0.25); border-radius: 8px; display: flex; align-items: center; justify-content: space-between; font-size: 0.85rem;">
-                            <span style="color: var(--text-secondary); font-weight: 500;">સૌથી મજબૂત સેગમેન્ટ:</span>
-                            <span id="segment-leader-badge" style="font-weight: 700; color: #10b981; text-transform: uppercase;">—</span>
-                        </div>
-                    </div>
-
-                    <div class="card top-performer-card hidden" id="top-performer-card">
-                        <div class="performer-header">
-                            <i class="fa-solid fa-trophy gold-trophy"></i>
-                            <h2>30-Day Leader</h2>
-                        </div>
-                        <div class="performer-body">
-                            <div class="performer-symbol" id="performer-symbol">-</div>
-                            <div class="performer-stats">
-                                <div>Latest Price: <span id="performer-today-price">₹0.00</span></div>
-                                <div>Old Price (30d): <span id="performer-old-price">₹0.00</span></div>
-                                <div>Net Gain: <span id="performer-gain-val" style="color:var(--success-color); font-weight:bold;">+₹0.00</span></div>
-                                <div>Gain Percentage: <span id="performer-gain-pct" class="volatility-pct">+0.00%</span></div>
-                            </div>
-                        </div>
-                    </div>
-
-                    <div class="card movement-card">
-                        <div class="movement-header">
-                            <i class="fa-solid fa-chart-line movement-icon"></i>
-                            <h2 id="gainer-card-title">Top 50 Gainers (5 Days)</h2>
-                            <div class="gainer-toggle-group">
-                                <button class="toggle-btn" id="gainer-toggle-1">1-Day</button>
-                                <button class="toggle-btn" id="gainer-toggle-2">2-Day</button>
-                                <button class="toggle-btn" id="gainer-toggle-3">3-Day</button>
-                                <button class="toggle-btn active" id="gainer-toggle-5">5-Day</button>
-                                <button class="toggle-btn" id="gainer-toggle-30">30-Day</button>
-                                <button class="toggle-btn" id="gainer-toggle-common" style="border-color: var(--success-color); color: var(--success-color);"><i class="fa-solid fa-arrows-spin"></i> Common</button>
-                            </div>
-                        </div>
-                        <p class="card-desc" id="gainer-card-desc">Companies showing the highest net positive close-to-close change over the last 5 active trading days.</p>
-                        <div class="table-wrapper movement-table-wrapper">
-                            <table id="movement-table">
-                                <thead>
-                                    <tr>
-                                        <th>Symbol</th>
-                                        <th id="gainer-table-old-price-header">Price (5d)</th>
-                                        <th>Latest Price</th>
-                                        <th>Live Price</th>
-                                        <th>Net Gain (₹)</th>
-                                        <th>Gain (%)</th>
-                                        <th style="text-align:center;">Watchlist</th>
-                                    </tr>
-                                </thead>
-                                <tbody></tbody>
-                            </table>
-                        </div>
-                    </div>
-                </div>
-            </div>
-        </section>
-        </div>
-
-        <!-- Tab 2: My Portfolio Content -->
-        <div id="portfolio-tab-content" class="hidden">
-            <div class="portfolio-summary-grid">
-                <div class="card summary-card">
-                    <span class="summary-label">Total Invested</span>
-                    <span class="summary-value" id="portfolio-total-invested">₹0.00</span>
-                </div>
-                <div class="card summary-card">
-                    <span class="summary-label">Total Realized / Live P&amp;L</span>
-                    <span class="summary-value" id="portfolio-total-profit">₹0.00</span>
-                </div>
-                <div class="card summary-card">
-                    <span class="summary-label">Active Holdings</span>
-                    <span class="summary-value" id="portfolio-active-holdings">0</span>
-                </div>
-                <div class="card summary-card">
-                    <span class="summary-label">Sold Holdings</span>
-                    <span class="summary-value" id="portfolio-sold-holdings">0</span>
-                </div>
-            </div>
-
-            <!-- Apache ECharts Portfolio Analytics Row -->
-            <div class="port-analytics-grid">
-                <div class="card port-chart-card">
-                    <div class="ov-panel-head">
-                        <h3>Holdings Allocation</h3>
-                        <span class="ov-panel-meta">Top Active Positions</span>
-                    </div>
-                    <div id="port-echarts-allocation" class="port-echarts-box"></div>
-                </div>
-                <div class="card port-chart-card">
-                    <div class="ov-panel-head">
-                        <h3>Symbol Profit &amp; Loss</h3>
-                        <span class="ov-panel-meta">Net ₹ Performance</span>
-                    </div>
-                    <div id="port-echarts-pnl" class="port-echarts-box"></div>
-                </div>
-            </div>
-
-            <div class="portfolio-grid">
-                <div class="card portfolio-form-card">
-                    <div class="card-header">
-                        <h2>Add/Edit Share Transaction</h2>
-                    </div>
-                    <form id="portfolio-form">
-                        <input type="hidden" id="portfolio-edit-id">
-                        
-                        <div class="form-row">
-                            <div class="form-group">
-                                <label for="port-company"><i class="fa-solid fa-search"></i> Company Name / Symbol</label>
-                                <input type="text" id="port-company" list="company-suggestions" placeholder="e.g. RELIANCE" required>
-                                <datalist id="company-suggestions"></datalist>
-                            </div>
-                            <div class="form-group">
-                                <label for="port-buy-date"><i class="fa-regular fa-calendar"></i> Buy Date</label>
-                                <input type="date" id="port-buy-date" required>
-                            </div>
-                        </div>
-
-                        <div class="form-row">
-                            <div class="form-group">
-                                <label for="port-qty"><i class="fa-solid fa-calculator"></i> Quantity</label>
-                                <input type="number" id="port-qty" min="1" placeholder="e.g. 10" required>
-                            </div>
-                            <div class="form-group">
-                                <label for="port-buy-rate"><i class="fa-solid fa-indian-rupee-sign"></i> Buy Rate</label>
-                                <input type="number" id="port-buy-rate" step="0.01" min="0.01" placeholder="e.g. 2400" required>
-                            </div>
-                        </div>
-
-                        <div class="form-row optional-row">
-                            <div class="form-group">
-                                <label for="port-sell-date"><i class="fa-regular fa-calendar-check"></i> Sell Date (Optional)</label>
-                                <input type="date" id="port-sell-date">
-                            </div>
-                            <div class="form-group">
-                                <label for="port-sell-rate"><i class="fa-solid fa-indian-rupee-sign"></i> Sell Rate (Optional)</label>
-                                <input type="number" id="port-sell-rate" step="0.01" min="0.01" placeholder="e.g. 2600">
-                            </div>
-                        </div>
-
-                        <div class="form-calculations">
-                            <div class="calc-box">
-                                <span class="calc-label">Buy Amount</span>
-                                <span class="calc-value" id="calc-buy-amount">₹0.00</span>
-                            </div>
-                            <div class="calc-box">
-                                <span class="calc-label">Sell Amount</span>
-                                <span class="calc-value" id="calc-sell-amount">₹0.00</span>
-                            </div>
-                            <div class="calc-box">
-                                <span class="calc-label">Profit/Loss</span>
-                                <span class="calc-value" id="calc-profit-amount">₹0.00</span>
-                            </div>
-                            <div class="calc-box">
-                                <span class="calc-label">Profit Ratio (%)</span>
-                                <span class="calc-value" id="calc-profit-ratio">0.00%</span>
-                            </div>
-                            <div class="calc-box">
-                                <span class="calc-label">Days Held</span>
-                                <span class="calc-value" id="calc-days">0 Days</span>
-                            </div>
-                        </div>
-
-                        <div class="form-actions">
-                            <button type="submit" class="btn btn-primary" id="port-submit-btn">
-                                <i class="fa-solid fa-plus"></i> Add Transaction
-                            </button>
-                            <button type="button" class="btn btn-secondary hidden" id="port-cancel-btn">
-                                Cancel Edit
-                            </button>
-                        </div>
-                    </form>
-                </div>
-
-                <div class="card portfolio-list-card">
-                    <div class="portfolio-list-header" style="flex-wrap: wrap; gap: 0.5rem; align-items: center;">
-                        <h2>Logged Transactions</h2>
-                        <div class="port-filter-seg" id="port-status-filter-group">
-                            <button type="button" class="port-filter-btn active" data-port-filter="ALL">All</button>
-                            <button type="button" class="port-filter-btn" data-port-filter="ACTIVE">Active</button>
-                            <button type="button" class="port-filter-btn" data-port-filter="SOLD">Sold</button>
-                        </div>
-                        <input type="text" id="portfolio-search-input" placeholder="Search Symbol..." oninput="renderPortfolioTable()" style="margin-left: auto; width: 180px;">
-                        <span class="results-badge" id="portfolio-count">Active Holdings: 0</span>
-                    </div>
-                    
-                    <div class="table-wrapper portfolio-table-wrapper">
-                        <table id="portfolio-table">
-                            <thead>
+                <div class="mh-table-card rf-ldr-table-card">
+                    <div class="mh-table-scroll rf-ldr-table-scroll">
+                        <table id="rf-leader-table" class="rf-ldr-tbl">
+                            <thead id="rf-ldr-thead"></thead>
+                            <tbody id="rf-ldr-tbody">
                                 <tr>
-                                    <th>Company</th>
-                                    <th>Buy Date</th>
-                                    <th>Qty</th>
-                                    <th>Buy Rate</th>
-                                    <th>Buy Amt</th>
-                                    <th>Sell Date</th>
-                                    <th>Sell Rate</th>
-                                    <th>Sell Amt</th>
-                                    <th>Live Price</th>
-                                    <th>Profit/Loss</th>
-                                    <th>Days</th>
-                                    <th>Ratio</th>
-                                    <th>Actions</th>
-                                </tr>
-                            </thead>
-                            <tbody>
-                                <tr>
-                                    <td colspan="13" style="text-align:center; padding: 2rem; color: var(--text-secondary);">
-                                        Select My Portfolio to view transactions.
+                                    <td class="rf-ldr-empty" colspan="10">
+                                        <i class="fa-solid fa-spinner fa-spin" aria-hidden="true"></i> Loading NSE EQ Leader data...
                                     </td>
                                 </tr>
                             </tbody>
-                            <tfoot></tfoot>
                         </table>
                     </div>
-                </div>
-            </div>
-        </div>
-        
-        <!-- Tab: Morning Picks -->
-        <div id="morning-picks-tab-content" class="hidden">
-            <div class="card" style="margin-bottom:0;">
-                <div class="movement-header" style="margin-bottom:0.75rem; flex-wrap:wrap; gap:0.5rem;">
-                    <i class="fa-solid fa-sun movement-icon" style="color:#f59e0b;"></i>
-                    <h2>Morning Buy Picks <span class="results-badge" id="picks-count-badge">25 Scripts</span></h2>
-                    <input type="text" id="morning-search-input" placeholder="Search Symbol..." oninput="renderMorningPicks()" style="margin-left: auto; width: 180px;">
-                    <button onclick="renderMorningPicks()" class="btn btn-primary" style="font-size:0.78rem;padding:0.4rem 0.9rem;">
-                        <i class="fa-solid fa-rotate"></i> Refresh Analysis
-                    </button>
-                </div>
-                <div class="info-callout">
-                    <i class="fa-solid fa-circle-info" style="color:#f59e0b;"></i>
-                    <span><strong style="color:#f59e0b;">આજ સવારે 9:30 સુધીમાં ખરીદવા લાયક Top 25 Stocks</strong> — Master File ના ડેટા આધારિત Technical Scoring (Momentum + Trend Consistency + Price Position). <strong>NOTE:</strong> આ માત્ર technical analysis છે, investment advice નથી.</span>
-                </div>
-
-                <div id="picks-empty-state" style="text-align:center;padding:2.5rem 1rem;color:var(--text-secondary);">
-                    <i class="fa-solid fa-database" style="font-size:2.2rem;opacity:0.35;display:block;margin-bottom:0.75rem;"></i>
-                    <p style="font-size:0.9rem;">Master File લોડ નથી.</p>
-                    <p style="font-size:0.8rem;margin-top:0.2rem;">Stock Research tab માં Master Excel File અને Bhavcopy ફાઇલ Upload/Process કરો.</p>
-                </div>
-
-                <div class="table-wrapper movement-table-wrapper" id="picks-table-wrapper" style="display:none;">
-                    <table id="picks-table" style="min-width:560px;">
-                        <thead>
-                            <tr>
-                                <th>Rank</th>
-                                <th>Symbol</th>
-                                <th>હાલનો લાઇવ બજારનો ભાવ</th>
-                                <th>3-Day %</th>
-                                <th>5-Day %</th>
-                                <th>Trend</th>
-                                <th>Score</th>
-                                <th>Suggestion</th>
-                                <th style="text-align:center;">ઍક્શન (Action)</th>
-                            </tr>
-                        </thead>
-                        <tbody id="picks-tbody"></tbody>
-                    </table>
-                </div>
-            </div>
-        </div>
-
-        <!-- Tab: Investor Advice -->
-        <div id="investor-advice-tab-content" class="hidden">
-            <div class="card" style="margin-bottom:0;">
-                <div class="movement-header" style="margin-bottom:0.75rem; flex-wrap:wrap; gap:0.5rem;">
-                    <i class="fa-solid fa-lightbulb movement-icon" style="color:#22c55e;"></i>
-                    <h2>Super Investor Advice <span class="results-badge" id="advice-count-badge">0 Scripts</span></h2>
-                    
-                    <div style="margin-left:auto; display:flex; gap:0.5rem; flex-wrap:wrap; align-items:center;">
-                        <input type="text" id="advice-search-input" placeholder="Search Symbol..." style="width:150px;" oninput="debouncedRenderInvestorAdvice()">
-                        <select id="advice-model-select" style="cursor:pointer;" onchange="renderInvestorAdvice()">
-                            <option value="ALL">All Models</option>
-                            <option value="BUFFETT">Warren Buffett (Value/Quality)</option>
-                            <option value="JHUNJHUNWALA">Rakesh Jhunjhunwala (Aggressive Growth)</option>
-                            <option value="KEDIA">Vijay Kedia (High Volatility/Breakout)</option>
-                        </select>
-                        <button onclick="renderInvestorAdvice()" class="btn btn-secondary" style="font-size:0.78rem; padding:0.4rem 0.8rem;">
-                            <i class="fa-solid fa-rotate-right"></i> Recalculate
-                        </button>
+                    <div class="rf-ldr-footer">
+                        <div class="rf-ldr-footer-left">
+                            <span id="rf-ldr-showing-txt" class="rf-ldr-showing-txt">Loading...</span>
+                            <span class="rf-ldr-date-info" id="rf-ldr-date-info">Fetching official NSE Bhavcopy...</span>
+                        </div>
+                        <div class="rf-ldr-limit-group" id="rf-ldr-limit-group" aria-label="Rows to display">
+                            <span class="rf-ldr-limit-lbl">Rows</span>
+                            <button type="button" class="rf-ldr-limit-btn active" data-limit="15">15</button>
+                            <button type="button" class="rf-ldr-limit-btn" data-limit="25">25</button>
+                            <button type="button" class="rf-ldr-limit-btn" data-limit="50">50</button>
+                            <button type="button" class="rf-ldr-limit-btn" data-limit="all">All</button>
+                        </div>
                     </div>
                 </div>
-                
-                <p class="card-desc" style="margin-bottom:1rem;">Apply top legendary investors' models (Buffett, Jhunjhunwala, Kedia) on all your master stocks to find the best opportunities.</p>
-
-                <div id="advice-empty-state" style="text-align:center;padding:2.5rem 1rem;color:var(--text-secondary);">
-                    <i class="fa-solid fa-file-invoice-dollar" style="font-size:2.2rem;opacity:0.35;display:block;margin-bottom:0.75rem;"></i>
-                    <p style="font-size:0.9rem;">Master File ડેટા લોડ થયેલ નથી.</p>
-                    <p style="font-size:0.8rem;margin-top:0.2rem;">સૌપ્રથમ Stock Research tab માં જઈ Master Excel File અને daily Bhavcopy ફાઇલો પ્રોસેસ કરો.</p>
-                </div>
-
-                <div class="table-wrapper movement-table-wrapper" id="advice-table-wrapper" style="display:none;">
-                    <table id="advice-table" style="min-width:700px;">
-                        <thead>
-                            <tr>
-                                <th>Symbol</th>
-                                <th>Latest Price</th>
-                                <th>Best Fit Model</th>
-                                <th style="text-align:center;">Score</th>
-                                <th>Advice Decision</th>
-                                <th>Reasoning Check</th>
-                                <th style="text-align:center;">Action</th>
-                            </tr>
-                        </thead>
-                        <tbody id="advice-tbody"></tbody>
-                    </table>
-                </div>
-            </div>
+            </section>
         </div>
 
-        <!-- Tab: Watchlist -->
-        <div id="watchlist-tab-content" class="hidden">
-            <div class="card" style="margin-bottom: 0;">
-                <div class="movement-header" style="margin-bottom: 0.75rem; flex-wrap: wrap; gap: 0.5rem;">
-                    <i class="fa-solid fa-star movement-icon" style="color: #f59e0b;"></i>
-                    <h2>My Watchlist <span class="results-badge" id="watchlist-count-badge">0 Scripts</span></h2>
-                    <input type="text" id="watchlist-search-input" placeholder="Search Symbol..." oninput="renderWatchlist()" style="width:180px; margin-left: auto;">
-                    <button onclick="clearWatchlist()" class="btn btn-secondary" style="font-size:0.78rem; padding:0.4rem 0.75rem; color: var(--danger-color); border-color: var(--danger-color);">
-                        <i class="fa-solid fa-trash"></i> Clear All
-                    </button>
-                </div>
-                <p class="card-desc" style="margin-bottom: 0.75rem;">Stocks you are tracking. Click any row to see the chart &amp; research details. Add stocks from the Top Gainers list using the ★ button.</p>
+        <!-- Removed tabs: My Portfolio, Watchlist, Morning Picks, Investor Advice -->
 
-                <div id="watchlist-empty-state" style="text-align:center; padding: 2.5rem 1rem; color: var(--text-secondary);">
-                    <i class="fa-regular fa-star" style="font-size: 2.5rem; margin-bottom: 0.75rem; display:block; opacity:0.4;"></i>
-                    <p style="font-size: 0.9rem;">તમારી Watchlist ખાલી છે.</p>
-                    <p style="font-size: 0.8rem; margin-top: 0.25rem;">Top Gainers માં ★ બટન ક્લિક કરીને Watchlist ઉમેરો.</p>
-                </div>
-
-                <div class="table-wrapper movement-table-wrapper" id="watchlist-table-wrapper" style="display:none;">
-                    <table id="watchlist-table" style="min-width: 520px;">
-                        <thead>
-                            <tr>
-                                <th>#</th>
-                                <th>Symbol</th>
-                                <th>Added Price (₹)</th>
-                                <th>Live Price</th>
-                                <th>Change</th>
-                                <th style="text-align:center;">Research</th>
-                                <th style="text-align:center;">Remove</th>
-                            </tr>
-                        </thead>
-                        <tbody id="watchlist-tbody"></tbody>
-                    </table>
-                </div>
-            </div>
-        </div>
-
-        <!-- Tab 3: Upcoming Results & Dividend Analysis -->
-        <div id="results-tab-content" class="hidden">
-            <div class="card results-dashboard-card">
-                <div class="dashboard-header" style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 1.25rem; flex-wrap: wrap; gap: 0.75rem;">
-                    <div>
-                        <h2 style="color: var(--accent-color); font-size: 1.25rem; display: flex; align-items: center; gap: 0.5rem;">
-                            <i class="fa-solid fa-award"></i> પરિણામો અને ડિવિડન્ડ વિશ્લેષણ (Upcoming Results &amp; Dividend)
-                        </h2>
-                        <p style="color: var(--text-secondary); font-size: 0.85rem; margin-top: 0.25rem;">આગામી બોર્ડ મીટિંગ્સ, પરિણામો અને ડિવિડન્ડ અંગેની એક્સચેન્જ જાહેરાતોની વિગતો.</p>
-                    </div>
-                    <div style="display: flex; align-items: center; gap: 0.5rem; margin-left: auto; flex-wrap: wrap;">
-                        <input type="text" id="results-search-input" placeholder="Search Symbol..." oninput="renderResultsAndDividendsTable()" style="width:180px;">
-                        <span id="results-source-badge" class="results-badge">Exchange Live Feed</span>
-                        <button id="results-retry-btn" onclick="fetchCorporateResults(true)" class="btn btn-secondary" style="font-size:0.78rem; padding:0.4rem 0.85rem;">
-                            <i class="fa-solid fa-rotate"></i> Refresh
-                        </button>
-                    </div>
-                </div>
-                
-                <div class="table-wrapper" style="max-height: 650px;">
-                    <table id="upcoming-results-table">
-                        <thead>
-                            <tr>
-                                <th>કંપની (Symbol)</th>
-                                <th>હાલનો ભાવ (Bhavcopy Rate)</th>
-                                <th>લાઇવ ભાવ (Live Price)</th>
-                                <th>તારીખ (Event / Ex-Date)</th>
-                                <th>પ્રકાર (Event Type)</th>
-                                <th>વિગત (Purpose / Details)</th>
-                                <th>સ્થિતિ (Status)</th>
-                                <th>ડિવિડન્ડ આપે છે?</th>
-                                <th style="text-align: center;">ઍક્શન (Action)</th>
-                            </tr>
-                        </thead>
-                        <tbody></tbody>
-                    </table>
-                </div>
-            </div>
-        </div>
-        
-        <!-- Tab: High Volume & Promoter Analysis -->
-        <div id="volume-promoter-tab-content" class="hidden">
-            <div class="card" style="margin-bottom:0;">
-                <div class="movement-header" style="margin-bottom:0.75rem; flex-wrap:wrap; gap:0.5rem;">
-                    <i class="fa-solid fa-fire movement-icon" style="color:#ef4444;"></i>
-                    <h2>High Volume &amp; Promoter Stocks <span class="results-badge" id="vol-promoter-count-badge">0 Stocks</span></h2>
-                    <input type="text" id="vol-promoter-search-input" placeholder="Search Symbol..." oninput="renderVolumePromoterPicks()" style="width:180px; margin-left: auto;">
-                    <button onclick="renderVolumePromoterPicks(true)" class="btn btn-danger" style="font-size:0.78rem;padding:0.4rem 0.9rem;">
-                        <i class="fa-solid fa-rotate"></i> Refresh
-                    </button>
-                </div>
-                <div class="info-callout">
-                    <i class="fa-solid fa-circle-info" style="color:#ef4444;"></i>
-                    <span><strong style="color:#ef4444;">નિયમો:</strong> ૧) છેલ્લા ૫ દિવસથી ભાવ સતત વધતો હોય, ૨) પ્રમોટરનો હિસ્સો ૭૦% થી વધુ હોય, ૩) સૌથી વધુ વોલ્યુમ વાળા શેર્સ ઉપર આવશે.</span>
-                </div>
-
-                <div id="vol-promoter-empty-state" style="text-align:center;padding:2.5rem 1rem;color:var(--text-secondary);">
-                    <i class="fa-solid fa-database" style="font-size:2.2rem;opacity:0.35;display:block;margin-bottom:0.75rem;"></i>
-                    <p style="font-size:0.9rem;">કોઈ ડેટા મેચ થતો નથી અથવા માસ્ટર ફાઇલ લોડ નથી.</p>
-                </div>
-
-                <div class="table-wrapper movement-table-wrapper" id="vol-promoter-table-wrapper" style="display:none;">
-                    <table id="vol-promoter-table" style="min-width:600px;">
-                        <thead>
-                            <tr>
-                                <th>ક્રમ (Rank)</th>
-                                <th>કંપની (Symbol)</th>
-                                <th>હાલનો ભાવ (Latest Close)</th>
-                                <th>વોલ્યુમ (Volume)</th>
-                                <th>પ્રમોટર હિસ્સો (Promoter %)</th>
-                                <th>૫ દિવસનો ટ્રેન્ડ (5-Day Trend)</th>
-                                <th style="text-align:center;">ઍક્શન (Action)</th>
-                            </tr>
-                        </thead>
-                        <tbody id="vol-promoter-tbody"></tbody>
-                    </table>
-                </div>
-            </div>
-        </div>
-
-        <!-- Tab: Circuits Analysis -->
-        <div id="circuits-tab-content" class="hidden">
-            <div class="card" style="margin-bottom:0;">
-                <div class="movement-header" style="margin-bottom:0.75rem; flex-wrap:wrap; gap:0.5rem;">
-                    <i class="fa-solid fa-bolt movement-icon" style="color:#eab308;"></i>
-                    <h2>Circuits (સર્કિટ્સ) <span class="results-badge" id="circuits-count-badge">0 Stocks</span></h2>
-                    <input type="text" id="circuits-search-input" placeholder="Search Symbol..." oninput="renderCircuits()" style="width:180px; margin-left: auto;">
-                    <button onclick="renderCircuits(true)" class="btn btn-primary" style="font-size:0.78rem;padding:0.4rem 0.9rem;">
-                        <i class="fa-solid fa-rotate"></i> Refresh
-                    </button>
-                </div>
-                <div class="info-callout">
-                    <i class="fa-solid fa-circle-info" style="color:#eab308;"></i>
-                    <span><strong style="color:#eab308;">નિયમો:</strong> ૧) આજે સૌથી વધુ વોલ્યુમ ધરાવતી કંપનીઓ પહેલા આવશે, ૨) અપર સર્કિટ (20%, 10% અથવા 5%) ની નજીક અથવા ટચ થયેલ હોય તેને અલગ તારવવામાં આવે છે.</span>
-                </div>
-
-                <div id="circuits-empty-state" style="text-align:center;padding:2.5rem 1rem;color:var(--text-secondary);">
-                    <i class="fa-solid fa-database" style="font-size:2.2rem;opacity:0.35;display:block;margin-bottom:0.75rem;"></i>
-                    <p style="font-size:0.9rem;">કોઈ ડેટા મેચ થતો નથી અથવા માસ્ટર ફાઇલ લોડ નથી.</p>
-                </div>
-
-                <div class="table-wrapper movement-table-wrapper" id="circuits-table-wrapper" style="display:none;">
-                    <table id="circuits-table" style="min-width:600px;">
-                        <thead>
-                            <tr>
-                                <th>ક્રમ (Rank)</th>
-                                <th>કંપની (Symbol)</th>
-                                <th>હાલનો ભાવ (Latest Close)</th>
-                                <th>લાઇવ ભાવ (Live Price)</th>
-                                <th>વોલ્યુમ (Volume)</th>
-                                <th>સર્કિટ લિમિટ (Circuit Limit)</th>
-                                <th>આજનો બદલાવ (%)</th>
-                                <th style="text-align:center;">ઍક્શન (Action)</th>
-                            </tr>
-                        </thead>
-                        <tbody id="circuits-tbody"></tbody>
-                    </table>
-                </div>
-            </div>
-        </div>
+        <!-- Removed tabs: Results & Dividends, Vol & Promoter, Circuits -->
 
         <!-- Tab: Global Indices -->
         <div id="global-indices-tab-content" class="hidden">
@@ -1878,93 +1240,7 @@
             </div>
         </div>
 
-        <!-- Tab: Intraday Scanner -->
-        <div id="intraday-tab-content" class="hidden">
-            <div class="card" style="margin-bottom:0;">
-                <div class="movement-header" style="margin-bottom:0.75rem; flex-wrap:wrap; gap:0.5rem;">
-                    <i class="fa-solid fa-gauge-high movement-icon" style="color:#10b981;"></i>
-                    <h2>Intraday Scanner (ઇન્ટ્રાડે સ્કેનર) <span class="results-badge" id="intraday-count-badge">0 Stocks</span></h2>
-                    <input type="text" id="intraday-search-input" placeholder="Search Symbol..." oninput="renderIntraday()" style="width:180px; margin-left: auto;">
-                    <button onclick="renderIntraday(true)" class="btn btn-success" style="font-size:0.78rem;padding:0.4rem 0.9rem;">
-                        <i class="fa-solid fa-rotate"></i> Refresh
-                    </button>
-                </div>
-                <div class="info-callout">
-                    <i class="fa-solid fa-circle-info" style="color:#10b981;"></i>
-                    <span><strong style="color:#10b981;">ઇન્ટ્રાડે ગણતરી પદ્ધતિ:</strong> લિક્વિડિટી, આજના દિવસની વોલેટિલિટી અને Pivot Points આધારિત સ્ટોપ-લોસ &amp; ટાર્ગેટ સ્તરો.</span>
-                </div>
-
-                <div id="intraday-empty-state" style="text-align:center;padding:2.5rem 1rem;color:var(--text-secondary);">
-                    <i class="fa-solid fa-database" style="font-size:2.2rem;opacity:0.35;display:block;margin-bottom:0.75rem;"></i>
-                    <p style="font-size:0.9rem;">કોઈ ડેટા મેચ થતો નથી અથવા માસ્ટર ફાઇલ લોડ નથી.</p>
-                </div>
-
-                <div class="table-wrapper movement-table-wrapper" id="intraday-table-wrapper" style="display:none;">
-                    <table id="intraday-table" style="min-width:700px;">
-                        <thead>
-                            <tr>
-                                <th>ક્રમ</th>
-                                <th>કંપનીનું નામ</th>
-                                <th>ગઇકાલનો બંઘ ભાવ</th>
-                                <th>હાલનો લાઇવ ભાવ</th>
-                                <th>આજનો લાઇવ હાઇ</th>
-                                <th>આજનો લાઇવ લો</th>
-                                <th>લાઇવ વોલ્યુમ</th>
-                                <th>લાઇવ વોલેટિલીટી</th>
-                                <th>લાઇવ ટ્રેન્ડ</th>
-                                <th>લાઇવ સ્ટોપ લોસ</th>
-                                <th>લાઇવ ટાર્ગેટ</th>
-                                <th>લાઇવ ટેકનિકલ રેટીંગ</th>
-                                <th style="text-align:center;">એકશન</th>
-                            </tr>
-                        </thead>
-                        <tbody id="intraday-tbody"></tbody>
-                    </table>
-                </div>
-            </div>
-        </div>
-
-        <!-- Tab: MASTER PIECE -->
-        <div id="master-piece-tab-content" class="hidden">
-            <div class="card" style="margin-bottom:0;">
-                <div class="movement-header" style="margin-bottom:0.75rem; flex-wrap:wrap; gap:0.5rem;">
-                    <i class="fa-solid fa-gem movement-icon" style="color:#ec4899;"></i>
-                    <h2>MASTER PIECE (મહામૂલા ૫ મોતી)</h2>
-                    <button onclick="renderMasterPiece(true)" class="btn btn-primary" style="margin-left:auto;font-size:0.78rem;padding:0.4rem 0.9rem;">
-                        <i class="fa-solid fa-rotate"></i> Refresh
-                    </button>
-                </div>
-                <div class="info-callout">
-                    <i class="fa-solid fa-circle-info" style="color:#ec4899;"></i>
-                    <span><strong style="color:#ec4899;">માસ્ટર પીસ નિયમ:</strong> ચાલુ દિવસના સૌથી મજબૂત ચાલવાની શક્યતા ધરાવતા માત્ર ૫ ખાસ શેરો (Investor Advice, Circuits અને Intraday ના સંયોજનથી).</span>
-                </div>
-
-                <div id="master-piece-empty-state" style="text-align:center;padding:2.5rem 1rem;color:var(--text-secondary);">
-                    <i class="fa-solid fa-gem" style="font-size:2.5rem;opacity:0.25;display:block;margin-bottom:0.75rem;color:#ec4899;"></i>
-                    <p style="font-size:0.9rem;">કોઈ ડેટા મેચ થતો નથી અથવા માસ્ટર ફાઇલ લોડ નથી.</p>
-                </div>
-
-                <div class="table-wrapper movement-table-wrapper" id="master-piece-table-wrapper" style="display:none;">
-                    <table id="master-piece-table" style="min-width:700px;">
-                        <thead>
-                            <tr>
-                                <th>ક્રમ (Rank)</th>
-                                <th>કંપની (Symbol)</th>
-                                <th>હાલનો ભાવ</th>
-                                <th>લાઇવ ભાવ</th>
-                                <th>આજનો બદલાવ (%)</th>
-                                <th>વોલ્યુમ</th>
-                                <th>સ્ટોપ-લોસ (SL)</th>
-                                <th>ટાર્ગેટ (Target)</th>
-                                <th>એનાલિસિસ સ્રોત / કારણ</th>
-                                <th style="text-align:center;">ઍક્શન (Action)</th>
-                            </tr>
-                        </thead>
-                        <tbody id="master-piece-tbody"></tbody>
-                    </table>
-                </div>
-            </div>
-        </div>
+        <!-- Removed tabs: Intraday, MASTER PIECE -->
 
         <!-- Tab 12: કોલ પુટ (Call Put) -->
         <div id="call-put-tab-content" class="hidden">
@@ -4146,17 +3422,72 @@
     <script src="/rf-auth-admin.js?v=20261222f" defer></script>
     <script src="/rf-push.js?v=20270101uni1" defer></script>
     <script src="/demo-trading-engine.js?v=20261231demo5" defer></script>
-    <script src="/rf-demo-trading.js?v=20261231demo5" defer></script>
+    <script src="/rf-demo-trading.js?v=20270101ldr3" defer></script>
     <script src="/strike-chart-engine.js?v=20261229mh17" defer></script>
     <script src="/rf-strike-chart.js?v=20270101oe1" defer></script>
     <script src="/intraday-scalping-engine.js?v=20261229mh5" defer></script>
-    <script src="/rf-master-hub.js?v=20270101uni1" defer></script>
+    <script src="/rf-master-hub.js?v=20270101ldr3" defer></script>
     <script src="/rf-intraday-engine.js?v=20261230mh26" defer></script>
     <script src="/special-equity-engine.js?v=20261228seq4" defer></script>
     <script src="/rf-special-equity.js?v=20261230mh26" defer></script>
     <script src="/other-equities-engine.js?v=20270101oe5" defer></script>
+    <!-- NSE Leader Interactive Chart Modal -->
+    <div id="rf-leader-chart-modal" class="rf-ldr-modal hidden" role="dialog" aria-modal="true" aria-label="Leader Stock Chart">
+        <div class="rf-ldr-modal-backdrop" data-ldr-close="1"></div>
+        <div class="rf-ldr-modal-panel">
+            <div class="rf-ldr-modal-head">
+                <div class="rf-ldr-modal-title">
+                    <strong id="rf-ldr-mc-sym">SYMBOL</strong>
+                    <span id="rf-ldr-mc-name" class="rf-ldr-mc-name"></span>
+                    <span id="rf-ldr-mc-ltp" class="rf-ldr-mc-ltp">--</span>
+                    <span id="rf-ldr-mc-chg" class="rf-ldr-mc-chg"></span>
+                </div>
+                <div class="rf-ldr-modal-head-btns">
+                    <button type="button" id="rf-ldr-mc-full-btn" class="rf-ldr-mc-btn" title="Open Full Candle Chart Terminal"><i class="fa-solid fa-up-right-from-square" aria-hidden="true"></i> Full Chart</button>
+                    <button type="button" id="rf-ldr-mc-close-btn" class="rf-ldr-mc-btn is-close" data-ldr-close="1" title="Close (ESC)"><i class="fa-solid fa-xmark" aria-hidden="true"></i> Close</button>
+                </div>
+            </div>
+            <div class="rf-ldr-modal-stats" id="rf-ldr-mc-stats"></div>
+            <div class="rf-ldr-modal-toolbar">
+                <div class="rf-ldr-tf-group" id="rf-ldr-tf-group">
+                    <button type="button" class="rf-ldr-tf-btn" data-tf="5m">5m</button>
+                    <button type="button" class="rf-ldr-tf-btn" data-tf="15m">15m</button>
+                    <button type="button" class="rf-ldr-tf-btn" data-tf="1h">1h</button>
+                    <button type="button" class="rf-ldr-tf-btn active" data-tf="1d">1D</button>
+                    <button type="button" class="rf-ldr-tf-btn" data-tf="1w">1W</button>
+                    <button type="button" class="rf-ldr-tf-btn" data-tf="1mo">1M</button>
+                    <button type="button" class="rf-ldr-tf-btn" data-tf="1y">1Y</button>
+                </div>
+                <div class="rf-ldr-ind-group" id="rf-ldr-ind-group" aria-label="Common Indicators">
+                    <button type="button" class="rf-ldr-ind-btn active" data-ind="ema20">EMA 20</button>
+                    <button type="button" class="rf-ldr-ind-btn active" data-ind="ema50">EMA 50</button>
+                    <button type="button" class="rf-ldr-ind-btn" data-ind="sma200">SMA 200</button>
+                    <button type="button" class="rf-ldr-ind-btn" data-ind="bb">Bollinger</button>
+                    <button type="button" class="rf-ldr-ind-btn" data-ind="supertrend">SuperTrend</button>
+                    <button type="button" class="rf-ldr-ind-btn" data-ind="vwap">VWAP</button>
+                    <button type="button" class="rf-ldr-ind-btn active" data-ind="volume">Volume</button>
+                    <button type="button" class="rf-ldr-ind-btn" data-ind="rsi">RSI (14)</button>
+                    <button type="button" class="rf-ldr-ind-btn" data-ind="macd">MACD</button>
+                </div>
+            </div>
+            <div class="rf-ldr-modal-body">
+                <div id="rf-ldr-chart-status" class="rf-ldr-chart-status hidden">Loading chart...</div>
+                <div id="rf-ldr-chart-main" class="rf-ldr-chart-main"></div>
+                <div id="rf-ldr-chart-rsi-wrap" class="rf-ldr-subpane hidden">
+                    <span class="rf-ldr-subpane-lbl">RSI (14)</span>
+                    <div id="rf-ldr-chart-rsi" class="rf-ldr-subpane-canvas"></div>
+                </div>
+                <div id="rf-ldr-chart-macd-wrap" class="rf-ldr-subpane hidden">
+                    <span class="rf-ldr-subpane-lbl">MACD (12, 26, 9)</span>
+                    <div id="rf-ldr-chart-macd" class="rf-ldr-subpane-canvas"></div>
+                </div>
+            </div>
+        </div>
+    </div>
+
     <script src="/rf-other-equities.js?v=20270101uni2" defer></script>
+    <script src="/rf-leaders.js?v=20270101ldr3" defer></script>
     <script src="/rf-sidebar-badges.js?v=20270101oe1" defer></script>
-    <script src="/app.js?v=20270101uni2" defer></script>
+    <script src="/app.js?v=20270101ldr3" defer></script>
 </body>
 </html>
