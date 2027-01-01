@@ -2285,7 +2285,14 @@
                     const ctx = buildOptionCurveContext({ ocData, chartSymbol, liveSpot: curveAnchor, customStrike: atmStrike });
                     const atEntry = ctx.evalAtSpot(spotEntry);
                     const curveLtp = isCall ? atEntry.ce : atEntry.pe;
-                    if (Number.isFinite(curveLtp) && curveLtp > 0) {
+                    const curveDiverged = exactLtp >= 5
+                        && Math.abs(ocSpot - spotEntry) <= spotEntry * 0.025
+                        && Number.isFinite(curveLtp)
+                        && (curveLtp > exactLtp * 2.5 || curveLtp < exactLtp * 0.35);
+                    if (curveDiverged) {
+                        liveAtmLtp = exactLtp;
+                        isLiveOc = true;
+                    } else if (Number.isFinite(curveLtp) && curveLtp > 0) {
                         liveAtmLtp = curveLtp;
                         isLiveOc = true;
                     } else if (baseAtm > 0) {
@@ -3617,10 +3624,26 @@
         return '';
     }
 
+    const NSE_FIXED_HOLIDAYS_MMDD = new Set(['01-26', '08-15', '10-02', '12-25']);
+
+    function adjustForNseHolidayIso(iso) {
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(String(iso || ''))) return iso;
+        const d = new Date(`${iso}T00:00:00Z`);
+        for (let i = 0; i < 6; i++) {
+            const cur = d.toISOString().slice(0, 10);
+            const dow = d.getUTCDay();
+            if (dow !== 0 && dow !== 6 && !NSE_FIXED_HOLIDAYS_MMDD.has(cur.slice(5))) {
+                return cur;
+            }
+            d.setUTCDate(d.getUTCDate() - 1);
+        }
+        return iso;
+    }
+
     function getLastWeekdayIso(year, month1, targetDow) {
         const d = new Date(Date.UTC(year, month1, 0));
         while (d.getUTCDay() !== targetDow) d.setUTCDate(d.getUTCDate() - 1);
-        return d.toISOString().slice(0, 10);
+        return adjustForNseHolidayIso(d.toISOString().slice(0, 10));
     }
 
     function isExpiryActiveForNow(iso, isMcx, nowMs = Date.now()) {
@@ -3689,7 +3712,7 @@
             let addDays = (targetDow - ist.dayOfWeek + 7) % 7;
             if (addDays === 0 && ist.minutesOfDay > 930) addDays = 7;
             d.setUTCDate(d.getUTCDate() + addDays);
-            return d.toISOString().slice(0, 10);
+            return adjustForNseHolidayIso(d.toISOString().slice(0, 10));
         }
         const thisMonthLastTue = getLastWeekdayIso(ist.year, ist.month, 2);
         if (isExpiryActiveForNow(thisMonthLastTue, false, nowMs)) return thisMonthLastTue;

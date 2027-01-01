@@ -442,3 +442,161 @@ test('dedupeMasterSignals never mixes entry, liveLtp, targets, or SL across diff
     assert.equal(mergedSameStrike[0].sl, 94);
     assert.ok(mergedSameStrike[0].sl < mergedSameStrike[0].entry);
 });
+
+test('holiday-shifted expiry healing and unverified false TGT_2_HIT recovery (BHARTIARTL 1980 CE)', () => {
+    const chain = {
+        expiry: '2027-01-25',
+        resolvedHolidayExpiry: true,
+        rows: [
+            { strike: 1960, ceLtp: 46.2, peLtp: 28.4 },
+            { strike: 1980, ceLtp: 33.7, peLtp: 41.5 },
+            { strike: 2000, ceLtp: 24.1, peLtp: 56.9 }
+        ]
+    };
+    // Default strict call still rejects mismatched expiry
+    assert.equal(Engine.extractExactStrikeLtp(chain, '1980', 'CE', '26JAN2027'), 0);
+    // Explicit holiday-shift opt-in accepts 1-day Republic Day shift (26JAN -> 25JAN)
+    assert.equal(Engine.extractExactStrikeLtp(chain, '1980', 'CE', '26JAN2027', { allowHolidayShift: true }), 33.7);
+    // Distant expiry (05JAN2027 vs 25JAN2027) is STILL strictly rejected even with allowHolidayShift
+    assert.equal(Engine.extractExactStrikeLtp(chain, '1980', 'CE', '05JAN2027', { allowHolidayShift: true }), 0);
+
+    // Corrupted unverified TGT_2_HIT row (568.77 on a 32.10 option) must heal back to OPEN @ 33.70
+    const bad = Engine.normalizeMasterSignal({
+        id: 'bh_bad',
+        symbol: 'BHARTIARTL',
+        segment: 'EQUITY',
+        optionType: 'CE',
+        expiryTag: '26JAN2027',
+        strike: '1980',
+        lotSize: 475,
+        entry: 32.10,
+        liveLtp: 568.77,
+        target1: 81.80,
+        target2: 94.69,
+        sl: 27.00,
+        status: 'TGT_2_HIT',
+        resultText: 'TGT 2 HIT',
+        chancePct: 88,
+        isLiveOcLtp: false,
+        optOutcomeConfirmed: false,
+        settledAtMs: Date.UTC(2027, 0, 1, 4, 35, 0)
+    });
+    const healed = Engine.reconcileMasterStatus(bad, 33.70, { fromLiveOc: true, resolvedExpiryTag: '25JAN2027' });
+    assert.equal(healed.expiryTag, '25JAN2027');
+    assert.equal(healed.expiry, '2027-01-25');
+    assert.equal(healed.liveLtp, 33.70);
+    assert.equal(healed.status, 'OPEN');
+    assert.equal(healed.resultText, 'OPEN');
+    assert.equal(healed.pnl, 760);
+    assert.equal(healed.isLiveOcLtp, true);
+    assert.equal(healed.optOutcomeConfirmed, false);
+    assert.equal(healed.settledAtMs, 0);
+
+    // Confirmed legitimate TGT_2_HIT must stay locked even if LTP later pulls back
+    const legit = Engine.normalizeMasterSignal({
+        id: 'bh_legit',
+        symbol: 'BHARTIARTL',
+        segment: 'EQUITY',
+        optionType: 'CE',
+        expiryTag: '25JAN2027',
+        strike: '1980',
+        lotSize: 475,
+        entry: 32.10,
+        liveLtp: 96.00,
+        target1: 81.80,
+        target2: 94.69,
+        sl: 27.00,
+        status: 'TGT_2_HIT',
+        chancePct: 90,
+        isLiveOcLtp: true,
+        optOutcomeConfirmed: true
+    });
+    const kept = Engine.reconcileMasterStatus(legit, 33.70, { fromLiveOc: true });
+    assert.equal(kept.status, 'TGT_2_HIT');
+    assert.equal(kept.optOutcomeConfirmed, true);
+
+    // Dedupe must prefer verified live OC OPEN row (33.70) over unverified stale TGT_2_HIT row (568.77)
+    const liveRow = Engine.normalizeMasterSignal({
+        id: 'bh_live',
+        symbol: 'BHARTIARTL',
+        segment: 'EQUITY',
+        optionType: 'CE',
+        expiryTag: '25JAN2027',
+        strike: '1980',
+        lotSize: 475,
+        entry: 32.10,
+        liveLtp: 33.70,
+        target1: 81.80,
+        target2: 94.69,
+        sl: 27.00,
+        status: 'OPEN',
+        chancePct: 88,
+        isLiveOcLtp: true,
+        optOutcomeConfirmed: false
+    });
+    const bad25 = { ...bad, expiryTag: '25JAN2027', expiry: '2027-01-25', dedupKey: Engine.buildDedupKey({ ...bad, expiryTag: '25JAN2027' }) };
+    const merged = Engine.dedupeMasterSignals([bad25, liveRow]);
+    assert.equal(merged.length, 1);
+    assert.equal(merged[0].liveLtp, 33.70);
+    assert.equal(merged[0].status, 'OPEN');
+    assert.equal(merged[0].pnl, 760);
+    assert.equal(merged[0].isLiveOcLtp, true);
+});
+
+test('confirmed TGT_2_HIT permanently freezes liveLtp, pnl, and changePct at hit price', () => {
+    const open = Engine.normalizeMasterSignal({
+        id: 'freeze_t2',
+        symbol: 'NIFTY',
+        segment: 'INDEX',
+        optionType: 'CE',
+        expiryTag: '25JAN2027',
+        strike: '25200',
+        lotSize: 75,
+        entry: 100,
+        liveLtp: 100,
+        target1: 120,
+        target2: 140,
+        sl: 85,
+        status: 'OPEN',
+        chancePct: 88,
+        isLiveOcLtp: true,
+        optOutcomeConfirmed: false
+    });
+    const hitT2 = Engine.reconcileMasterStatus(open, 142.50, { fromLiveOc: true });
+    assert.equal(hitT2.status, 'TGT_2_HIT');
+    assert.equal(hitT2.optOutcomeConfirmed, true);
+    assert.equal(hitT2.ltpFrozen, true);
+    assert.equal(hitT2.frozenLtp, 142.50);
+    assert.equal(hitT2.liveLtp, 142.50);
+    assert.equal(Engine.isLtpFrozen(hitT2), true);
+
+    // Subsequent higher tick must NOT change liveLtp/pnl/changePct
+    const laterHigher = Engine.reconcileMasterStatus(hitT2, 185.00, { fromLiveOc: true });
+    assert.equal(laterHigher.liveLtp, 142.50);
+    assert.equal(laterHigher.frozenLtp, 142.50);
+    assert.equal(laterHigher.pnl, hitT2.pnl);
+    assert.equal(laterHigher.changePct, hitT2.changePct);
+
+    // Subsequent lower tick must NOT change liveLtp/pnl/changePct
+    const laterLower = Engine.reconcileMasterStatus(laterHigher, 72.10, { fromLiveOc: true });
+    assert.equal(laterLower.liveLtp, 142.50);
+    assert.equal(laterLower.pnl, hitT2.pnl);
+    assert.equal(laterLower.changePct, hitT2.changePct);
+    assert.equal(laterLower.status, 'TGT_2_HIT');
+
+    // Dedupe must preserve frozen LTP over a newer live tick on same entry plan
+    const newerDrifted = Engine.normalizeMasterSignal({
+        ...open,
+        id: 'freeze_t2_dup',
+        liveLtp: 199.00,
+        status: 'TGT_2_HIT',
+        optOutcomeConfirmed: false,
+        isLiveOcLtp: true,
+        timestampMs: open.timestampMs + 60000
+    });
+    const deduped = Engine.dedupeMasterSignals([hitT2, newerDrifted]);
+    assert.equal(deduped.length, 1);
+    assert.equal(deduped[0].liveLtp, 142.50);
+    assert.equal(deduped[0].ltpFrozen, true);
+});
+

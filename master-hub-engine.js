@@ -82,6 +82,29 @@
         return `${yr}-${String(idx + 1).padStart(2, '0')}-${m[1].padStart(2, '0')}`;
     }
 
+    function dayDiffIso(isoA, isoB) {
+        const a = Date.parse(`${String(isoA || '').trim()}T00:00:00Z`);
+        const b = Date.parse(`${String(isoB || '').trim()}T00:00:00Z`);
+        if (!Number.isFinite(a) || !Number.isFinite(b)) return Infinity;
+        return Math.round((a - b) / 86400000);
+    }
+
+    function isoToExpiryTag(iso) {
+        const m = String(iso || '').trim().match(/^(\d{4})-(\d{2})-(\d{2})$/);
+        if (!m) return '';
+        const mo = Number(m[2]);
+        if (!(mo >= 1 && mo <= 12)) return '';
+        return `${m[3]}${MONTHS_SHORT[mo - 1]}${m[1]}`;
+    }
+
+    function isHolidayShiftedExpiryMatch(signalExpiryTag, chainExpiry, maxDays = 3) {
+        const sigIso = expiryTagToIso(signalExpiryTag);
+        const chIso = expiryTagToIso(chainExpiry);
+        if (!sigIso || !chIso) return false;
+        const abs = Math.abs(dayDiffIso(sigIso, chIso));
+        return abs >= 0 && abs <= maxDays;
+    }
+
     function doesExpiryMatch(signalExpiryTag, chainExpiry) {
         const sigIso = expiryTagToIso(signalExpiryTag);
         const chIso = expiryTagToIso(chainExpiry);
@@ -373,6 +396,22 @@
         return st === 'TGT_2_HIT' || st === 'SL_HIT' || st === 'AUTO_SQ_OFF';
     }
 
+    function isLtpFrozen(sig) {
+        if (!sig) return false;
+        const st = normalizeStatus(sig.status, sig.resultText);
+        if (st !== 'TGT_2_HIT') return false;
+        if (!sig.optOutcomeConfirmed) return false;
+        const fpx = parseNum(sig.frozenLtp || sig.settledLtp || sig.liveLtp);
+        return fpx > 0;
+    }
+
+    function isOtherEquitySignal(record) {
+        if (!record || typeof record !== 'object') return false;
+        const seg = String(record.segment || '').trim().toUpperCase();
+        const mod = String(record.module || record.moduleLabel || record.moduleId || '').trim().toUpperCase();
+        return seg === 'OTHER_EQUITY' || seg === 'OTHER EQUITIES' || mod.includes('OTHER EQUIT');
+    }
+
     function statusRank(status) {
         const st = normalizeStatus(status, '');
         if (st === 'TGT_2_HIT') return 3;
@@ -404,11 +443,18 @@
         return Math.abs(a - b) <= Math.max(0.5, ref * 0.0001);
     }
 
-    function extractExactStrikeLtp(chain, strike, optType, signalExpiryTag = '') {
+    function extractExactStrikeLtp(chain, strike, optType, signalExpiryTag = '', opts = {}) {
         if (!chain || !Array.isArray(chain.rows) || chain.rows.length === 0) return 0;
-        // Strictly reject mismatched expiry (e.g., never stamp 25JAN2027 onto 05JAN2027)
-        if (signalExpiryTag && String(signalExpiryTag).trim() !== '--' && !doesExpiryMatch(signalExpiryTag, chain.expiry || chain.expiryTag)) {
-            return 0;
+        const chExp = chain.expiry || chain.expiryTag;
+        // Strictly reject mismatched expiry (e.g., never stamp 25JAN2027 onto 05JAN2027);
+        // allow ±3 day holiday shift ONLY when explicitly opted in and chain confirms resolvedHolidayExpiry
+        if (signalExpiryTag && String(signalExpiryTag).trim() !== '--' && !doesExpiryMatch(signalExpiryTag, chExp)) {
+            const holidayOk = Boolean(
+                opts && opts.allowHolidayShift === true
+                && chain.resolvedHolidayExpiry === true
+                && isHolidayShiftedExpiryMatch(signalExpiryTag, chExp, 3)
+            );
+            if (!holidayOk) return 0;
         }
         const target = parseStrikeNumber(strike);
         if (!(target > 0)) return 0;
@@ -448,13 +494,18 @@
         const entry = round2(parseNum(raw.entry));
         if (!(entry > 0)) return null;
         const liveLtpRaw = parseNum(raw.liveLtp || raw.ltp || entry);
-        const liveLtp = liveLtpRaw > 0 ? round2(liveLtpRaw) : entry;
+        const rawStatus = normalizeStatus(raw.status, raw.resultText || raw.result);
+        const optConfirmed = Boolean(raw.optOutcomeConfirmed);
+        const frozenRaw = parseNum(raw.frozenLtp || raw.settledLtp);
+        const isFrozen = rawStatus === 'TGT_2_HIT' && optConfirmed && (frozenRaw > 0 || liveLtpRaw > 0);
+        const frozenLtp = isFrozen ? round2(frozenRaw > 0 ? frozenRaw : liveLtpRaw) : 0;
+        const liveLtp = isFrozen ? frozenLtp : (liveLtpRaw > 0 ? round2(liveLtpRaw) : entry);
         const lotSize = Math.max(1, Math.round(parseNum(raw.lotSize || raw.lot) || 1));
         const target1 = round2(parseNum(raw.target1 || raw.t1));
         const target2 = round2(parseNum(raw.target2 || raw.t2));
         const sl = round2(parseNum(raw.sl || raw.stopLoss));
         const chancePct = round2(parseNum(raw.chancePct ?? raw.probability ?? raw.confidence ?? 0));
-        const status = normalizeStatus(raw.status, raw.resultText || raw.result);
+        const status = rawStatus;
         const tsRaw = Number(raw.timestampMs || raw.createdMs || raw.updatedAt || 0);
         const timestampMs = Number.isFinite(tsRaw) && tsRaw > 0 ? tsRaw : Date.now();
         const ist = getIstParts(timestampMs);
@@ -491,6 +542,8 @@
             pinned: Boolean(raw.pinned || raw.locked),
             entry,
             liveLtp,
+            frozenLtp,
+            ltpFrozen: isFrozen,
             pnl: calc.pnl,
             target1,
             target2,
@@ -499,38 +552,116 @@
             resultText: statusToResultText(status, liveLtp, raw.resultText || raw.result),
             changePct: calc.changePct,
             chancePct,
+            isLiveOcLtp: Boolean(raw.isLiveOcLtp),
+            optOutcomeConfirmed: optConfirmed,
             settledAtMs: Number(raw.settledAtMs || (status === 'TGT_2_HIT' || status === 'SL_HIT' || status === 'AUTO_SQ_OFF' ? timestampMs : 0)) || 0,
             newUntilMs: Number(raw.newUntilMs || 0) || 0
         };
     }
 
-    function reconcileMasterStatus(sig, liveLtp) {
+    function reconcileMasterStatus(sig, liveLtp, opts = {}) {
         const ltp = round2(parseNum(liveLtp));
         if (!(ltp > 0)) return sig;
+        const fromLiveOc = Boolean(opts && opts.fromLiveOc === true);
+        const resolvedExpiryTag = String(opts && opts.resolvedExpiryTag ? opts.resolvedExpiryTag : '').trim().toUpperCase();
         const entry = parseNum(sig.entry);
         const t1 = parseNum(sig.target1);
         const t2 = parseNum(sig.target2);
         const sl = parseNum(sig.sl);
         let status = normalizeStatus(sig.status, sig.resultText);
         let settledAtMs = Number(sig.settledAtMs || 0);
+        let optOutcomeConfirmed = Boolean(sig.optOutcomeConfirmed);
+        let frozenLtp = parseNum(sig.frozenLtp || sig.settledLtp);
+        const isLiveOcLtp = fromLiveOc ? true : Boolean(sig.isLiveOcLtp);
 
-        if (status !== 'TGT_2_HIT' && status !== 'SL_HIT' && status !== 'AUTO_SQ_OFF') {
+        // Once Target-2 is genuinely hit & confirmed, FREEZE LTP permanently at the hit price!
+        if (status === 'TGT_2_HIT' && optOutcomeConfirmed) {
+            const lockedPx = round2(frozenLtp > 0 ? frozenLtp : (parseNum(sig.liveLtp) > 0 ? parseNum(sig.liveLtp) : (t2 > 0 ? t2 : ltp)));
+            const nextExpiryTag = resolvedExpiryTag && resolvedExpiryTag !== '--' ? resolvedExpiryTag : sig.expiryTag;
+            const nextExpiryIso = expiryTagToIso(nextExpiryTag) || sig.expiry || '';
+            const nextDedupKey = (nextExpiryTag !== sig.expiryTag)
+                ? buildDedupKey({ ...sig, expiryTag: nextExpiryTag })
+                : sig.dedupKey;
+            const calcLocked = computePnlAndChange(entry, lockedPx, sig.lotSize);
+            return {
+                ...sig,
+                expiry: nextExpiryIso,
+                expiryTag: nextExpiryTag,
+                dedupKey: nextDedupKey,
+                liveLtp: lockedPx,
+                frozenLtp: lockedPx,
+                ltpFrozen: true,
+                isLiveOcLtp,
+                optOutcomeConfirmed: true,
+                status: 'TGT_2_HIT',
+                resultText: statusToResultText('TGT_2_HIT', lockedPx, sig.resultText),
+                pnl: calcLocked.pnl,
+                changePct: calcLocked.changePct,
+                settledAtMs: settledAtMs || Date.now()
+            };
+        }
+
+        if (status === 'AUTO_SQ_OFF') {
+            // Keep manual/auto EOD square-off locked
+        } else if (status === 'TGT_2_HIT' || status === 'SL_HIT') {
+            // Heal false/corrupted unverified TGT_2_HIT / SL_HIT statuses when a real exact Option Chain quote contradicts them
+            if (fromLiveOc && !optOutcomeConfirmed) {
+                if (t2 > 0 && ltp >= t2) {
+                    status = 'TGT_2_HIT';
+                    optOutcomeConfirmed = true;
+                    frozenLtp = ltp;
+                    if (!settledAtMs) settledAtMs = Date.now();
+                } else if (sl > 0 && ltp <= sl) {
+                    status = 'SL_HIT';
+                    optOutcomeConfirmed = true;
+                    if (!settledAtMs) settledAtMs = Date.now();
+                } else if (t1 > 0 && ltp >= t1) {
+                    status = 'TGT_1_HIT';
+                    settledAtMs = 0;
+                    frozenLtp = 0;
+                } else {
+                    status = 'OPEN';
+                    settledAtMs = 0;
+                    frozenLtp = 0;
+                }
+            }
+        } else {
             if (t2 > 0 && ltp >= t2) {
                 status = 'TGT_2_HIT';
                 settledAtMs = Date.now();
+                if (fromLiveOc) {
+                    optOutcomeConfirmed = true;
+                    frozenLtp = ltp;
+                }
             } else if (sl > 0 && ltp <= sl) {
                 status = 'SL_HIT';
                 settledAtMs = Date.now();
+                if (fromLiveOc) optOutcomeConfirmed = true;
             } else if (t1 > 0 && ltp >= t1) {
                 status = 'TGT_1_HIT';
             }
         }
-        const calc = computePnlAndChange(entry, ltp, sig.lotSize);
+
+        const isNowFrozen = status === 'TGT_2_HIT' && optOutcomeConfirmed && frozenLtp > 0;
+        const effectiveLtp = isNowFrozen ? round2(frozenLtp) : ltp;
+        const nextExpiryTag = resolvedExpiryTag && resolvedExpiryTag !== '--' ? resolvedExpiryTag : sig.expiryTag;
+        const nextExpiryIso = expiryTagToIso(nextExpiryTag) || sig.expiry || '';
+        const nextDedupKey = (nextExpiryTag !== sig.expiryTag)
+            ? buildDedupKey({ ...sig, expiryTag: nextExpiryTag })
+            : sig.dedupKey;
+        const calc = computePnlAndChange(entry, effectiveLtp, sig.lotSize);
         return {
             ...sig,
-            liveLtp: ltp,
+            expiry: nextExpiryIso,
+            expiryTag: nextExpiryTag,
+            dedupKey: nextDedupKey,
+            liveLtp: effectiveLtp,
+            frozenLtp: isNowFrozen ? round2(frozenLtp) : 0,
+            ltpFrozen: isNowFrozen,
+            isLiveOcLtp,
+            optOutcomeConfirmed,
             status,
-            resultText: statusToResultText(status, ltp, sig.resultText),
+            resultText: statusToResultText(status, effectiveLtp, sig.resultText),
             pnl: calc.pnl,
             changePct: calc.changePct,
             settledAtMs
@@ -544,9 +675,16 @@
         const caRank = statusRank(candidate.status);
         const exTs = Number(existing.timestampMs) || 0;
         const caTs = Number(candidate.timestampMs) || 0;
-        const primary = caRank > exRank
+        const sameStrikePair = strikesMatch(existing.strike, candidate.strike);
+        const caLiveOverExUnverified = sameStrikePair && Boolean(candidate.isLiveOcLtp) && !existing.isLiveOcLtp && !existing.optOutcomeConfirmed;
+        const exLiveOverCaUnverified = sameStrikePair && Boolean(existing.isLiveOcLtp) && !candidate.isLiveOcLtp && !candidate.optOutcomeConfirmed;
+        const primary = caLiveOverExUnverified
             ? candidate
-            : (exRank > caRank ? existing : (caTs >= exTs ? candidate : existing));
+            : (exLiveOverCaUnverified
+                ? existing
+                : (caRank > exRank
+                    ? candidate
+                    : (exRank > caRank ? existing : (caTs >= exTs ? candidate : existing))));
         const secondary = primary === existing ? candidate : existing;
         const sameStrike = strikesMatch(primary.strike, secondary.strike);
         const sameEntryPlan = sameStrike && (
@@ -555,12 +693,40 @@
         );
         // Never mix entry, target1, target2, or sl across different strikes or different entry plans
         const entry = primary.entry > 0 ? primary.entry : (sameStrike ? secondary.entry : 0);
-        const liveLtp = primary.liveLtp > 0 ? primary.liveLtp : (sameStrike ? secondary.liveLtp : entry);
+        const primaryFrozen = isLtpFrozen(primary);
+        const secondaryFrozen = sameEntryPlan && isLtpFrozen(secondary);
+        let liveLtp;
+        let frozenLtp = 0;
+        let ltpFrozen = false;
+        let isLiveOcLtp = Boolean(primary.isLiveOcLtp);
+        if (primaryFrozen) {
+            frozenLtp = round2(parseNum(primary.frozenLtp || primary.liveLtp));
+            liveLtp = frozenLtp;
+            ltpFrozen = true;
+        } else if (secondaryFrozen) {
+            frozenLtp = round2(parseNum(secondary.frozenLtp || secondary.liveLtp));
+            liveLtp = frozenLtp;
+            ltpFrozen = true;
+        } else if (sameStrike) {
+            if (primary.isLiveOcLtp && primary.liveLtp > 0) {
+                liveLtp = primary.liveLtp;
+                isLiveOcLtp = true;
+            } else if (secondary.isLiveOcLtp && secondary.liveLtp > 0) {
+                liveLtp = secondary.liveLtp;
+                isLiveOcLtp = true;
+            } else {
+                liveLtp = primary.liveLtp > 0 ? primary.liveLtp : (secondary.liveLtp > 0 ? secondary.liveLtp : entry);
+            }
+        } else {
+            liveLtp = primary.liveLtp > 0 ? primary.liveLtp : entry;
+        }
         const lotSize = primary.lotSize > 0 ? primary.lotSize : secondary.lotSize;
         const target1 = primary.target1 > 0 ? primary.target1 : (sameEntryPlan ? secondary.target1 : 0);
         const target2 = primary.target2 > 0 ? primary.target2 : (sameEntryPlan ? secondary.target2 : 0);
         const sl = primary.sl > 0 ? primary.sl : (sameEntryPlan ? secondary.sl : 0);
         const calc = computePnlAndChange(entry, liveLtp, lotSize);
+        const optOutcomeConfirmed = Boolean(ltpFrozen || primary.optOutcomeConfirmed || (sameEntryPlan && secondary.optOutcomeConfirmed));
+        const finalStatus = ltpFrozen ? 'TGT_2_HIT' : primary.status;
         return {
             ...secondary,
             ...primary,
@@ -572,11 +738,17 @@
             sl,
             entry,
             liveLtp,
+            frozenLtp,
+            ltpFrozen,
+            isLiveOcLtp,
+            optOutcomeConfirmed,
+            status: finalStatus,
+            resultText: ltpFrozen ? 'TGT 2 HIT' : primary.resultText,
             lotSize,
             pnl: calc.pnl,
             changePct: calc.changePct,
             settledAtMs: sameEntryPlan
-                ? Math.max(Number(existing.settledAtMs) || 0, Number(candidate.settledAtMs) || 0)
+                ? (finalStatus === 'OPEN' || finalStatus === 'TGT_1_HIT' ? 0 : Math.max(Number(existing.settledAtMs) || 0, Number(candidate.settledAtMs) || 0))
                 : (Number(primary.settledAtMs) || 0),
             newUntilMs: Math.max(Number(existing.newUntilMs) || 0, Number(candidate.newUntilMs) || 0),
             msgTag: primary.msgTag || secondary.msgTag,
@@ -768,6 +940,9 @@
         getIstParts,
         getIstDateKey,
         expiryTagToIso,
+        isoToExpiryTag,
+        dayDiffIso,
+        isHolidayShiftedExpiryMatch,
         doesExpiryMatch,
         isContractExpired,
         partitionExpiredSignals,
@@ -787,6 +962,8 @@
         normalizeStatus,
         statusToResultText,
         isContractOver,
+        isLtpFrozen,
+        isOtherEquitySignal,
         statusRank,
         getActiveLockKey,
         parseStrikeNumber,

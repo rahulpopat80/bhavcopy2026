@@ -640,12 +640,28 @@
         return 50; // NIFTY 50
     }
 
+    const NSE_FIXED_HOLIDAYS_MMDD = new Set(['01-26', '08-15', '10-02', '12-25']);
+
+    function adjustForNseHolidayIso(iso) {
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(String(iso || ''))) return iso;
+        const d = new Date(`${iso}T00:00:00Z`);
+        for (let i = 0; i < 6; i++) {
+            const cur = d.toISOString().slice(0, 10);
+            const dow = d.getUTCDay();
+            if (dow !== 0 && dow !== 6 && !NSE_FIXED_HOLIDAYS_MMDD.has(cur.slice(5))) {
+                return cur;
+            }
+            d.setUTCDate(d.getUTCDate() - 1);
+        }
+        return iso;
+    }
+
     function getLastWeekdayOfMonthIso(year, month1Based, targetDow) {
         const lastDay = new Date(Date.UTC(year, month1Based, 0));
         while (lastDay.getUTCDay() !== targetDow) {
             lastDay.setUTCDate(lastDay.getUTCDate() - 1);
         }
-        return lastDay.toISOString().slice(0, 10);
+        return adjustForNseHolidayIso(lastDay.toISOString().slice(0, 10));
     }
 
     function isExpiryDateActiveIst(isoDate, moduleType = 'INDEX', nowMs = Date.now()) {
@@ -752,7 +768,7 @@
             addDays = 7; // Automatically roll to next week's expiry right after 15:30 IST close
         }
         nowIstDate.setUTCDate(nowIstDate.getUTCDate() + addDays);
-        return nowIstDate.toISOString().slice(0, 10);
+        return adjustForNseHolidayIso(nowIstDate.toISOString().slice(0, 10));
     }
 
     const AIO_LOT_SIZES = Object.freeze({

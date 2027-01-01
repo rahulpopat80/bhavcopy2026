@@ -714,6 +714,7 @@ function initEvents() {
 
     // Tab switching logic
     const tabNotificationMsg = document.getElementById('tab-notification-msg');
+    const tabOtherEquities = document.getElementById('tab-other-equities');
     const tabAllInOne    = document.getElementById('tab-all-in-one');
     const tabOverview    = document.getElementById('tab-overview');
     const tabResearch    = document.getElementById('tab-research');
@@ -738,6 +739,7 @@ function initEvents() {
     const tabWhatsappWeb = document.getElementById('tab-whatsapp-web');
     
     const notificationMsgTabContent = document.getElementById('notification-msg-tab-content');
+    const otherEquitiesTabContent   = document.getElementById('other-equities-tab-content');
     const allInOneTabContent      = document.getElementById('all-in-one-tab-content');
     const overviewTabContent      = document.getElementById('overview-tab-content');
     const researchTabContent      = document.getElementById('research-tab-content');
@@ -774,9 +776,9 @@ function initEvents() {
         if (!keepWaFullscreen) {
             document.body.classList.remove('wa-fullscreen-mode');
         }
-        [notificationMsgTabContent, allInOneTabContent, overviewTabContent, researchTabContent, portfolioTabContent, resultsTabContent, watchlistTabContent, morningPicksTabContent, adviceTabContent, volPromoterTabContent, circuitsTabContent, globalIndicesTabContent, intradayTabContent, masterPieceTabContent, callPutTabContent, optionChainTabContent, optionTipsTabContent, candleChartTabContent, aiChartsTabContent, aiDigitalTabContent, aiDigitalListTabContent, samcoWebTabContent, whatsappWebTabContent, adminTabContent]
+        [notificationMsgTabContent, otherEquitiesTabContent, allInOneTabContent, overviewTabContent, researchTabContent, portfolioTabContent, resultsTabContent, watchlistTabContent, morningPicksTabContent, adviceTabContent, volPromoterTabContent, circuitsTabContent, globalIndicesTabContent, intradayTabContent, masterPieceTabContent, callPutTabContent, optionChainTabContent, optionTipsTabContent, candleChartTabContent, aiChartsTabContent, aiDigitalTabContent, aiDigitalListTabContent, samcoWebTabContent, whatsappWebTabContent, adminTabContent]
             .forEach(el => el && el.classList.add('hidden'));
-        [tabNotificationMsg, tabAllInOne, tabOverview, tabResearch, tabPortfolio, tabResults, tabWatchlist, tabMorning, tabAdvice, tabVolPromoter, tabCircuits, tabGlobalIndices, tabIntraday, tabMasterPiece, tabCallPut, tabOptionChain, tabOptionTips, tabCandleChart, tabAiCharts, tabAiDigital, tabAiDigitalList, tabSamcoWeb, tabWhatsappWeb, tabAdmin]
+        [tabNotificationMsg, tabOtherEquities, tabAllInOne, tabOverview, tabResearch, tabPortfolio, tabResults, tabWatchlist, tabMorning, tabAdvice, tabVolPromoter, tabCircuits, tabGlobalIndices, tabIntraday, tabMasterPiece, tabCallPut, tabOptionChain, tabOptionTips, tabCandleChart, tabAiCharts, tabAiDigital, tabAiDigitalList, tabSamcoWeb, tabWhatsappWeb, tabAdmin]
             .forEach(el => el && el.classList.remove('active'));
         if (window.RfAiCharts && typeof window.RfAiCharts.pause === 'function') {
             window.RfAiCharts.pause();

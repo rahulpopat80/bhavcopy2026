@@ -2064,9 +2064,12 @@
             ? (rawSigId.startsWith(`${srcPrefix}_`) ? rawSigId : `${srcPrefix}_${rawSigId}`)
             : `${srcPrefix}_${scriptCode}_${sec}_${sig.direction || 'BUY'}`;
 
-        const expiryIso = (Shared && typeof Shared.resolveCurrentMonthOptionExpiry === 'function')
+        const planExpIso = /^\d{4}-\d{2}-\d{2}$/.test(String(plan?.expiry || '').trim())
+            ? String(plan.expiry).trim()
+            : '';
+        const expiryIso = planExpIso || ((Shared && typeof Shared.resolveCurrentMonthOptionExpiry === 'function')
             ? Shared.resolveCurrentMonthOptionExpiry(opts.ocData || null, sig.symbol || displaySym, scriptCode, nowMs)
-            : String(plan?.expiry || '');
+            : String(plan?.expiry || ''));
         const expiryTag = String(plan?.expiryTag || (Shared?.formatOptionExpiryTag ? Shared.formatOptionExpiryTag(expiryIso) : '')).toUpperCase();
         const lotSize = (Shared && typeof Shared.getLotSizeForSymbol === 'function')
             ? Shared.getLotSizeForSymbol(scriptCode || displaySym, Number(plan?.lotSize || opts.ocData?.lotSize || 0))

@@ -50,6 +50,7 @@
         overlayRaf: null,
         prevScrollY: 0,
         prevOverflow: '',
+        returnTab: '',
         drag: {
             entryBoxPos: null,    // { x, y } px relative to canvas wrap
             exitBoxPos: null,     // { x, y } px relative to canvas wrap
@@ -422,8 +423,9 @@
 
         const tabBadge = document.getElementById('mh-sc-tab-badge');
         if (tabBadge) {
-            tabBadge.textContent = sig.segment || 'INDEX';
-            tabBadge.className = `mh-seg-badge ${sig.segment === 'MCX' ? 'is-mcx' : (sig.segment === 'EQUITY' ? 'is-equity' : 'is-index')}`;
+            const isOther = String(sig.segment || '').toUpperCase() === 'OTHER_EQUITY' || String(sig.moduleLabel || '').toUpperCase().includes('OTHER EQUIT');
+            tabBadge.textContent = isOther ? 'OTHER EQ' : (sig.segment || 'INDEX');
+            tabBadge.className = `mh-seg-badge ${isOther ? 'is-other-eq' : (sig.segment === 'MCX' ? 'is-mcx' : (sig.segment === 'EQUITY' ? 'is-equity' : 'is-index'))}`;
         }
         const intraBadge = document.getElementById('mh-sc-intra-badge');
         if (intraBadge) intraBadge.classList.toggle('hidden', !isIntra);
@@ -437,10 +439,11 @@
             sidePill.textContent = shortSide;
             sidePill.className = `mh-side-pill ${shortSide === 'PE' ? 'is-pe' : 'is-ce'}`;
         }
+        const isFrozen = Boolean(mhEng && typeof mhEng.isLtpFrozen === 'function' && mhEng.isLtpFrozen(sig));
         const mktBadge = document.getElementById('mh-sc-mkt-badge');
         if (mktBadge) {
-            mktBadge.textContent = mktOpen ? 'LIVE' : 'MARKET CLOSED · FROZEN';
-            mktBadge.className = `mh-sc-mkt-badge ${mktOpen ? 'is-live' : 'is-closed'}`;
+            mktBadge.textContent = isFrozen ? 'TGT 2 HIT · LTP FROZEN' : (mktOpen ? 'LIVE' : 'MARKET CLOSED · FROZEN');
+            mktBadge.className = `mh-sc-mkt-badge ${isFrozen ? 'is-frozen' : (mktOpen ? 'is-live' : 'is-closed')}`;
         }
 
         const statsEl = document.getElementById('mh-sc-stats');
@@ -713,189 +716,196 @@
         }
 
         const sig = state.signal;
+        const mhEng = getMhEng();
         const shortSide = String(sig.optionType || 'CE').toUpperCase() === 'PE' ? 'PE' : 'CE';
+        const strikeTxt = (sig.strike && String(sig.strike) !== '--') ? String(sig.strike) : '';
+        const contractTitle = `${sig.symbol || '--'} ${strikeTxt ? `${strikeTxt} ` : ''}${shortSide}`.trim();
+        const expTxt = (sig.expiryTag && String(sig.expiryTag) !== '--') ? String(sig.expiryTag) : '';
         const t1Txt = Number(sig.target1) > 0 ? `₹${fmtPrice(sig.target1)}` : '--';
         const t2Txt = Number(sig.target2) > 0 ? `₹${fmtPrice(sig.target2)}` : '--';
         const slTxt = Number(sig.sl) > 0 ? `₹${fmtPrice(sig.sl)}` : '--';
         const entryDisplay = trade.entry.isMoved ? trade.entry.displayPrice : (Number(sig.entry) || trade.entry.displayPrice);
-        const exitRefPx = trade.exit ? (trade.exit.isMoved ? trade.exit.displayPrice : (Number(sig.liveLtp) > 0 ? Number(sig.liveLtp) : trade.exit.displayPrice)) : Number(sig.liveLtp);
+        const exitRefPx = trade.exit
+            ? (trade.exit.isMoved ? trade.exit.displayPrice : (Number(sig.liveLtp) > 0 ? Number(sig.liveLtp) : trade.exit.displayPrice))
+            : Number(sig.liveLtp);
         const pnlInfo = buildPnlMeta(sig, entryDisplay, exitRefPx);
         const durTxt = (trade.exit && trade.exit.durationText) || trade.entry.durationText || '';
         const light = isLightMode();
+        const isFrozen = Boolean(mhEng && typeof mhEng.isLtpFrozen === 'function' && mhEng.isLtpFrozen(sig));
+        const statusLabel = trade.exit
+            ? (trade.exit.label || sig.resultText || 'COMPLETED')
+            : (sig.resultText || 'OPEN');
+        const boxTone = trade.exit
+            ? (trade.exit.tone === 'loss' ? 'is-loss' : (trade.exit.tone === 'sqoff' ? 'is-sqoff' : 'is-win'))
+            : (String(sig.status || '').toUpperCase() === 'TGT_1_HIT' ? 'is-win' : 'is-entry');
+        const createdDt = [
+            trade.entry.dateText || sig.dateStr || '',
+            trade.entry.timeOnlyText || sig.timeStr || ''
+        ].filter(Boolean).join(' · ');
+        const exitDt = trade.exit
+            ? [trade.exit.dateText || '', trade.exit.timeOnlyText || ''].filter(Boolean).join(' · ')
+            : '';
 
-        // Populate rich Entry suggestion box (positioned comfortably ABOVE candles by default)
+        // Single modern elevated Suggestion Box positioned WELL ABOVE candles,
+        // connected by TWO crisp lines: Entry (creation) candle AND Exit (completion) candle!
+        if (xBox) xBox.classList.add('hidden');
         let eRect = null;
-        if (hasEntry) {
+        if (hasEntry || hasExit) {
+            eBox.className = `mh-sc-sugg-box mh-sc-sugg-unified ${boxTone}`;
             eBox.innerHTML = `
+                <div class="mh-sc-sugg-accent ${boxTone}"></div>
                 <div class="mh-sc-sugg-head">
-                    <span class="mh-sc-sugg-dot is-entry"></span>
-                    <strong>ENTRY CREATED</strong>
-                    <span class="mh-sc-sugg-side">${esc(shortSide)}</span>
+                    <span class="mh-sc-sugg-dot ${boxTone}"></span>
+                    <span class="mh-sc-sugg-contract">${esc(contractTitle)}</span>
+                    <span class="mh-sc-sugg-side ${shortSide === 'PE' ? 'is-pe' : 'is-ce'}">${esc(shortSide)}</span>
+                    <span class="mh-sc-sugg-result ${boxTone}">${esc(statusLabel)}</span>
                     <span class="mh-sc-drag-grip" aria-hidden="true">⋮⋮</span>
                 </div>
-                <div class="mh-sc-sugg-dt">${esc(trade.entry.dateText || '')}${trade.entry.timeOnlyText ? ` · ${esc(trade.entry.timeOnlyText)}` : ''}</div>
-                <div class="mh-sc-sugg-grid">
-                    <div><span>Entry</span><strong class="is-entry-val">${esc(trade.entry.priceText)}</strong></div>
-                    <div><span>SL</span><strong class="is-sl-val">${esc(slTxt)}</strong></div>
-                    <div><span>Target-1</span><strong class="is-t1-val">${esc(t1Txt)}</strong></div>
-                    <div><span>Target-2</span><strong class="is-t2-val">${esc(t2Txt)}</strong></div>
+                <div class="mh-sc-sugg-meta-row">
+                    <span class="mh-sc-sugg-dt" title="Suggestion Created Date & Time">
+                        <i class="fa-regular fa-clock" aria-hidden="true"></i> ${esc(createdDt || '--')}
+                    </span>
+                    ${expTxt ? `<span class="mh-sc-sugg-exp">${esc(expTxt)}</span>` : ''}
+                </div>
+                ${exitDt ? `<div class="mh-sc-sugg-meta-sub">Completed: <strong>${esc(exitDt)}</strong>${durTxt ? ` <span class="mh-sc-sugg-dur">⏱ ${esc(durTxt)}</span>` : ''}</div>` : ''}
+                <div class="mh-sc-sugg-grid is-four">
+                    <div class="mh-sc-tile is-entry-tile"><span>ENTRY</span><strong class="is-entry-val">${esc(trade.entry.priceText)}</strong></div>
+                    <div class="mh-sc-tile is-t1-tile"><span>TARGET-1</span><strong class="is-t1-val">${esc(t1Txt)}</strong></div>
+                    <div class="mh-sc-tile is-t2-tile"><span>TARGET-2</span><strong class="is-t2-val">${esc(t2Txt)}</strong></div>
+                    <div class="mh-sc-tile is-sl-tile"><span>SL</span><strong class="is-sl-val">${esc(slTxt)}</strong></div>
                 </div>
                 <div class="mh-sc-sugg-foot">
+                    <span class="mh-sc-sugg-ltp">${isFrozen ? 'Frozen LTP 🔒' : (trade.exit ? 'Exit LTP' : 'Live LTP')}: <strong>₹${fmtPrice(exitRefPx)}</strong></span>
                     <span class="mh-sc-sugg-pnl ${pnlInfo.cls}">P/L ${esc(pnlInfo.text)}</span>
-                    ${!trade.exit && durTxt ? `<span class="mh-sc-sugg-dur">⏱ ${esc(durTxt)}</span>` : ''}
                 </div>
             `;
             eBox.classList.remove('hidden');
-            const ew = Math.max(204, eBox.offsetWidth || 216);
-            const eh = Math.max(106, eBox.offsetHeight || 118);
+            const ew = Math.max(292, eBox.offsetWidth || 312);
+            const eh = Math.max(122, eBox.offsetHeight || 136);
             if (state.drag.entryBoxPos) {
                 eRect = {
                     x: clamp(state.drag.entryBoxPos.x, 8, Math.max(8, plotW - ew - 8)),
-                    y: clamp(state.drag.entryBoxPos.y, 8, Math.max(8, plotH - eh - 8)),
+                    y: clamp(state.drag.entryBoxPos.y, 44, Math.max(44, plotH - eh - 8)),
                     w: ew,
                     h: eh
                 };
             } else {
-                let bx = ex - ew * 0.5;
-                bx = clamp(bx, 10, Math.max(10, plotW - ew - 10));
-                // Place WELL ABOVE the candle high so candlesticks underneath remain fully readable
-                const eBarHigh = state.activeCandles[trade.entry.index]?.high;
-                const eHighY = Number.isFinite(eBarHigh) ? state.series.candles.priceToCoordinate(eBarHigh) : null;
-                const eAnchorTop = Number.isFinite(eHighY) ? Math.min(ey, eHighY) : ey;
-                let by = eAnchorTop - eh - 90;
-                if (by < 44) by = Math.max(44, ey + 64);
-                by = clamp(by, 44, Math.max(44, plotH - eh - 8));
+                // Center above midpoint between creation & completion candles (or above entry candle if OPEN)
+                const anchorX = (hasEntry && hasExit) ? ((ex + xx) * 0.5) : (hasEntry ? ex : xx);
+                let bx = clamp(anchorX - ew * 0.5, 12, Math.max(12, plotW - ew - 12));
+
+                // Highest candle top across entry/exit span so the suggestion box floats CLEANLY above all candles underneath
+                let highestY = hasEntry ? ey : xy;
+                if (hasEntry) {
+                    const eBarHigh = state.activeCandles[trade.entry.index]?.high;
+                    const eHighY = Number.isFinite(eBarHigh) ? state.series.candles.priceToCoordinate(eBarHigh) : null;
+                    if (Number.isFinite(eHighY)) highestY = Math.min(highestY, eHighY);
+                }
+                if (hasExit) {
+                    const xBarHigh = state.activeCandles[trade.exit.index]?.high;
+                    const xHighY = Number.isFinite(xBarHigh) ? state.series.candles.priceToCoordinate(xBarHigh) : null;
+                    if (Number.isFinite(xHighY)) highestY = Math.min(highestY, xHighY);
+                    if (hasEntry) {
+                        const loI = Math.min(trade.entry.index, trade.exit.index);
+                        const hiI = Math.max(trade.entry.index, trade.exit.index);
+                        for (let k = loI; k <= hiI; k++) {
+                            const bh = state.activeCandles[k]?.high;
+                            const hy = Number.isFinite(bh) ? state.series.candles.priceToCoordinate(bh) : null;
+                            if (Number.isFinite(hy)) highestY = Math.min(highestY, hy);
+                        }
+                    }
+                }
+                // Keep elevated comfortably ABOVE candle high (with clean breathing gap for connector lines)
+                let by = highestY - eh - 46;
+                if (by < 44) by = 44;
+                by = clamp(by, 44, Math.max(44, plotH - eh - 12));
                 eRect = { x: bx, y: by, w: ew, h: eh };
             }
+            eBox.style.left = `${Math.round(eRect.x)}px`;
+            eBox.style.top = `${Math.round(eRect.y)}px`;
         } else {
             eBox.classList.add('hidden');
         }
 
-        // Populate rich Exit suggestion box
-        let xRect = null;
-        if (hasExit && trade.exit) {
-            const toneCls = trade.exit.tone === 'loss' ? 'is-loss' : (trade.exit.tone === 'sqoff' ? 'is-sqoff' : 'is-win');
-            const exitPnl = buildPnlMeta(sig, entryDisplay, trade.exit.displayPrice);
-            xBox.className = `mh-sc-sugg-box is-exit ${toneCls}`;
-            xBox.innerHTML = `
-                <div class="mh-sc-sugg-head">
-                    <span class="mh-sc-sugg-dot ${toneCls}"></span>
-                    <strong>${esc(trade.exit.label)}</strong>
-                    ${durTxt ? `<span class="mh-sc-sugg-dur">⏱ ${esc(durTxt)}</span>` : ''}
-                    <span class="mh-sc-drag-grip" aria-hidden="true">⋮⋮</span>
-                </div>
-                <div class="mh-sc-sugg-dt">${esc(trade.exit.dateText || '')}${trade.exit.timeOnlyText ? ` · ${esc(trade.exit.timeOnlyText)}` : ''}</div>
-                <div class="mh-sc-sugg-grid">
-                    <div><span>Entry</span><strong class="is-entry-val">${esc(trade.entry.priceText)}</strong></div>
-                    <div><span>Exit</span><strong class="is-exit-val">${esc(trade.exit.priceText)}</strong></div>
-                    <div><span>T1 / T2</span><strong class="is-t2-val">${esc(t1Txt)} / ${esc(t2Txt)}</strong></div>
-                    <div><span>SL</span><strong class="is-sl-val">${esc(slTxt)}</strong></div>
-                </div>
-                <div class="mh-sc-sugg-foot">
-                    <span class="mh-sc-sugg-pnl ${exitPnl.cls}">P/L ${esc(exitPnl.text)}</span>
-                </div>
-            `;
-            xBox.classList.remove('hidden');
-            const xw = Math.max(216, xBox.offsetWidth || 232);
-            const xh = Math.max(106, xBox.offsetHeight || 118);
-            if (state.drag.exitBoxPos) {
-                xRect = {
-                    x: clamp(state.drag.exitBoxPos.x, 8, Math.max(8, plotW - xw - 8)),
-                    y: clamp(state.drag.exitBoxPos.y, 8, Math.max(8, plotH - xh - 8)),
-                    w: xw,
-                    h: xh
-                };
-            } else {
-                let bx = xx - xw * 0.5;
-                bx = clamp(bx, 10, Math.max(10, plotW - xw - 10));
-                // Place WELL ABOVE the exit candle high so candles are unobstructed
-                const xBarHigh = state.activeCandles[trade.exit.index]?.high;
-                const xHighY = Number.isFinite(xBarHigh) ? state.series.candles.priceToCoordinate(xBarHigh) : null;
-                const xAnchorTop = Number.isFinite(xHighY) ? Math.min(xy, xHighY) : xy;
-                let by = xAnchorTop - xh - 90;
-                if (by < 44) by = Math.max(44, xy + 64);
-                by = clamp(by, 44, Math.max(44, plotH - xh - 8));
-                xRect = { x: bx, y: by, w: xw, h: xh };
-
-                // Avoid overlapping with Entry suggestion box
-                if (eRect && rectsOverlap(eRect, xRect, 14)) {
-                    const tryRight = eRect.x + eRect.w + 18;
-                    const tryLeft = eRect.x - xw - 18;
-                    if (tryRight + xw <= plotW - 10) xRect.x = tryRight;
-                    else if (tryLeft >= 10) xRect.x = tryLeft;
-                    else {
-                        const tryBelow = clamp(eRect.y + eRect.h + 18, 38, Math.max(38, plotH - xh - 8));
-                        const tryAbove = clamp(eRect.y - xh - 18, 38, Math.max(38, plotH - xh - 8));
-                        xRect.y = !rectsOverlap(eRect, { ...xRect, y: tryBelow }, 8) ? tryBelow : tryAbove;
-                    }
-                }
-            }
-        } else {
-            xBox.classList.add('hidden');
-        }
-
-        if (eRect) {
-            eBox.style.left = `${Math.round(eRect.x)}px`;
-            eBox.style.top = `${Math.round(eRect.y)}px`;
-        }
-        if (xRect) {
-            xBox.style.left = `${Math.round(xRect.x)}px`;
-            xBox.style.top = `${Math.round(xRect.y)}px`;
-        }
-
-        const entryColor = '#f59e0b';
-        const exitColor = trade.exit ? trade.exit.color : '#22c55e';
+        const entryColor = light ? '#d97706' : '#f59e0b';
+        const exitColor = trade.exit ? trade.exit.color : (light ? '#16a34a' : '#22c55e');
         const parts = [];
 
         // Subtle vertical candle guide hairlines (aligned with draggable line handles)
         if (hasEntry) {
-            parts.push(`<line x1="${ex.toFixed(1)}" y1="22" x2="${ex.toFixed(1)}" y2="${plotH}" stroke="${entryColor}" stroke-opacity="0.48" stroke-width="1.3" stroke-dasharray="4 4" />`);
+            parts.push(`<line x1="${ex.toFixed(1)}" y1="22" x2="${ex.toFixed(1)}" y2="${plotH}" stroke="${entryColor}" stroke-opacity="0.42" stroke-width="1.2" stroke-dasharray="4 4" />`);
         }
         if (hasExit) {
-            parts.push(`<line x1="${xx.toFixed(1)}" y1="22" x2="${xx.toFixed(1)}" y2="${plotH}" stroke="${exitColor}" stroke-opacity="0.48" stroke-width="1.3" stroke-dasharray="4 4" />`);
+            parts.push(`<line x1="${xx.toFixed(1)}" y1="22" x2="${xx.toFixed(1)}" y2="${plotH}" stroke="${exitColor}" stroke-opacity="0.42" stroke-width="1.2" stroke-dasharray="4 4" />`);
         }
 
-        // Direct dashed span line connecting Entry candle -> Target/SL Hit candle
+        // Direct subtle span line connecting Creation candle -> Completion candle
         if (hasEntry && hasExit) {
-            parts.push(`<line x1="${ex.toFixed(1)}" y1="${ey.toFixed(1)}" x2="${xx.toFixed(1)}" y2="${xy.toFixed(1)}" stroke="${exitColor}" stroke-opacity="0.28" stroke-width="5" stroke-linecap="round" />`);
-            parts.push(`<line x1="${ex.toFixed(1)}" y1="${ey.toFixed(1)}" x2="${xx.toFixed(1)}" y2="${xy.toFixed(1)}" stroke="${exitColor}" stroke-width="2" stroke-dasharray="6 4" stroke-linecap="round" />`);
-            const dx = xx - ex;
-            const dy = xy - ey;
-            const dist = Math.hypot(dx, dy);
+            parts.push(`<line x1="${ex.toFixed(1)}" y1="${ey.toFixed(1)}" x2="${xx.toFixed(1)}" y2="${xy.toFixed(1)}" stroke="${exitColor}" stroke-opacity="0.18" stroke-width="5" stroke-linecap="round" />`);
+            parts.push(`<line x1="${ex.toFixed(1)}" y1="${ey.toFixed(1)}" x2="${xx.toFixed(1)}" y2="${xy.toFixed(1)}" stroke="${exitColor}" stroke-opacity="0.7" stroke-width="1.7" stroke-dasharray="5 4" stroke-linecap="round" />`);
+            const dist = Math.hypot(xx - ex, xy - ey);
             if (dist > 78 && trade.exit?.durationText) {
                 const mx = (ex + xx) * 0.5;
                 const my = (ey + xy) * 0.5;
                 const pillTxt = `⏱ ${trade.exit.durationText}`;
-                const pw = Math.max(64, pillTxt.length * 6.9 + 16);
-                const pillFill = light ? 'rgba(255,255,255,0.95)' : 'rgba(15,23,42,0.92)';
+                const pw = Math.max(64, pillTxt.length * 6.8 + 16);
+                const pillFill = light ? 'rgba(255,255,255,0.96)' : 'rgba(15,23,42,0.94)';
                 const pillTextColor = light ? '#0f172a' : '#f8fafc';
-                parts.push(`<rect x="${(mx - pw * 0.5).toFixed(1)}" y="${(my - 11).toFixed(1)}" width="${pw.toFixed(1)}" height="22" rx="11" fill="${pillFill}" stroke="${exitColor}" stroke-width="1.4" />`);
+                parts.push(`<rect x="${(mx - pw * 0.5).toFixed(1)}" y="${(my - 11).toFixed(1)}" width="${pw.toFixed(1)}" height="22" rx="11" fill="${pillFill}" stroke="${exitColor}" stroke-width="1.35" />`);
                 parts.push(`<text x="${mx.toFixed(1)}" y="${(my + 4).toFixed(1)}" text-anchor="middle" fill="${pillTextColor}" font-size="10.5" font-weight="700" font-family="Inter,system-ui,sans-serif">${esc(pillTxt)}</text>`);
             }
         }
 
-        // Leader line: Entry candle -> Entry suggestion box
+        const buildCurvedConnector = (sx, sy, tx, ty, color, dashed, label) => {
+            const cpx = sx + (tx - sx) * 0.25;
+            const cpy = sy + (ty - sy) * 0.65;
+            const dashAttr = dashed ? ' stroke-dasharray="5 3"' : '';
+            const halo = light ? 'rgba(255,255,255,0.88)' : 'rgba(9,14,26,0.85)';
+            let s = '';
+            s += `<path d="M ${sx.toFixed(1)} ${sy.toFixed(1)} Q ${cpx.toFixed(1)} ${cpy.toFixed(1)} ${tx.toFixed(1)} ${ty.toFixed(1)}" fill="none" stroke="${halo}" stroke-width="3.6" stroke-linecap="round"${dashAttr} />`;
+            s += `<path d="M ${sx.toFixed(1)} ${sy.toFixed(1)} Q ${cpx.toFixed(1)} ${cpy.toFixed(1)} ${tx.toFixed(1)} ${ty.toFixed(1)}" fill="none" stroke="${color}" stroke-width="2" stroke-linecap="round"${dashAttr} />`;
+            s += `<circle cx="${sx.toFixed(1)}" cy="${sy.toFixed(1)}" r="4" fill="${color}" stroke="${halo}" stroke-width="1.5" />`;
+            if (label) {
+                const lw = Math.max(46, label.length * 6.4 + 12);
+                const lx = clamp(tx - lw * 0.5, 6, plotW - lw - 6);
+                const ly = clamp(ty + 11, 20, plotH - 22);
+                const pillFill = light ? '#ffffff' : '#0b1120';
+                s += `<rect x="${lx.toFixed(1)}" y="${ly.toFixed(1)}" width="${lw.toFixed(1)}" height="17" rx="4" fill="${pillFill}" stroke="${color}" stroke-width="1.2" />`;
+                s += `<text x="${(lx + lw * 0.5).toFixed(1)}" y="${(ly + 11.8).toFixed(1)}" text-anchor="middle" fill="${color}" font-size="9" font-weight="800" font-family="JetBrains Mono, monospace">${esc(label)}</text>`;
+            }
+            return s;
+        };
+
+        // Connector Line 1: Suggestion Box -> Creation (Entry) Candle
         if (hasEntry && eRect) {
-            const ea = closestBoxAnchor(eRect, ex, ey);
-            parts.push(`<line x1="${ex.toFixed(1)}" y1="${ey.toFixed(1)}" x2="${ea.x.toFixed(1)}" y2="${ea.y.toFixed(1)}" stroke="${entryColor}" stroke-width="1.75" stroke-linecap="round" />`);
-            parts.push(`<circle cx="${ea.x.toFixed(1)}" cy="${ea.y.toFixed(1)}" r="3.5" fill="${entryColor}" />`);
+            const ea = {
+                x: clamp(ex < eRect.x + eRect.w * 0.5 ? eRect.x + eRect.w * 0.24 : eRect.x + eRect.w * 0.5, eRect.x + 18, eRect.x + eRect.w - 18),
+                y: eRect.y + eRect.h
+            };
+            if (!hasExit) ea.x = clamp(ex, eRect.x + 20, eRect.x + eRect.w - 20);
+            if (ey < eRect.y) ea.y = eRect.y;
+            parts.push(buildCurvedConnector(ea.x, ea.y, ex, ey, entryColor, false, 'ENTRY'));
         }
 
-        // Leader line: Exit candle -> Exit suggestion box
-        if (hasExit && xRect) {
-            const xa = closestBoxAnchor(xRect, xx, xy);
-            parts.push(`<line x1="${xx.toFixed(1)}" y1="${xy.toFixed(1)}" x2="${xa.x.toFixed(1)}" y2="${xa.y.toFixed(1)}" stroke="${exitColor}" stroke-width="1.75" stroke-linecap="round" />`);
-            parts.push(`<circle cx="${xa.x.toFixed(1)}" cy="${xa.y.toFixed(1)}" r="3.5" fill="${exitColor}" />`);
+        // Connector Line 2: Suggestion Box -> Completion (Target / SL Hit) Candle
+        if (hasExit && eRect) {
+            const xa = {
+                x: clamp(xx > eRect.x + eRect.w * 0.5 ? eRect.x + eRect.w * 0.76 : eRect.x + eRect.w * 0.5, eRect.x + 18, eRect.x + eRect.w - 18),
+                y: eRect.y + eRect.h
+            };
+            if (xy < eRect.y) xa.y = eRect.y;
+            const exitTag = trade.exit?.tone === 'loss' ? 'SL HIT' : (trade.exit?.tone === 'sqoff' ? 'SQ-OFF' : (String(sig.status) === 'TGT_2_HIT' ? 'TGT 2' : 'TGT 1'));
+            parts.push(buildCurvedConnector(xa.x, xa.y, xx, xy, exitColor, true, exitTag));
         }
 
-        // Glowing candle anchor dots (drawn on top of lines)
+        // Glowing candle anchor dots (drawn on top of connector lines)
         if (hasEntry) {
             parts.push(`<circle cx="${ex.toFixed(1)}" cy="${ey.toFixed(1)}" r="10" fill="${entryColor}" fill-opacity="0.22" />`);
-            parts.push(`<circle cx="${ex.toFixed(1)}" cy="${ey.toFixed(1)}" r="5" fill="${entryColor}" stroke="#0f172a" stroke-width="2" />`);
+            parts.push(`<circle cx="${ex.toFixed(1)}" cy="${ey.toFixed(1)}" r="5" fill="${entryColor}" stroke="${light ? '#ffffff' : '#0f172a'}" stroke-width="2" />`);
         }
         if (hasExit) {
             parts.push(`<circle cx="${xx.toFixed(1)}" cy="${xy.toFixed(1)}" r="11" fill="${exitColor}" fill-opacity="0.24" />`);
-            parts.push(`<circle cx="${xx.toFixed(1)}" cy="${xy.toFixed(1)}" r="5.5" fill="${exitColor}" stroke="#0f172a" stroke-width="2" />`);
+            parts.push(`<circle cx="${xx.toFixed(1)}" cy="${xy.toFixed(1)}" r="5.5" fill="${exitColor}" stroke="${light ? '#ffffff' : '#0f172a'}" stroke-width="2" />`);
         }
 
         svg.innerHTML = parts.join('');
@@ -976,7 +986,7 @@
                 horzLines: { color: pal.grid }
             },
             crosshair: { mode: 1 },
-            rightPriceScale: { borderColor: pal.border, scaleMargins: { top: 0.08, bottom: 0.18 } },
+            rightPriceScale: { borderColor: pal.border, scaleMargins: { top: 0.30, bottom: 0.16 } },
             timeScale: {
                 borderColor: pal.border,
                 timeVisible: true,
@@ -1290,7 +1300,8 @@
                         const iv = Number(isPut ? row.peIv : row.ceIv);
                         const ltp = Number(isPut ? row.peLtp : row.ceLtp);
                         if (Number.isFinite(iv) && iv > 2) state.liveIv = iv;
-                        if (Number.isFinite(ltp) && ltp > 0) {
+                        const isFrozen = Boolean(mhEng.isLtpFrozen && mhEng.isLtpFrozen(sig));
+                        if (!isFrozen && Number.isFinite(ltp) && ltp > 0) {
                             sig.liveLtp = ltp;
                             const calc = mhEng.computePnlAndChange(sig.entry, ltp, sig.lotSize);
                             sig.pnl = calc.pnl;
@@ -1310,10 +1321,11 @@
         }
     }
 
-    function openChart(sig) {
+    function openChart(sig, opts = {}) {
         if (!sig) return;
         const modal = ensureModalDom();
         state.signal = { ...sig };
+        state.returnTab = String((opts && opts.returnTab) || '');
         state.isOpen = true;
         state.chartMode = 'option';
         state.timeframe = '5m';
@@ -1347,7 +1359,7 @@
             if (!state.isOpen || !state.signal) return;
             const mhEng = getMhEng();
             const now = Date.now();
-            if (mhEng && (!mhEng.isSegmentMarketOpen(state.signal.segment, now) || mhEng.isContractExpired(state.signal.expiryTag, now))) {
+            if (mhEng && (mhEng.isLtpFrozen?.(state.signal) || !mhEng.isSegmentMarketOpen(state.signal.segment, now) || mhEng.isContractExpired(state.signal.expiryTag, now))) {
                 return;
             }
             loadChartData(true);
@@ -1356,7 +1368,9 @@
 
     function closeChart() {
         const modal = document.getElementById('mh-strike-chart-modal');
+        const returnTab = state.returnTab;
         state.isOpen = false;
+        state.returnTab = '';
         if (state.pollTimer) {
             clearInterval(state.pollTimer);
             state.pollTimer = null;
@@ -1364,6 +1378,9 @@
         disposeChart();
         if (modal) modal.classList.add('hidden');
         document.body.style.overflow = state.prevOverflow;
+        if (returnTab === 'other-equities' && window.RfOtherEquities && typeof window.RfOtherEquities.openTab === 'function') {
+            window.RfOtherEquities.openTab();
+        }
         window.scrollTo({ top: state.prevScrollY, behavior: 'instant' });
     }
 

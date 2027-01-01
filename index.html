@@ -163,6 +163,10 @@
                         <i data-lucide="bell-ring" class="rf-icon"></i>
                         <span>NOTIFICATION MSG</span>
                     </button>
+                    <button class="nav-btn" id="tab-other-equities" data-workspace-title="Other Equities — NSE F&amp;O Scanner">
+                        <i data-lucide="building-2" class="rf-icon"></i>
+                        <span>Other Equities</span>
+                    </button>
                     <button class="nav-btn" id="tab-samco-web" data-workspace-title="SAMCO Web Portal" data-i18n-workspace-title="ws_samco">
                         <i data-lucide="arrow-up-right" class="rf-icon"></i>
                         <span data-i18n="nav_samco">SAMCO Web</span>
@@ -826,6 +830,85 @@
                                 <tbody id="mh-table-tbody">
                                     <tr>
                                         <td colspan="19" class="mh-empty-row">No qualifying signals yet. Active gates: <strong>INTRADAY (≥80%)</strong> · <strong>INDEX &gt; 75%</strong> · <strong>MCX ≥ 85%</strong> · <strong>EQUITY ≥ 85%</strong>. Instant 0ms sync with audio alerts.</td>
+                                    </tr>
+                                </tbody>
+                            </table>
+                        </div>
+                    </section>
+                </div>
+
+                <!-- Dedicated Workspace: Other Equities (NSE F&O Equities outside core 12) -->
+                <div id="other-equities-tab-content" class="mh-shell hidden" role="region" aria-label="Other Equities NSE F&amp;O Scanner">
+                    <div class="mh-header-bar">
+                        <div class="mh-header-left">
+                            <h2><i class="fa-solid fa-building-columns" aria-hidden="true"></i> OTHER EQUITIES <span class="mh-tag">NSE F&amp;O</span></h2>
+                            <p>Exclusive high-conviction Call/Put suggestions on NSE-listed F&amp;O equities outside core 12 (e.g. <strong>POWERINDIA</strong>, HAL, BEL, DIXON, PERSISTENT…) · Gates: <strong>≥ 85%</strong> &amp; Target Points <strong>&gt; 15</strong> · Double-click row for Strike Chart (<strong>ESC</strong> returns here)</p>
+                        </div>
+                        <div class="mh-header-actions">
+                            <span id="oe-status-pill" class="mh-status-pill is-live">Ready</span>
+                            <button type="button" id="oe-scan-btn" class="mh-hdr-btn">
+                                <i class="fa-solid fa-magnifying-glass-chart" aria-hidden="true"></i> Scan NSE
+                            </button>
+                            <button type="button" id="oe-clear-all-btn" class="mh-hdr-btn is-danger">
+                                <i class="fa-solid fa-trash-can" aria-hidden="true"></i> Clear All
+                            </button>
+                        </div>
+                    </div>
+
+                    <div class="mh-controls-row">
+                        <div id="oe-view-tabs" class="mh-view-tabs" role="tablist" aria-label="Other Equities Views">
+                            <button type="button" class="mh-view-btn active" data-oe-view="live" role="tab">
+                                LIVE SIGNALS <span id="oe-cnt-live">0</span>
+                            </button>
+                            <button type="button" class="mh-view-btn is-archive" data-oe-view="contract_over" role="tab">
+                                Contract Over <span id="oe-cnt-over">0</span>
+                            </button>
+                        </div>
+                        <form id="oe-add-sym-form" class="mh-seg-filters oe-add-sym-form">
+                            <input type="text" id="oe-add-sym-input" class="oe-add-sym-input" placeholder="Scan NSE stock (e.g. POWERINDIA)" aria-label="Add NSE stock symbol" autocomplete="off">
+                            <button type="submit" class="mh-hdr-btn">
+                                <i class="fa-solid fa-plus" aria-hidden="true"></i> Scan Stock
+                            </button>
+                        </form>
+                    </div>
+
+                    <section class="mh-table-card" aria-label="Other Equities Signals Table">
+                        <div class="mh-table-head">
+                            <h3><i class="fa-solid fa-bolt" aria-hidden="true"></i> Other Equities — Live Signals Feed</h3>
+                            <div class="mh-table-meta">
+                                <span class="mh-live-dot" aria-hidden="true"></span>
+                                <span>Exclusive Feed · TGT-2 LTP Frozen</span>
+                                <span id="oe-table-count" class="mh-count-pill">0 Open</span>
+                            </div>
+                        </div>
+                        <div class="mh-table-wrap">
+                            <table class="mh-tbl">
+                                <thead>
+                                    <tr>
+                                        <th>DATE</th>
+                                        <th>TIME (Min Ago)</th>
+                                        <th>TAB</th>
+                                        <th>CALL/PUT</th>
+                                        <th>SCRIPT NAME</th>
+                                        <th>EXP. DATE</th>
+                                        <th>STRIKE PRICE</th>
+                                        <th class="mh-th-narration">NARRATION</th>
+                                        <th>LOT SIZE</th>
+                                        <th class="mh-th-chk" title="Check to pin on top">CHECK BOX</th>
+                                        <th>ENTRY</th>
+                                        <th>LIVE RATE</th>
+                                        <th class="mh-th-pnl">P/L</th>
+                                        <th>TARGET-1</th>
+                                        <th>TARGET-2</th>
+                                        <th class="mh-th-sl">SL</th>
+                                        <th class="mh-th-tgtpts">TGT POINTS</th>
+                                        <th>RESULT</th>
+                                        <th>CHANGE%</th>
+                                    </tr>
+                                </thead>
+                                <tbody id="oe-table-tbody">
+                                    <tr>
+                                        <td colspan="19" class="mh-empty-row">No active Other Equities suggestions yet. Scans NSE F&amp;O stocks outside core 12 (including <strong>POWERINDIA</strong>) with <strong>≥ 85%</strong> probability &amp; Target Points <strong>&gt; 15</strong>.</td>
                                     </tr>
                                 </tbody>
                             </table>
@@ -4282,13 +4365,13 @@
 
     <script src="/rf-i18n.js" defer></script>
     <script src="/rf-tradingview-charts.js?v=20261221a" defer></script>
-    <script src="/ai-charts-engine.js?v=20261222d" defer></script>
-    <script src="/ai-digital-engine.js?v=20261221u" defer></script>
-    <script src="/master-hub-engine.js?v=20261231mh31" defer></script>
-    <script src="/rf-ai-charts.js?v=20261230mh26" defer></script>
-    <script src="/aio-strategy-engine.js?v=20261221a" defer></script>
+    <script src="/ai-charts-engine.js?v=20270101hol1" defer></script>
+    <script src="/ai-digital-engine.js?v=20270101hol1" defer></script>
+    <script src="/master-hub-engine.js?v=20270101oe1" defer></script>
+    <script src="/rf-ai-charts.js?v=20270101oe1" defer></script>
+    <script src="/aio-strategy-engine.js?v=20270101hol1" defer></script>
     <script src="/rf-all-in-one.js?v=20261230mh26" defer></script>
-    <script src="/rf-notif-hub.js?v=20261231mh30" defer></script>
+    <script src="/rf-notif-hub.js?v=20270101oe1" defer></script>
     <script src="/rf-net-health.js?v=20261214a" defer></script>
     <script src="/rf-terminal-ui.js?v=20261231mh28" defer></script>
     <script type="module" src="/rf-tanstack-grid.js"></script>
@@ -4297,12 +4380,15 @@
     <script src="/demo-trading-engine.js?v=20261231demo5" defer></script>
     <script src="/rf-demo-trading.js?v=20261231demo5" defer></script>
     <script src="/strike-chart-engine.js?v=20261229mh17" defer></script>
-    <script src="/rf-strike-chart.js?v=20261229mh19" defer></script>
+    <script src="/rf-strike-chart.js?v=20270101oe1" defer></script>
     <script src="/intraday-scalping-engine.js?v=20261229mh5" defer></script>
-    <script src="/rf-master-hub.js?v=20261231mh31" defer></script>
+    <script src="/rf-master-hub.js?v=20270101oe1" defer></script>
     <script src="/rf-intraday-engine.js?v=20261230mh26" defer></script>
     <script src="/special-equity-engine.js?v=20261228seq4" defer></script>
     <script src="/rf-special-equity.js?v=20261230mh26" defer></script>
-    <script src="/app.js?v=20270101bhav4" defer></script>
+    <script src="/other-equities-engine.js?v=20270101oe1" defer></script>
+    <script src="/rf-other-equities.js?v=20270101oe1" defer></script>
+    <script src="/rf-sidebar-badges.js?v=20270101oe1" defer></script>
+    <script src="/app.js?v=20270101oe1" defer></script>
 </body>
 </html>

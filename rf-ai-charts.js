@@ -2988,6 +2988,19 @@
 
         const resultLabel = formatSignalResultLabel(sig);
         const sigTimeStr = fmtTimeShort(sig.signalTime);
+        const sigDateStr = (() => {
+            const t = Number(sig.signalTime);
+            if (!Number.isFinite(t) || t <= 0) return '';
+            const ms = t > 1e12 ? t : t * 1000;
+            try {
+                return new Date(ms).toLocaleDateString('en-IN', {
+                    timeZone: 'Asia/Kolkata',
+                    day: '2-digit',
+                    month: 'short'
+                }).toUpperCase();
+            } catch (_) { return ''; }
+        })();
+        const sigDateTimeDisplay = sigDateStr ? `${sigDateStr} · ${sigTimeStr}` : sigTimeStr;
 
         const arrowSvg = isBuy
             ? `<svg class="rf-ai-dir-svg" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3L21 14H15.5V21H8.5V14H3L12 3Z" fill="currentColor"/></svg>`
@@ -3009,6 +3022,7 @@
             ? `<span class="rf-ai-master-chip" title="Master Call — Highest Profit Point Potential & AI Charts All-Indicators Confluence">★ MASTER CALL</span>`
             : '';
         const possVal = Number.isFinite(Number(sig.possibilityPct)) ? Math.round(Number(sig.possibilityPct)) : (sig.strengthScore || sig.confidence || 75);
+        const fallbackSym = String(pane.ocSymbol || pane.chartSymbol || '').replace(/\.NS$/i, '').toUpperCase();
 
         const optBarHtml = plan
             ? `<div class="rf-ai-win-optbar">` +
@@ -3016,7 +3030,7 @@
                 `<strong class="rf-ai-opt-contract">${escapeHtml(plan.contractLabel)}</strong>` +
                 `${masterChipHtml}` +
               `</div>`
-            : (masterChipHtml ? `<div class="rf-ai-win-optbar">${masterChipHtml}</div>` : '');
+            : `<div class="rf-ai-win-optbar"><span class="rf-ai-opt-tag ${isBuy ? 'is-ce' : 'is-pe'}">${escapeHtml(isBuy ? 'CE' : 'PE')}</span><strong class="rf-ai-opt-contract">${escapeHtml(fallbackSym)}</strong>${masterChipHtml}</div>`;
 
         const fmtWinRounded = (v) => {
             const n = Number(v);
@@ -3031,7 +3045,7 @@
                     <span class="rf-ai-win-title">${escapeHtml(tierLabel)}</span>
                 </span>
                 <span class="rf-ai-win-head-meta">
-                    <span class="rf-ai-win-time" title="${escapeHtml(tr('aic_sig_time'))}">${escapeHtml(sigTimeStr)}</span>
+                    <span class="rf-ai-win-time" title="${escapeHtml(tr('aic_sig_time'))}">${escapeHtml(sigDateTimeDisplay)}</span>
                     <span class="rf-ai-win-status" title="Target Possibility (%)">${possVal}%</span>
                 </span>
             </div>
@@ -4811,13 +4825,18 @@
         const interval = String(opts.interval || '5m').toLowerCase();
 
         const incomingRecords = [];
+        const scriptCodeForOc = getScriptCodeForChart(symbol);
         for (const s of signals) {
             const plan = planMap?.get(s.id) || null;
             if (api && typeof api.buildAiDigitalLedgerRecord === 'function') {
+                const liveOc = opts.ocData || (typeof getLiveOcForLedgerScript === 'function'
+                    ? getLiveOcForLedgerScript(scriptCodeForOc, plan?.expiryTag || plan?.expiry || '')
+                    : null);
                 const rec = api.buildAiDigitalLedgerRecord(symbol, s, plan, {
                     source,
                     interval,
-                    decimals: opts.decimals
+                    decimals: opts.decimals,
+                    ocData: liveOc
                 });
                 if (rec) incomingRecords.push(rec);
             }

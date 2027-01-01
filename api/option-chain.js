@@ -109,6 +109,32 @@ let yahooSession = { cookie: '', crumb: '', ts: 0 };
  * contract after exchange close: 15:30 IST for NSE/BSE, 23:30 IST for MCX) to
  * the next live current-month / upcoming expiry (e.g. SILVERM 28DEC2026 -> 25JAN2027).
  */
+const NSE_FIXED_HOLIDAYS_MMDD = new Set(['01-26', '08-15', '10-02', '12-25']);
+
+function dayDiffIso(isoA, isoB) {
+    const a = Date.parse(`${String(isoA || '').trim()}T00:00:00Z`);
+    const b = Date.parse(`${String(isoB || '').trim()}T00:00:00Z`);
+    if (!Number.isFinite(a) || !Number.isFinite(b)) return Infinity;
+    return Math.round((a - b) / 86400000);
+}
+
+function findClosestHolidayExpiryIso(requestedIso, activeExpiries, maxDays = 3) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(String(requestedIso || ''))) return '';
+    if (!Array.isArray(activeExpiries) || activeExpiries.length === 0) return '';
+    let best = '';
+    let bestAbs = Infinity;
+    for (const exp of activeExpiries) {
+        const iso = String(exp || '').trim();
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(iso)) continue;
+        const abs = Math.abs(dayDiffIso(iso, requestedIso));
+        if (abs <= maxDays && abs < bestAbs) {
+            bestAbs = abs;
+            best = iso;
+        }
+    }
+    return best;
+}
+
 export function resolveActiveOptionExpiry(expiries, currentExpiry = '', segment = 'NSE_BSE', nowMs = Date.now()) {
     const istOffsetMs = 5.5 * 60 * 60 * 1000;
     const istDate = new Date(Number(nowMs) + istOffsetMs);
@@ -406,6 +432,20 @@ async function fetchGrowwOptionChain(symbol, requestedExpiry, fullChain = false,
     }
 
     if (ocRes.status !== 'fulfilled' || !ocRes.value.ok) {
+        if (requestedExpiry && !_rolloverGuard) {
+            const fallbackChain = await fetchGrowwOptionChain(cleanSym, '', fullChain, true).catch(() => null);
+            if (fallbackChain && !fallbackChain.noFno && Array.isArray(fallbackChain.rows) && fallbackChain.rows.length > 0) {
+                const nearIso = findClosestHolidayExpiryIso(requestedExpiry, fallbackChain.expiries || [fallbackChain.expiry], 3);
+                if (nearIso) {
+                    const resolved = nearIso === fallbackChain.expiry
+                        ? fallbackChain
+                        : await fetchGrowwOptionChain(cleanSym, nearIso, fullChain, true);
+                    if (resolved && !resolved.noFno && Array.isArray(resolved.rows) && resolved.rows.length > 0) {
+                        return { ...resolved, requestedExpiry, resolvedHolidayExpiry: true };
+                    }
+                }
+            }
+        }
         if (!isIndex) {
             return {
                 symbol: cleanSym,
@@ -437,6 +477,21 @@ async function fetchGrowwOptionChain(symbol, requestedExpiry, fullChain = false,
     const optionChain = ocJson?.optionChain;
     const rawList = optionChain?.optionChains || [];
     if (rawList.length === 0) {
+        // Handle NSE/BSE holiday-shifted expiries (e.g. 2027-01-26 Republic Day -> 2027-01-25)
+        if (requestedExpiry && !_rolloverGuard) {
+            const fallbackChain = await fetchGrowwOptionChain(cleanSym, '', fullChain, true).catch(() => null);
+            if (fallbackChain && !fallbackChain.noFno && Array.isArray(fallbackChain.rows) && fallbackChain.rows.length > 0) {
+                const nearIso = findClosestHolidayExpiryIso(requestedExpiry, fallbackChain.expiries || [fallbackChain.expiry], 3);
+                if (nearIso) {
+                    const resolved = nearIso === fallbackChain.expiry
+                        ? fallbackChain
+                        : await fetchGrowwOptionChain(cleanSym, nearIso, fullChain, true);
+                    if (resolved && !resolved.noFno && Array.isArray(resolved.rows) && resolved.rows.length > 0) {
+                        return { ...resolved, requestedExpiry, resolvedHolidayExpiry: true };
+                    }
+                }
+            }
+        }
         if (!isIndex) {
             return {
                 symbol: cleanSym,
@@ -1087,9 +1142,13 @@ export default async function handler(req, res) {
                 p.then(d => {
                     if (d && Array.isArray(d.rows) && d.rows.length > 0) {
                         const actualExp = normalizeExpIso(d.expiry);
+                        const isHolidayShift = Boolean(d.resolvedHolidayExpiry && e && actualExp && Math.abs(dayDiffIso(e, actualExp)) <= 3);
                         if (e && actualExp && actualExp !== e) {
-                            // Store under actual expiry rather than poisoning requested keyExact
-                            chainCache.set(`${symAlias}:${actualExp}:full`, { data: d, ts: Date.now() });
+                            const cleanData = isHolidayShift ? { ...d, resolvedHolidayExpiry: false, requestedExpiry: '' } : d;
+                            chainCache.set(`${symAlias}:${actualExp}:full`, { data: cleanData, ts: Date.now() });
+                            if (isHolidayShift) {
+                                chainCache.set(k, { data: d, ts: Date.now() });
+                            }
                         } else {
                             chainCache.set(k, { data: d, ts: Date.now() });
                         }
@@ -1125,9 +1184,14 @@ export default async function handler(req, res) {
             const data = fetchChainForSwr(symAlias, expIso);
             if (!data || !Array.isArray(data.rows) || data.rows.length === 0) continue;
 
-            // Strict expiry check so we never mix premiums across expiries
+            // Strict expiry check so we never mix premiums across expiries; allow ±3 day holiday shift ONLY when explicitly resolved
             const dataExpIso = normalizeExpIso(data.expiry);
-            if (expIso && dataExpIso && dataExpIso !== expIso) continue;
+            const isHolidayShift = Boolean(
+                expIso && dataExpIso && dataExpIso !== expIso
+                && data.resolvedHolidayExpiry === true
+                && Math.abs(dayDiffIso(expIso, dataExpIso)) <= 3
+            );
+            if (expIso && dataExpIso && dataExpIso !== expIso && !isHolidayShift) continue;
 
             let bestRow = null;
             let matchedExact = false;
@@ -1166,7 +1230,8 @@ export default async function handler(req, res) {
                 change: chg,
                 delta: delta || 0,
                 spotPrice: toNum(data.spotPrice ?? data.underlyingPrice),
-                matchedExact
+                matchedExact,
+                ...(isHolidayShift ? { resolvedHolidayExpiry: true } : {})
             });
         }
         res.setHeader('Cache-Control', 'no-store');

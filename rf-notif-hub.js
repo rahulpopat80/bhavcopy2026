@@ -427,11 +427,24 @@
         const isSensex = sym === 'SENSEX';
         const isNifty = sym === 'NIFTY50' || sym === 'NIFTY';
 
+        const fixedHolidaysMmDd = new Set(['01-26', '08-15', '10-02', '12-25']);
+        const adjustHolidayIso = (iso) => {
+            if (!/^\d{4}-\d{2}-\d{2}$/.test(String(iso || ''))) return iso;
+            const d = new Date(`${iso}T00:00:00Z`);
+            for (let i = 0; i < 6; i++) {
+                const cur = d.toISOString().slice(0, 10);
+                const wd = d.getUTCDay();
+                if (wd !== 0 && wd !== 6 && !fixedHolidaysMmDd.has(cur.slice(5))) return cur;
+                d.setUTCDate(d.getUTCDate() - 1);
+            }
+            return iso;
+        };
+
         const lastWeekday = (y, m, targetDow) => {
             const last = new Date(Date.UTC(y, m, 0));
             const diff = (last.getUTCDay() - targetDow + 7) % 7;
             last.setUTCDate(last.getUTCDate() - diff);
-            return last.toISOString().slice(0, 10);
+            return adjustHolidayIso(last.toISOString().slice(0, 10));
         };
 
         if (isMcx) {
@@ -452,7 +465,7 @@
             let addDays = (targetDow - dow + 7) % 7;
             if (addDays === 0 && mins > 930) addDays = 7;
             d.setUTCDate(d.getUTCDate() + addDays);
-            return isoToExpiryTag(d.toISOString().slice(0, 10));
+            return isoToExpiryTag(adjustHolidayIso(d.toISOString().slice(0, 10)));
         }
         const curLastTue = lastWeekday(year, month, 2);
         const curIso = `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
@@ -1224,6 +1237,17 @@
         const t2 = Number(rec.target2) || 0;
         const sl = Number(rec.sl) || 0;
 
+        // Permanently freeze LTP once Target-2 is genuinely hit & confirmed
+        if (rec.status === 'TGT_2_HIT' && rec.optOutcomeConfirmed && (Number(rec.frozenLtp) > 0 || ltp > 0)) {
+            const lockedPx = Number(rec.frozenLtp) > 0 ? Number(rec.frozenLtp) : ltp;
+            rec.frozenLtp = lockedPx;
+            rec.liveLtp = lockedPx;
+            rec.ltpFrozen = true;
+            rec.resultText = statusDisplayText('TGT_2_HIT', lockedPx, rec.resultText);
+            rec.chancePct = 100;
+            return rec;
+        }
+
         if (fromLiveOptionFeed && ltp > 0) {
             rec.isLiveOcLtp = true;
             rec.optPeakLtp = Math.max(Number(rec.optPeakLtp) || 0, ltp);
@@ -1250,6 +1274,8 @@
                 if (t2 > entry && ltp >= t2) {
                     rec.status = 'TGT_2_HIT';
                     rec.optOutcomeConfirmed = true;
+                    rec.frozenLtp = ltp;
+                    rec.ltpFrozen = true;
                 } else if (t1 > entry && ltp >= t1 && rec.status !== 'TGT_2_HIT') {
                     rec.status = 'TGT_1_HIT';
                     rec.optOutcomeConfirmed = true;
@@ -1263,7 +1289,11 @@
                 // Unconfirmed or spot-derived status MUST NOT show false Target/SL Hit when option prices never reached it
                 if (t2 > entry && ltp >= t2) {
                     rec.status = 'TGT_2_HIT';
-                    if (fromLiveOptionFeed || rec.isLiveOcLtp) rec.optOutcomeConfirmed = true;
+                    if (fromLiveOptionFeed || rec.isLiveOcLtp) {
+                        rec.optOutcomeConfirmed = true;
+                        rec.frozenLtp = ltp;
+                        rec.ltpFrozen = true;
+                    }
                 } else if (t1 > entry && ltp >= t1) {
                     rec.status = 'TGT_1_HIT';
                     if (fromLiveOptionFeed || rec.isLiveOcLtp) rec.optOutcomeConfirmed = true;
@@ -2921,6 +2951,7 @@
         const mhEng = global.MasterHubEngine;
         const canPollRec = r => {
             if (!r) return false;
+            if (r.status === 'TGT_2_HIT' && r.optOutcomeConfirmed && (Number(r.frozenLtp) > 0 || Number(r.liveLtp) > 0)) return false;
             if (!mhEng || typeof mhEng.isSegmentMarketOpen !== 'function') return true;
             if (typeof mhEng.isContractExpired === 'function' && mhEng.isContractExpired(r.expiryTag, now)) return false;
             if (!allowClosed) {
@@ -2994,6 +3025,7 @@
                     atmStrike: Number(q.atmStrike || 0),
                     delta: Number(q.delta || 0),
                     matchedExact: q.matchedExact !== false,
+                    resolvedHolidayExpiry: Boolean(q.resolvedHolidayExpiry),
                     ts
                 });
                 count += 1;
@@ -3014,6 +3046,11 @@
     }
 
     function applyOptionBatchQuoteToRecord(rec) {
+        if (!rec) return 0;
+        // Confirmed TGT_2_HIT LTP is permanently frozen at the hit price
+        if (rec.status === 'TGT_2_HIT' && rec.optOutcomeConfirmed && (Number(rec.frozenLtp) > 0 || Number(rec.liveLtp) > 0)) {
+            return 0;
+        }
         const key = getOptionBatchKey(rec);
         const q = optionLtpCache.get(key);
         if (!q || !(q.ltp > 0)) return 0;
@@ -3026,7 +3063,20 @@
         }
         const recExpIso = expiryTagToIso(rec.expiryTag);
         const qExpIso = expiryTagToIso(q.expiry);
-        if (recExpIso && qExpIso && qExpIso !== recExpIso) return 0;
+        let expiryHealed = false;
+        if (recExpIso && qExpIso && qExpIso !== recExpIso) {
+            const absDays = Math.abs(Math.round((Date.parse(`${recExpIso}T00:00:00Z`) - Date.parse(`${qExpIso}T00:00:00Z`)) / 86400000));
+            if (q.resolvedHolidayExpiry === true && absDays <= 3) {
+                const healedTag = isoToExpiryTag(qExpIso);
+                if (healedTag) {
+                    rec.expiryTag = healedTag;
+                    rec.expiry = qExpIso;
+                    expiryHealed = true;
+                }
+            } else {
+                return 0;
+            }
+        }
 
         rec.isLiveOcLtp = true;
         const prev = Number(rec.liveLtp || 0);
@@ -3036,6 +3086,10 @@
             rec.liveLtp = q.ltp;
             rec.lastLtpAt = q.ts;
             return rec.ltpTrend;
+        }
+        if (expiryHealed) {
+            rec.lastLtpAt = q.ts;
+            return 1;
         }
         rec.lastLtpAt = Math.max(Number(rec.lastLtpAt) || 0, Number(q.ts) || 0);
         if (!rec.ltpTrend && q.change !== 0) {
