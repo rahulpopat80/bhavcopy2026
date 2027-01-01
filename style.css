@@ -16644,3 +16644,355 @@ body.light-mode #tab-samco-web.active i {
     color: #fef3c7;
 }
 
+/* Unified 19-Column Table Helpers (shared across Master Hub, Notification Msg, Other Equities, AI Digital List, Option Tips) */
+.mh-meta-sel-all {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.25rem;
+    font-size: 0.68rem;
+    font-weight: 700;
+    color: #cbd5e1;
+    cursor: pointer;
+    user-select: none;
+}
+body.light-mode .mh-meta-sel-all {
+    color: #334155;
+}
+.mh-del-sel-chk {
+    width: 13px;
+    height: 13px;
+    margin-left: 0.22rem;
+    vertical-align: middle;
+    accent-color: #ef4444;
+    cursor: pointer;
+}
+.mh-seg-badge.is-other-eq {
+    background: rgba(6, 182, 212, 0.22);
+    border-color: rgba(34, 211, 238, 0.72);
+    color: #67e8f9;
+}
+body.light-mode .mh-seg-badge.is-other-eq {
+    background: #cffafe;
+    border-color: #06b6d4;
+    color: #0e7490;
+}
+.mh-tbl tfoot tr.notif-total-row td {
+    padding: 0.48rem 0.42rem;
+    font-size: 0.72rem;
+    font-weight: 700;
+    background: #111827;
+    border-top: 1px solid #263244;
+    color: #e2e8f0;
+}
+body.light-mode .mh-tbl tfoot tr.notif-total-row td {
+    background: #f1f5f9;
+    border-top-color: #cbd5e1;
+    color: #0f172a;
+}
+.mh-tbl tbody tr.is-unseen td.mh-sym-cell strong {
+    color: #fde68a;
+}
+body.light-mode .mh-tbl tbody tr.is-unseen td.mh-sym-cell strong {
+    color: #92400e;
+}
+.mh-tbl a.mh-seg-badge {
+    text-decoration: none;
+}
+.mh-tbl a.mh-seg-badge:hover {
+    filter: brightness(1.15);
+}
+.mh-tbl td.mh-tab-cell .mh-seg-badge {
+    max-width: 118px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+/* =========================================================================
+   CANONICAL UNIFIED TABLE PARITY LOCK
+   Ensures NOTIFICATION MSG (main + events), OTHER EQUITIES, AI DIGITAL LIST,
+   and OPTION TIPS match Master Command Hub's "Unified Live Signals &
+   Notification Feed" table identically (font, size, padding, colors, badges).
+   ========================================================================= */
+.mh-table-card {
+    background: #0f172a;
+    border: 1px solid #1e293b;
+    border-radius: 12px;
+    overflow: hidden;
+}
+.mh-table-card .mh-table-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+    padding: 0.72rem 0.95rem;
+    background: #111827;
+    border-bottom: 1px solid #1e293b;
+}
+.mh-table-card .mh-table-head h3 {
+    margin: 0;
+    font-family: inherit;
+    font-size: 0.92rem;
+    font-weight: 800;
+    line-height: 1.3;
+    color: #f8fafc;
+}
+.mh-table-card .mh-table-wrap {
+    width: 100%;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+}
+.mh-tbl,
+.mh-tbl.notif-main-tbl,
+.mh-tbl.notif-events-tbl,
+#option-tips-table.mh-tbl {
+    width: 100% !important;
+    min-width: 1060px !important;
+    border-collapse: collapse !important;
+    font-family: inherit !important;
+    font-size: 0.74rem !important;
+    font-weight: 400;
+    line-height: normal;
+    color: #e2e8f0;
+}
+:root:not([data-theme="light"]) .mh-tbl thead th,
+:root:not([data-theme="light"]) .mh-tbl.notif-main-tbl thead th,
+:root:not([data-theme="light"]) .mh-tbl.notif-events-tbl thead th,
+:root:not([data-theme="light"]) #option-tips-table.mh-tbl thead th {
+    position: sticky;
+    top: 0;
+    z-index: 2;
+    background: #151e31 !important;
+    background-color: #151e31 !important;
+    color: #e2e8f0 !important;
+    font-family: inherit !important;
+    font-size: 0.60rem !important;
+    font-weight: 700 !important;
+    letter-spacing: 0.015em !important;
+    line-height: normal !important;
+    text-transform: uppercase !important;
+    padding-top: 0.46rem !important;
+    padding-bottom: 0.46rem !important;
+    border-bottom: 1px solid #263244 !important;
+    white-space: nowrap !important;
+    text-align: right;
+}
+:root:not([data-theme="light"]) .mh-tbl thead th.mh-th-pnl,
+:root:not([data-theme="light"]) .mh-tbl thead th:nth-child(13),
+:root:not([data-theme="light"]) .mh-tbl.notif-main-tbl thead th.mh-th-pnl,
+:root:not([data-theme="light"]) .mh-tbl.notif-main-tbl thead th:nth-child(13),
+:root:not([data-theme="light"]) .mh-tbl.notif-events-tbl thead th.mh-th-pnl,
+:root:not([data-theme="light"]) .mh-tbl.notif-events-tbl thead th:nth-child(13),
+:root:not([data-theme="light"]) #option-tips-table.mh-tbl thead th.mh-th-pnl,
+:root:not([data-theme="light"]) #option-tips-table.mh-tbl thead th:nth-child(13) {
+    background: #1e3a8a !important;
+    background-color: #1e3a8a !important;
+    color: #dbeafe !important;
+    border-left: 1px solid rgba(96, 165, 250, 0.45) !important;
+    border-right: 1px solid rgba(96, 165, 250, 0.45) !important;
+}
+.mh-tbl thead th:nth-child(1),
+.mh-tbl thead th:nth-child(2),
+.mh-tbl thead th:nth-child(3),
+.mh-tbl thead th:nth-child(4),
+.mh-tbl thead th:nth-child(5),
+.mh-tbl thead th:nth-child(8),
+.mh-tbl thead th:nth-child(18),
+.mh-tbl tbody td:nth-child(1),
+.mh-tbl tbody td:nth-child(2),
+.mh-tbl tbody td:nth-child(3),
+.mh-tbl tbody td:nth-child(4),
+.mh-tbl tbody td:nth-child(5),
+.mh-tbl tbody td:nth-child(8),
+.mh-tbl tbody td:nth-child(18) {
+    text-align: left !important;
+}
+.mh-tbl thead th.mh-th-chk,
+.mh-tbl tbody td.mh-chk-cell {
+    text-align: center !important;
+}
+.mh-tbl tbody td,
+.mh-tbl.notif-main-tbl tbody td,
+.mh-tbl.notif-events-tbl tbody td,
+#option-tips-table.mh-tbl tbody td {
+    padding-top: 0.44rem !important;
+    padding-bottom: 0.44rem !important;
+    padding-left: 0.19rem;
+    padding-right: 0.19rem;
+    border-bottom: 1px solid rgba(30, 41, 59, 0.85) !important;
+    font-size: 0.74rem !important;
+    line-height: normal !important;
+    white-space: nowrap !important;
+    text-align: right;
+    vertical-align: middle !important;
+}
+.mh-tbl tbody td.mh-time-cell,
+#option-tips-table.mh-tbl tbody td.mh-time-cell {
+    line-height: 1.18 !important;
+}
+.mh-tbl tbody td.mh-narration-cell,
+.mh-tbl.notif-main-tbl tbody td.mh-narration-cell,
+.mh-tbl.notif-events-tbl tbody td.mh-narration-cell,
+#option-tips-table.mh-tbl tbody td.mh-narration-cell {
+    font-family: var(--font-mono) !important;
+    font-size: 0.71rem !important;
+    font-weight: 700 !important;
+    letter-spacing: 0.01em !important;
+    color: #fcd34d !important;
+    padding-left: 0.28rem !important;
+    padding-right: 0.28rem !important;
+}
+.mh-tbl tbody td.aid-ltp-cell,
+.mh-tbl tbody td.aid-ltp-cell .aid-ltp-val {
+    font-family: inherit !important;
+    font-size: 0.74rem !important;
+    font-weight: 400 !important;
+    letter-spacing: normal !important;
+    color: inherit !important;
+    text-shadow: none !important;
+}
+.mh-tbl tbody td.mh-td-pnl,
+#option-tips-table.mh-tbl tbody td.mh-td-pnl {
+    font-weight: 700 !important;
+}
+.mh-tbl tbody td .mh-del-row-btn.notif-seen-btn,
+.mh-tbl tbody td .mh-del-row-btn.aid-seen-btn,
+.mh-tbl tbody td .mh-del-row-btn.ot-chart-btn {
+    min-width: 0 !important;
+    width: auto !important;
+    height: auto !important;
+    margin-left: 0.25rem !important;
+    padding: 0.12rem 0.28rem !important;
+    border: 1px solid transparent !important;
+    border-radius: 4px !important;
+    background: transparent !important;
+    color: #64748b !important;
+    font-size: 0.68rem !important;
+    line-height: 1 !important;
+    vertical-align: middle !important;
+}
+.mh-tbl tbody td .mh-del-row-btn.notif-seen-btn.is-unseen,
+.mh-tbl tbody td .mh-del-row-btn.aid-seen-btn.is-unseen {
+    color: #38bdf8 !important;
+    opacity: 1 !important;
+}
+.mh-tbl tbody td .mh-del-row-btn.ot-chart-btn:hover {
+    color: #fbbf24 !important;
+    border-color: rgba(251, 191, 36, 0.45) !important;
+    background: rgba(251, 191, 36, 0.16) !important;
+}
+.mh-tbl tbody td .mh-del-row-btn.notif-seen-btn:hover,
+.mh-tbl tbody td .mh-del-row-btn.aid-seen-btn:hover {
+    color: #38bdf8 !important;
+    border-color: rgba(56, 189, 248, 0.45) !important;
+    background: rgba(56, 189, 248, 0.16) !important;
+}
+.mh-tbl tbody tr.ot-row-exit td:first-child {
+    box-shadow: inset 2px 0 0 #f59e0b;
+}
+.mh-tbl tbody tr.ot-row-exit {
+    background: rgba(245, 158, 11, 0.04);
+}
+.mh-tbl tbody tr:not(.mh-row-new):hover {
+    background: rgba(30, 41, 59, 0.55) !important;
+}
+.mh-tbl tbody tr.is-pinned {
+    background: rgba(245, 158, 11, 0.08) !important;
+}
+@media (min-width: 1200px) {
+    .mh-tbl thead th,
+    .mh-tbl.notif-main-tbl thead th,
+    .mh-tbl.notif-events-tbl thead th,
+    #option-tips-table.mh-tbl thead th,
+    .mh-tbl tbody td,
+    .mh-tbl.notif-main-tbl tbody td,
+    .mh-tbl.notif-events-tbl tbody td,
+    #option-tips-table.mh-tbl tbody td {
+        padding-left: 6px !important;
+        padding-right: 6px !important;
+    }
+}
+html[data-theme="light"] .mh-tbl,
+body.light-mode .mh-tbl,
+html[data-theme="light"] .mh-tbl.notif-events-tbl,
+body.light-mode .mh-tbl.notif-events-tbl,
+html[data-theme="light"] #option-tips-table.mh-tbl,
+body.light-mode #option-tips-table.mh-tbl {
+    color: #1e293b !important;
+}
+html[data-theme="light"] .mh-tbl thead th,
+body.light-mode .mh-tbl thead th,
+html[data-theme="light"] .mh-tbl.notif-events-tbl thead th,
+body.light-mode .mh-tbl.notif-events-tbl thead th,
+html[data-theme="light"] #option-tips-table.mh-tbl thead th,
+body.light-mode #option-tips-table.mh-tbl thead th {
+    background: #f1f5f9 !important;
+    color: #0f172a !important;
+    border-bottom: 1px solid #cbd5e1 !important;
+    font-family: inherit !important;
+    font-size: 0.60rem !important;
+    font-weight: 700 !important;
+    letter-spacing: 0.015em !important;
+    text-transform: uppercase !important;
+    padding-top: 0.46rem !important;
+    padding-bottom: 0.46rem !important;
+    white-space: nowrap !important;
+}
+html[data-theme="light"] .mh-tbl thead th.mh-th-pnl,
+html[data-theme="light"] .mh-tbl thead th:nth-child(13),
+html[data-theme="light"] .mh-tbl.notif-events-tbl thead th.mh-th-pnl,
+html[data-theme="light"] .mh-tbl.notif-events-tbl thead th:nth-child(13),
+html[data-theme="light"] #option-tips-table.mh-tbl thead th.mh-th-pnl,
+html[data-theme="light"] #option-tips-table.mh-tbl thead th:nth-child(13),
+body.light-mode .mh-tbl thead th.mh-th-pnl,
+body.light-mode .mh-tbl thead th:nth-child(13),
+body.light-mode .mh-tbl.notif-events-tbl thead th.mh-th-pnl,
+body.light-mode .mh-tbl.notif-events-tbl thead th:nth-child(13),
+body.light-mode #option-tips-table.mh-tbl thead th.mh-th-pnl,
+body.light-mode #option-tips-table.mh-tbl thead th:nth-child(13) {
+    background: #bfdbfe !important;
+    color: #1e3a8a !important;
+    border-left: 1px solid #93c5fd !important;
+    border-right: 1px solid #93c5fd !important;
+}
+html[data-theme="light"] .mh-tbl tbody td,
+body.light-mode .mh-tbl tbody td,
+html[data-theme="light"] .mh-tbl.notif-events-tbl tbody td,
+body.light-mode .mh-tbl.notif-events-tbl tbody td,
+html[data-theme="light"] #option-tips-table.mh-tbl tbody td,
+body.light-mode #option-tips-table.mh-tbl tbody td {
+    border-bottom-color: #e2e8f0 !important;
+}
+html[data-theme="light"] .mh-tbl tbody td.mh-narration-cell,
+html[data-theme="light"] .mh-tbl.notif-main-tbl tbody td.mh-narration-cell,
+html[data-theme="light"] .mh-tbl.notif-events-tbl tbody td.mh-narration-cell,
+html[data-theme="light"] #option-tips-table.mh-tbl tbody td.mh-narration-cell,
+body.light-mode .mh-tbl tbody td.mh-narration-cell,
+body.light-mode .mh-tbl.notif-main-tbl tbody td.mh-narration-cell,
+body.light-mode .mh-tbl.notif-events-tbl tbody td.mh-narration-cell,
+body.light-mode #option-tips-table.mh-tbl tbody td.mh-narration-cell {
+    color: #6d28d9 !important;
+}
+html[data-theme="light"] .mh-tbl tbody tr:not(.mh-row-new):hover,
+body.light-mode .mh-tbl tbody tr:not(.mh-row-new):hover {
+    background: #f1f5f9 !important;
+}
+html[data-theme="light"] .mh-tbl tbody td.mh-td-pnl,
+body.light-mode .mh-tbl tbody td.mh-td-pnl {
+    background: #e0edff !important;
+    border-left: 1px solid #bfdbfe !important;
+    border-right: 1px solid #bfdbfe !important;
+}
+html[data-theme="light"] .mh-tbl tbody tr:not(.mh-row-new):hover td.mh-td-pnl,
+body.light-mode .mh-tbl tbody tr:not(.mh-row-new):hover td.mh-td-pnl {
+    background: #dbeafe !important;
+}
+html[data-theme="light"] .mh-tbl tbody td.mh-td-pnl.is-pos,
+body.light-mode .mh-tbl tbody td.mh-td-pnl.is-pos {
+    color: #047857 !important;
+}
+html[data-theme="light"] .mh-tbl tbody td.mh-td-pnl.is-neg,
+body.light-mode .mh-tbl tbody td.mh-td-pnl.is-neg {
+    color: #dc2626 !important;
+}

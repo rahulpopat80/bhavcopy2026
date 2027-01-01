@@ -1637,9 +1637,7 @@
                 } else if (
                     k.startsWith('rf_notif_hub_') ||
                     k.startsWith('rf_special_equity_') ||
-                    k.startsWith('rf_ai_digital_') ||
-                    k.startsWith('rf_aio_locked_signals_') ||
-                    k.startsWith('rf_aio_master_signal_log')
+                    k.startsWith('rf_ai_digital_')
                 ) {
                     syncFromExistingSources({ silent: !state.hydrated, force: true });
                 }

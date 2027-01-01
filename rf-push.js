@@ -201,23 +201,18 @@
 
     function handleDeepLinkData(data) {
         if (!data || typeof data !== 'object') return;
-        const tabId = String(data.tabId || '').toLowerCase();
-        const aioTabBtn = document.getElementById('tab-all-in-one');
-        if (aioTabBtn) aioTabBtn.click();
-        if (window.RahulAllInOneTerminal && typeof window.RahulAllInOneTerminal.switchTab === 'function') {
-            const validTab = ['mcx', 'index', 'nse', 'log'].includes(tabId) ? tabId : 'log';
-            window.RahulAllInOneTerminal.switchTab(validTab);
-        }
+        const targetBtn = document.getElementById('tab-master-hub') || document.getElementById('tab-notification-msg');
+        if (targetBtn) targetBtn.click();
     }
 
     function applyInitialDeepLinkFromUrl() {
         try {
             const params = new URLSearchParams(window.location.search);
             const tab = params.get('tab');
-            const aioTab = params.get('aioTab');
-            if (tab === 'all-in-one' && aioTab) {
+            if (tab === 'master-hub' || tab === 'notification-msg') {
                 setTimeout(() => {
-                    handleDeepLinkData({ tabId: aioTab, symbolCode: params.get('sym') || '' });
+                    const el = document.getElementById(tab === 'notification-msg' ? 'tab-notification-msg' : 'tab-master-hub');
+                    if (el) el.click();
                 }, 450);
             }
         } catch (_) {}

@@ -698,8 +698,8 @@ function initEvents() {
     if (clearStorageBtn) {
         clearStorageBtn.addEventListener('click', () => {
             if (confirm('Are you sure you want to clear all saved Master file data from browser storage?')) {
-                const preservePrefixes = ['rf_google_session', 'rf_device_', 'rf_u_', 'rf_access_control', 'rf_software_', 'rf_app_', 'rf_notif_', 'rf_aio_pinned_'];
-                const preserveExact = new Set(['appPassword', 'rf_theme', 'rf_default_tf', 'rf_candle_ind_cfg_v2', 'rf_chart_trendlines_v1', 'rf_aio_pinned_ids_v1']);
+                const preservePrefixes = ['rf_google_session', 'rf_device_', 'rf_u_', 'rf_access_control', 'rf_software_', 'rf_app_', 'rf_notif_'];
+                const preserveExact = new Set(['appPassword', 'rf_theme', 'rf_default_tf', 'rf_candle_ind_cfg_v2', 'rf_chart_trendlines_v1']);
                 Object.keys(localStorage).forEach((k) => {
                     if (preserveExact.has(k) || preservePrefixes.some(p => k.startsWith(p))) return;
                     localStorage.removeItem(k);
@@ -715,7 +715,6 @@ function initEvents() {
     // Tab switching logic
     const tabNotificationMsg = document.getElementById('tab-notification-msg');
     const tabOtherEquities = document.getElementById('tab-other-equities');
-    const tabAllInOne    = document.getElementById('tab-all-in-one');
     const tabOverview    = document.getElementById('tab-overview');
     const tabResearch    = document.getElementById('tab-research');
     const tabPortfolio   = document.getElementById('tab-portfolio');
@@ -740,7 +739,6 @@ function initEvents() {
     
     const notificationMsgTabContent = document.getElementById('notification-msg-tab-content');
     const otherEquitiesTabContent   = document.getElementById('other-equities-tab-content');
-    const allInOneTabContent      = document.getElementById('all-in-one-tab-content');
     const overviewTabContent      = document.getElementById('overview-tab-content');
     const researchTabContent      = document.getElementById('research-tab-content');
     const portfolioTabContent     = document.getElementById('portfolio-tab-content');
@@ -766,7 +764,7 @@ function initEvents() {
     const tabAdmin = document.getElementById('tab-admin');
     const adminTabContent = document.getElementById('admin-tab-content');
 
-    let lastNonSamcoTabBtn = tabNotificationMsg || tabAllInOne || tabOverview || tabResearch;
+    let lastNonSamcoTabBtn = tabNotificationMsg || tabOverview || tabResearch;
     const hideAllTabs = (activePortal = false) => {
         const keepSamcoFullscreen = activePortal === true || activePortal === 'samco';
         const keepWaFullscreen = activePortal === 'wa';
@@ -776,9 +774,9 @@ function initEvents() {
         if (!keepWaFullscreen) {
             document.body.classList.remove('wa-fullscreen-mode');
         }
-        [notificationMsgTabContent, otherEquitiesTabContent, allInOneTabContent, overviewTabContent, researchTabContent, portfolioTabContent, resultsTabContent, watchlistTabContent, morningPicksTabContent, adviceTabContent, volPromoterTabContent, circuitsTabContent, globalIndicesTabContent, intradayTabContent, masterPieceTabContent, callPutTabContent, optionChainTabContent, optionTipsTabContent, candleChartTabContent, aiChartsTabContent, aiDigitalTabContent, aiDigitalListTabContent, samcoWebTabContent, whatsappWebTabContent, adminTabContent]
+        [notificationMsgTabContent, otherEquitiesTabContent, overviewTabContent, researchTabContent, portfolioTabContent, resultsTabContent, watchlistTabContent, morningPicksTabContent, adviceTabContent, volPromoterTabContent, circuitsTabContent, globalIndicesTabContent, intradayTabContent, masterPieceTabContent, callPutTabContent, optionChainTabContent, optionTipsTabContent, candleChartTabContent, aiChartsTabContent, aiDigitalTabContent, aiDigitalListTabContent, samcoWebTabContent, whatsappWebTabContent, adminTabContent]
             .forEach(el => el && el.classList.add('hidden'));
-        [tabNotificationMsg, tabOtherEquities, tabAllInOne, tabOverview, tabResearch, tabPortfolio, tabResults, tabWatchlist, tabMorning, tabAdvice, tabVolPromoter, tabCircuits, tabGlobalIndices, tabIntraday, tabMasterPiece, tabCallPut, tabOptionChain, tabOptionTips, tabCandleChart, tabAiCharts, tabAiDigital, tabAiDigitalList, tabSamcoWeb, tabWhatsappWeb, tabAdmin]
+        [tabNotificationMsg, tabOtherEquities, tabOverview, tabResearch, tabPortfolio, tabResults, tabWatchlist, tabMorning, tabAdvice, tabVolPromoter, tabCircuits, tabGlobalIndices, tabIntraday, tabMasterPiece, tabCallPut, tabOptionChain, tabOptionTips, tabCandleChart, tabAiCharts, tabAiDigital, tabAiDigitalList, tabSamcoWeb, tabWhatsappWeb, tabAdmin]
             .forEach(el => el && el.classList.remove('active'));
         if (window.RfAiCharts && typeof window.RfAiCharts.pause === 'function') {
             window.RfAiCharts.pause();
@@ -807,11 +805,11 @@ function initEvents() {
             return;
         }
         const tabMasterHub = document.getElementById('tab-master-hub');
-        const targetBtn = tabMasterHub || lastNonSamcoTabBtn || tabAllInOne || tabOverview || tabResearch;
+        const targetBtn = tabMasterHub || lastNonSamcoTabBtn || tabOverview || tabResearch;
         if (targetBtn) targetBtn.click();
     };
     window.__rfActivateLastTabFromWa = () => {
-        const targetBtn = lastNonSamcoTabBtn || tabAllInOne || tabOverview || tabResearch;
+        const targetBtn = lastNonSamcoTabBtn || tabOverview || tabResearch;
         if (targetBtn) targetBtn.click();
     };
 
@@ -825,17 +823,6 @@ function initEvents() {
             if (typeof window.renderNotificationMsgTab === 'function') {
                 window.renderNotificationMsgTab();
             }
-        });
-    }
-
-    if (tabAllInOne && allInOneTabContent) {
-        tabAllInOne.addEventListener('click', () => {
-            lastNonSamcoTabBtn = tabAllInOne;
-            hideAllTabs();
-            tabAllInOne.classList.add('active');
-            allInOneTabContent.classList.remove('hidden');
-            window.RfTerminalUI?.updateActiveWorkspaceTitle();
-            window.RahulAllInOneTerminal?.onTabShown?.();
         });
     }
 
@@ -9138,9 +9125,6 @@ window.applyLiveMarketPayload = function(d, opts = {}) {
     if (window.RfAiDigital && typeof window.RfAiDigital.applyLiveMarketStream === 'function') {
         window.RfAiDigital.applyLiveMarketStream(d, aiStreamSnapshot);
     }
-    if (window.RahulAllInOneTerminal && typeof window.RahulAllInOneTerminal.applyLiveMarketStream === 'function') {
-        window.RahulAllInOneTerminal.applyLiveMarketStream(d, aiStreamSnapshot);
-    }
 
     // 2. Update Call Put tab live strip (including separate INR, Mini & USD Gold/Silver cards, NASDAQ & HANG SENG)
     updateTickerPair('cp-live-nifty-val', 'cp-live-nifty-chg', activeNifty, { decimals: 2 });
@@ -14001,18 +13985,21 @@ function buildOtStatusHtml(tip) {
     const status = computeOtStatus(tip);
     if (tip.exitFlag || tip.exitMessage) {
         const exType = String(tip.exitType || '');
-        const pillCls = exType === 'TARGET_HIT' ? 'ot-exit-profit' : (exType === 'SL_HIT' ? 'ot-exit-sl' : '');
-        const msgCls = exType === 'TARGET_HIT' ? 'ot-exit-profit-msg' : (exType === 'SL_HIT' ? 'ot-exit-sl-msg' : '');
-        const pillLabel = exType === 'TARGET_HIT' ? 'EXIT · TARGET HIT' : (exType === 'SL_HIT' ? 'EXIT · SL HIT' : 'EXIT ALERT');
-        const exText = tip.exitMessage || status.label || 'EXIT POSITION';
-        return `
-            <div class="ot-status-exit-wrap">
-                <span class="ot-exit-pill ${pillCls}">${escapeOtHtml(pillLabel)}</span>
-                <span class="ot-exit-msg ${msgCls}">${escapeOtHtml(exText)}</span>
-            </div>
-        `;
+        const badgeCls = exType === 'TARGET_HIT' ? 'is-win' : (exType === 'SL_HIT' ? 'is-loss' : 'is-sqoff');
+        const badgeLabel = exType === 'TARGET_HIT' ? 'TGT HIT' : (exType === 'SL_HIT' ? 'SL HIT' : 'EXIT ALERT');
+        const exText = String(tip.exitMessage || status.label || 'EXIT POSITION').trim();
+        return `<span class="mh-res-badge ${badgeCls}" title="${escapeOtHtml(exText)}">${escapeOtHtml(badgeLabel)}</span>`;
     }
-    return `<span class="ot-status-text ${status.cls}">${escapeOtHtml(status.label)}</span>`;
+    if (status.cls === 'ot-status-hit' && status.label === 'TARGET HIT') {
+        return `<span class="mh-res-badge is-win">TGT HIT</span>`;
+    }
+    if (status.cls === 'ot-status-sl') {
+        return `<span class="mh-res-badge is-loss">${escapeOtHtml(String(status.label || 'SL HIT').toUpperCase())}</span>`;
+    }
+    const titleAttr = (status.label && status.label !== 'CALL OPEN' && status.label !== 'OPEN')
+        ? ` title="Live: ${escapeOtHtml(status.label)}"`
+        : '';
+    return `<span class="mh-res-badge is-open"${titleAttr}>OPEN</span>`;
 }
 
 function buildOtDtInnerHtml(tip, dtParts, isFresh) {
@@ -14027,27 +14014,74 @@ function buildOtDtInnerHtml(tip, dtParts, isFresh) {
     `;
 }
 
+function loadOtPinnedSet() {
+    try {
+        const raw = localStorage.getItem('rf_ot_pinned_ids_v1');
+        const arr = raw ? JSON.parse(raw) : [];
+        return new Set(Array.isArray(arr) ? arr.map(String) : []);
+    } catch (_) {
+        return new Set();
+    }
+}
+
+function saveOtPinnedSet(set) {
+    try {
+        localStorage.setItem('rf_ot_pinned_ids_v1', JSON.stringify(Array.from(set)));
+    } catch (_) {}
+}
+
+function formatOtMinAgo(ms, nowMs = Date.now()) {
+    const t = Number(ms);
+    if (!Number.isFinite(t) || t <= 0) return '';
+    const diffSec = Math.max(0, Math.floor((nowMs - t) / 1000));
+    const totalMins = Math.floor(diffSec / 60);
+    if (totalMins < 1) return '(Just Now)';
+    if (totalMins < 60) return `(${totalMins} Min Ago)`;
+    const hrs = Math.floor(totalMins / 60);
+    const rem = totalMins % 60;
+    if (hrs < 24) return rem > 0 ? `(${hrs} H ${rem} M Ago)` : `(${hrs} H Ago)`;
+    const days = Math.floor(hrs / 24);
+    const remH = hrs % 24;
+    return remH > 0 ? `(${days} D ${remH} H Ago)` : `(${days} D Ago)`;
+}
+
+function fmtOtPts(v) {
+    if (!Number.isFinite(v)) return '--';
+    const r = Math.round(v * 10) / 10;
+    return `${r > 0 ? '+' : ''}${Number.isInteger(r) ? r : r.toFixed(1)}`;
+}
+
 function renderOptionTipsTable() {
     const tbody = document.getElementById('option-tips-tbody');
     if (!tbody) return;
 
-    const filtered = optionTipsState.tips;
+    const countPill = document.getElementById('ot-table-count');
+    const filteredRaw = optionTipsState.tips;
+    if (countPill) countPill.textContent = `${filteredRaw.length} Tips`;
 
-    if (filtered.length === 0) {
+    if (filteredRaw.length === 0) {
         optionTipsState.renderedIdsKey = '';
         const msg = optionTipsState.lastUpdated === null
             ? 'Loading 1-second live Option, Gold/Silver & All NSE Tips...'
             : (optionTipsState.segment === 'EXIT'
                 ? 'No Exit / Book Profit alerts right now — active calls will show EXIT alert here automatically when triggered.'
                 : 'No active calls matched this filter. Select "All Sources" or clear search.');
-        tbody.innerHTML = `<tr><td colspan="10" class="ot-loading-cell">${escapeOtHtml(msg)}</td></tr>`;
+        tbody.innerHTML = `<tr><td colspan="19" class="mh-empty-row">${escapeOtHtml(msg)}</td></tr>`;
         return;
     }
 
-    const nowMs = Date.now();
-    const nextIdsKey = filtered.map(t => `${t.id}:${t.action}`).join('|');
+    const pinnedSet = loadOtPinnedSet();
+    const filtered = [...filteredRaw].sort((a, b) => {
+        const ap = pinnedSet.has(String(a.id || '')) ? 1 : 0;
+        const bp = pinnedSet.has(String(b.id || '')) ? 1 : 0;
+        if (ap !== bp) return bp - ap;
+        return 0;
+    });
 
-    // In-place update when row list hasn't changed -> zero DOM redraw, zero re-sort, zero scroll jump
+    const nowMs = Date.now();
+    const nextIdsKey = filtered.map(t => `${t.id}:${t.action}:${pinnedSet.has(String(t.id || '')) ? 1 : 0}`).join('|');
+
+    // In-place update when row list hasn't changed -> zero DOM redraw, zero scroll jump
     if (nextIdsKey === optionTipsState.renderedIdsKey && tbody.children.length === filtered.length) {
         const rows = tbody.children;
         for (let i = 0; i < filtered.length; i++) {
@@ -14056,24 +14090,50 @@ function renderOptionTipsTable() {
             if (!tr) continue;
             const curr = tip.currency || 'INR';
             const cmpNum = Number(tip.cmp);
+            const entryNum = Number(tip.entry);
             const prevCmp = optionTipsState.prevCmpMap.get(tip.id);
             let tickCls = '';
             if (Number.isFinite(cmpNum) && Number.isFinite(prevCmp)) {
-                if (cmpNum > prevCmp) tickCls = 'ot-tick-up';
-                else if (cmpNum < prevCmp) tickCls = 'ot-tick-down';
+                if (cmpNum > prevCmp) tickCls = 'mh-flash-up';
+                else if (cmpNum < prevCmp) tickCls = 'mh-flash-down';
             }
-
-            const ageMs = nowMs - Number(tip.issuedAtMs || tip.lastEventMs || 0);
-            const isFresh = Number.isFinite(ageMs) && ageMs >= 0 && ageMs < 15 * 60 * 1000;
-            const desiredRowCls = tip.exitFlag ? 'ot-row-exit' : (isFresh ? 'ot-row-fresh' : '');
-            if (tr.className !== desiredRowCls) tr.className = desiredRowCls;
 
             const cmpCell = tr.querySelector('[data-ot-cell="cmp"]');
             if (cmpCell) {
-                const desiredCls = `ot-num${tickCls ? ' ' + tickCls : ''}`;
-                if (cmpCell.className !== desiredCls) cmpCell.className = desiredCls;
                 const cmpText = formatOtPrice(tip.cmp, curr);
                 if (cmpCell.textContent !== cmpText) cmpCell.textContent = cmpText;
+                if (tickCls) {
+                    cmpCell.classList.remove('mh-flash-up', 'mh-flash-down');
+                    void cmpCell.offsetWidth;
+                    cmpCell.classList.add(tickCls);
+                }
+            }
+
+            const pnlCell = tr.querySelector('[data-ot-cell="pnl"]');
+            const chgCell = tr.querySelector('[data-ot-cell="chg"]');
+            if (Number.isFinite(entryNum) && entryNum > 0 && Number.isFinite(cmpNum) && cmpNum > 0) {
+                const isSell = tip.action === 'SELL';
+                const diff = isSell ? (entryNum - cmpNum) : (cmpNum - entryNum);
+                const lotNum = Number(tip.lotSize) > 0 ? Number(tip.lotSize) : 1;
+                const pnlVal = diff * lotNum;
+                if (pnlCell) {
+                    const sym = curr === 'USD' ? '$' : '₹';
+                    const pnlText = `${pnlVal > 0 ? '+' : (pnlVal < 0 ? '-' : '')}${sym}${Math.abs(pnlVal).toLocaleString('en-IN', { maximumFractionDigits: lotNum > 1 ? 0 : 2 })}`;
+                    if (pnlCell.textContent !== pnlText) pnlCell.textContent = pnlText;
+                    pnlCell.className = `mh-num mh-td-pnl ${pnlVal > 0 ? 'is-pos' : (pnlVal < 0 ? 'is-neg' : '')}`;
+                }
+                if (chgCell) {
+                    const chgPct = (diff / entryNum) * 100;
+                    const chgText = `${chgPct > 0 ? '+' : ''}${chgPct.toFixed(2)}%`;
+                    if (chgCell.textContent !== chgText) chgCell.textContent = chgText;
+                    chgCell.className = chgPct > 0 ? 'is-pos' : (chgPct < 0 ? 'is-neg' : '');
+                }
+            }
+
+            const agoEl = tr.querySelector('[data-ot-cell="ago"]');
+            if (agoEl) {
+                const agoTxt = formatOtMinAgo(tip.issuedAtMs || tip.lastEventMs, nowMs);
+                if (agoEl.textContent !== agoTxt) agoEl.textContent = agoTxt;
             }
 
             const statusCell = tr.querySelector('[data-ot-cell="status"]');
@@ -14084,47 +14144,71 @@ function renderOptionTipsTable() {
                     statusCell.dataset.otHash = statusHtml;
                 }
             }
-
-            if (tip.exitAtMs) {
-                const dtCellWrap = tr.querySelector('[data-ot-cell="dt"]');
-                if (dtCellWrap && !dtCellWrap.dataset.hasExit) {
-                    const dtParts = formatOtDateTimeParts(tip);
-                    dtCellWrap.innerHTML = buildOtDtInnerHtml(tip, dtParts, isFresh);
-                    dtCellWrap.dataset.hasExit = '1';
-                }
-            }
         }
         return;
     }
 
     const html = filtered.map(tip => {
+        const idStr = String(tip.id || '');
+        const isPinned = pinnedSet.has(idStr);
         const script = escapeOtHtml(tip.scriptName || '--');
-        const subMeta = escapeOtHtml(tip.publishedAt || tip.segment || '');
-        const action = tip.action === 'EXIT' ? 'EXIT' : (tip.action === 'SELL' ? 'SELL' : 'BUY');
-        const actionCls = action === 'EXIT' ? 'ot-action-exit' : (action === 'SELL' ? 'ot-action-sell' : 'ot-action-buy');
         const chartSym = escapeOtHtml(tip.chartSymbol || tip.scriptName || '');
         const curr = tip.currency || 'INR';
+        const action = tip.action === 'EXIT' ? 'EXIT' : (tip.action === 'SELL' ? 'SELL' : 'BUY');
+        const rawOpt = String(tip.optionType || '').trim().toUpperCase();
+        const sideLabel = (rawOpt === 'CE' || rawOpt === 'CALL') ? 'CE' : ((rawOpt === 'PE' || rawOpt === 'PUT') ? 'PE' : action);
+        const sideCls = (sideLabel === 'PE' || sideLabel === 'SELL' || sideLabel === 'EXIT') ? 'is-pe' : 'is-ce';
 
+        const entryNum = Number(tip.entry);
         const cmpNum = Number(tip.cmp);
-        const prevCmp = optionTipsState.prevCmpMap.get(tip.id);
-        let tickCls = '';
-        if (Number.isFinite(cmpNum) && Number.isFinite(prevCmp)) {
-            if (cmpNum > prevCmp) tickCls = 'ot-tick-up';
-            else if (cmpNum < prevCmp) tickCls = 'ot-tick-down';
+        const t1Num = Number(tip.target);
+        const t2Num = Number(tip.target2);
+        const slNum = Number(tip.stoploss);
+        const lotNum = Number(tip.lotSize) > 0 ? Number(tip.lotSize) : 0;
+        const isSell = action === 'SELL';
+
+        let pnlVal = NaN;
+        let chgPct = NaN;
+        if (Number.isFinite(entryNum) && entryNum > 0 && Number.isFinite(cmpNum) && cmpNum > 0) {
+            const diff = isSell ? (entryNum - cmpNum) : (cmpNum - entryNum);
+            pnlVal = diff * (lotNum > 0 ? lotNum : 1);
+            chgPct = (diff / entryNum) * 100;
         }
+        const currSym = curr === 'USD' ? '$' : '₹';
+        const pnlText = Number.isFinite(pnlVal)
+            ? `${pnlVal > 0 ? '+' : (pnlVal < 0 ? '-' : '')}${currSym}${Math.abs(pnlVal).toLocaleString('en-IN', { maximumFractionDigits: lotNum > 0 ? 0 : 2 })}`
+            : '--';
+        const pnlCls = Number.isFinite(pnlVal) ? (pnlVal > 0 ? 'is-pos' : (pnlVal < 0 ? 'is-neg' : '')) : '';
+        const chgText = Number.isFinite(chgPct) ? `${chgPct > 0 ? '+' : ''}${chgPct.toFixed(2)}%` : '--';
+        const chgCls = Number.isFinite(chgPct) ? (chgPct > 0 ? 'is-pos' : (chgPct < 0 ? 'is-neg' : '')) : '';
 
-        const safeUrl = sanitizeOtUrl(tip.sourceUrl);
-        const linkHtml = safeUrl
-            ? `<a href="${escapeOtHtml(safeUrl)}" target="_blank" rel="noopener noreferrer" class="ot-src-link" title="Open Brokerage Note"><i class="fa-solid fa-arrow-up-right-from-square"></i></a>`
-            : '';
+        const p1 = (Number.isFinite(entryNum) && entryNum > 0 && Number.isFinite(t1Num) && t1Num > 0) ? (isSell ? (entryNum - t1Num) : (t1Num - entryNum)) : NaN;
+        const p2 = (Number.isFinite(entryNum) && entryNum > 0 && Number.isFinite(t2Num) && t2Num > 0) ? (isSell ? (entryNum - t2Num) : (t2Num - entryNum)) : NaN;
+        const tgtPtsText = (Number.isFinite(p1) && Number.isFinite(p2))
+            ? `${fmtOtPts(p1)} / ${fmtOtPts(p2)}`
+            : (Number.isFinite(p1) ? `${fmtOtPts(p1)} pts` : '--');
+        const tgtPtsPos = (Number.isFinite(p1) && p1 > 0) || (Number.isFinite(p2) && p2 > 0);
 
-        const slEstNote = tip.stoplossEstimated ? '<span class="ot-sl-note" title="4% reference SL">ref</span>' : '';
         const dtParts = formatOtDateTimeParts(tip);
+        const agoTxt = formatOtMinAgo(tip.issuedAtMs || tip.lastEventMs, nowMs);
         const ageMs = nowMs - Number(tip.issuedAtMs || tip.lastEventMs || 0);
         const isFresh = Number.isFinite(ageMs) && ageMs >= 0 && ageMs < 15 * 60 * 1000;
         const statusHtml = buildOtStatusHtml(tip);
-        const rowCls = tip.exitFlag ? 'ot-row-exit' : (isFresh ? 'ot-row-fresh' : '');
-        const dtInnerHtml = buildOtDtInnerHtml(tip, dtParts, isFresh);
+        const rowCls = [isPinned ? 'is-pinned' : '', tip.exitFlag ? 'ot-row-exit' : (isFresh ? 'mh-row-new' : '')].filter(Boolean).join(' ');
+
+        const safeUrl = sanitizeOtUrl(tip.sourceUrl);
+        const tabLabel = String(tip.broker || tip.segment || 'TIP').trim().toUpperCase();
+        const tabBadgeCls = String(tip.segment || '').toUpperCase().includes('MCX') ? 'is-mcx'
+            : (String(tip.segment || '').toUpperCase().includes('OPT') ? 'is-index' : 'is-equity');
+        const tabBadgeHtml = safeUrl
+            ? `<a href="${escapeOtHtml(safeUrl)}" target="_blank" rel="noopener noreferrer" class="mh-seg-badge ${tabBadgeCls}" title="Open ${escapeOtHtml(tip.broker || 'Source')}">${escapeOtHtml(tabLabel)}</a>`
+            : `<span class="mh-seg-badge ${tabBadgeCls}">${escapeOtHtml(tabLabel)}</span>`;
+
+        const expText = String(tip.expiryTag || tip.expiry || '').trim() || '--';
+        const strikeText = (tip.strike !== undefined && tip.strike !== null && String(tip.strike).trim() !== '') ? String(tip.strike).trim() : '--';
+        const lotText = lotNum > 0 ? String(lotNum) : '--';
+        const slEstNote = tip.stoplossEstimated ? ' *' : '';
+
         const otNarration = ((window.MasterHubEngine && typeof window.MasterHubEngine.formatNarration === 'function')
             ? window.MasterHubEngine.formatNarration({
                 symbol: tip.chartSymbol || '',
@@ -14136,46 +14220,62 @@ function renderOptionTipsTable() {
             .replace(/\bPUT\b/g, 'PE').replace(/\bCALL\b/g, 'CE');
 
         return `
-            <tr class="${rowCls}" data-tip-id="${escapeOtHtml(tip.id || '')}" data-chart-symbol="${chartSym}" title="Double-click to open ${script} in Candle Chart">
-                <td>
-                    <div class="ot-script-cell">
-                        <div class="ot-script-main">
-                            <span class="ot-script-name">${script}</span>
-                            <span class="ot-script-sub">${subMeta}</span>
-                        </div>
-                        <button type="button" class="ot-chart-btn" data-chart-symbol="${chartSym}" title="Open Candle Chart">
-                            <i class="fa-solid fa-chart-column"></i>
-                        </button>
-                    </div>
+            <tr class="${rowCls}" data-tip-id="${escapeOtHtml(idStr)}" data-chart-symbol="${chartSym}" title="Double-click to open ${script} in Candle Chart">
+                <td class="mh-num">${escapeOtHtml(dtParts.dateStr || '--')}</td>
+                <td class="mh-num mh-time-cell">
+                    <span class="mh-time-main">${escapeOtHtml(dtParts.timeStr || '--')}</span>
+                    ${agoTxt ? `<span class="mh-min-ago" data-ot-cell="ago">${escapeOtHtml(agoTxt)}</span>` : ''}
                 </td>
+                <td class="mh-tab-cell">${tabBadgeHtml}</td>
+                <td class="mh-side-cell"><span class="mh-side-pill ${sideCls}">${escapeOtHtml(sideLabel)}</span></td>
+                <td class="mh-sym-cell">
+                    <strong>${script}</strong>
+                    ${isFresh ? '<span class="mh-new-badge">NEW</span>' : ''}
+                </td>
+                <td class="mh-num">${escapeOtHtml(expText)}</td>
+                <td class="mh-num">${escapeOtHtml(strikeText)}</td>
                 <td class="mh-narration-cell">
                     <div class="mh-narr-wrap">
                         <span class="mh-narr-txt" title="${escapeOtHtml(otNarration)}">${escapeOtHtml(otNarration)}</span>
                         ${otNarration !== '--' ? `<button type="button" class="mh-copy-narr-btn" data-mh-copy="${escapeOtHtml(otNarration)}" title="Copy Narration" aria-label="Copy ${escapeOtHtml(otNarration)}"><i class="fa-regular fa-copy" aria-hidden="true"></i></button>` : ''}
                     </div>
                 </td>
-                <td class="ot-th-center">
-                    <div class="ot-datetime-cell" data-ot-cell="dt"${tip.exitAtMs ? ' data-has-exit="1"' : ''}>
-                        ${dtInnerHtml}
-                    </div>
+                <td class="mh-num">${escapeOtHtml(lotText)}</td>
+                <td class="mh-chk-cell">
+                    <input type="checkbox" class="mh-pin-chk" data-ot-pin="${escapeOtHtml(idStr)}" ${isPinned ? 'checked' : ''} aria-label="Pin ${script}">
                 </td>
-                <td class="ot-th-center"><span class="ot-action-badge ${actionCls}">${action}</span></td>
-                <td class="ot-num">${escapeOtHtml(formatOtPrice(tip.entry, curr))}</td>
-                <td class="ot-num${tickCls ? ' ' + tickCls : ''}" data-ot-cell="cmp">${escapeOtHtml(formatOtPrice(tip.cmp, curr))}</td>
-                <td class="ot-num ot-target-val">${escapeOtHtml(formatOtPrice(tip.target, curr))}</td>
-                <td class="ot-num ot-sl-val">${escapeOtHtml(formatOtPrice(tip.stoploss, curr))}${slEstNote}</td>
-                <td>
-                    <div class="ot-broker-cell">
-                        <span class="ot-broker-name">${escapeOtHtml(tip.broker || '--')}</span>
-                        ${linkHtml}
-                    </div>
+                <td class="mh-num">${escapeOtHtml(formatOtPrice(tip.entry, curr))}</td>
+                <td class="mh-num" data-ot-cell="cmp">${escapeOtHtml(formatOtPrice(tip.cmp, curr))}</td>
+                <td class="mh-num mh-td-pnl ${pnlCls}" data-ot-cell="pnl">${escapeOtHtml(pnlText)}</td>
+                <td class="mh-num is-t1">${escapeOtHtml(formatOtPrice(tip.target, curr))}</td>
+                <td class="mh-num is-t2">${Number.isFinite(t2Num) && t2Num > 0 ? escapeOtHtml(formatOtPrice(t2Num, curr)) : '--'}</td>
+                <td class="mh-num is-sl" title="${tip.stoplossEstimated ? '4% reference SL' : 'Stop Loss'}">${escapeOtHtml(formatOtPrice(tip.stoploss, curr))}${slEstNote}</td>
+                <td class="mh-num mh-td-tgtpts ${tgtPtsPos ? 'is-pos' : ''}">${escapeOtHtml(tgtPtsText)}</td>
+                <td data-ot-cell="status" data-ot-hash="${escapeOtHtml(statusHtml)}">${statusHtml}</td>
+                <td class="mh-num mh-chg-del-cell">
+                    <span class="${chgCls}" data-ot-cell="chg">${escapeOtHtml(chgText)}</span>
+                    <button type="button" class="mh-del-row-btn ot-chart-btn" data-chart-symbol="${chartSym}" title="Open Candle Chart" aria-label="Open ${script} chart">
+                        <i class="fa-solid fa-chart-column" aria-hidden="true"></i>
+                    </button>
                 </td>
-                <td data-ot-cell="status">${statusHtml}</td>
             </tr>
         `;
     }).join('');
 
     tbody.innerHTML = html;
+    tbody.querySelectorAll('input[data-ot-pin]').forEach(chk => {
+        chk.addEventListener('click', e => e.stopPropagation());
+        chk.addEventListener('dblclick', e => e.stopPropagation());
+        chk.addEventListener('change', e => {
+            const id = chk.getAttribute('data-ot-pin') || '';
+            if (!id) return;
+            const curSet = loadOtPinnedSet();
+            if (e.target.checked) curSet.add(id);
+            else curSet.delete(id);
+            saveOtPinnedSet(curSet);
+            renderOptionTipsTable();
+        });
+    });
     optionTipsState.renderedIdsKey = nextIdsKey;
 }
 

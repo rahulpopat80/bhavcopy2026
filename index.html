@@ -38,7 +38,7 @@
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
     <meta name="apple-mobile-web-app-title" content="RahulFinance">
     <!-- Stylesheet -->
-    <link rel="stylesheet" href="/style.css?v=20270101oe5">
+    <link rel="stylesheet" href="/style.css?v=20270101uni3">
     <!-- Import Map for @tanstack/table-core v9 ESM -->
     <script type="importmap">
     {
@@ -170,10 +170,6 @@
                     <button class="nav-btn" id="tab-samco-web" data-workspace-title="SAMCO Web Portal" data-i18n-workspace-title="ws_samco">
                         <i data-lucide="arrow-up-right" class="rf-icon"></i>
                         <span data-i18n="nav_samco">SAMCO Web</span>
-                    </button>
-                    <button class="nav-btn" id="tab-all-in-one" data-workspace-title="Rahul All-in-One Trading Terminal">
-                        <i data-lucide="terminal" class="rf-icon"></i>
-                        <span>All-in-One Terminal</span>
                     </button>
                     <button class="nav-btn" id="tab-overview" data-workspace-title="Market Overview" data-i18n-workspace-title="ws_overview">
                         <i data-lucide="layout-dashboard" class="rf-icon"></i>
@@ -556,7 +552,7 @@
                     <div class="notif-hub-topbar">
                         <div class="notif-hub-title-wrap">
                             <h2 class="notif-hub-title"><i class="fa-solid fa-bell"></i> NOTIFICATION MSG <span>(System Signals Log)</span></h2>
-                            <p class="notif-hub-sub">All signals across All-in-One Terminal, Candle Chart Basic, AI DIGITAL &amp; AI CHARTS. Double-click any row to open its Call/Put chart in Full Screen (ESC to return).</p>
+                            <p class="notif-hub-sub">All signals across Candle Chart Basic, AI DIGITAL, AI CHARTS &amp; Special Equity. Double-click any row to open its Call/Put chart in Full Screen (ESC to return).</p>
                         </div>
                         <div class="notif-hub-actions">
                             <div id="notif-delete-confirm-wrap" class="notif-delete-confirm hidden" role="alertdialog" aria-label="Confirm permanent delete">
@@ -567,7 +563,7 @@
                             <button type="button" id="notif-delete-selected-btn" class="notif-action-btn is-danger hidden" title="Permanently delete selected entries">
                                 <i class="fa-solid fa-trash-can"></i> Delete Selected (<span id="notif-delete-cnt">0</span>)
                             </button>
-                            <button type="button" id="notif-refresh-btn" class="notif-action-btn" title="Scan all 4 modules now">
+                            <button type="button" id="notif-refresh-btn" class="notif-action-btn" title="Scan all active modules now">
                                 <i class="fa-solid fa-rotate"></i> Refresh
                             </button>
                             <button type="button" id="notif-fullscreen-btn" class="notif-action-btn" title="Maximize / Minimize NOTIFICATION MSG">
@@ -582,7 +578,6 @@
                     <!-- Multi-select Module Filters + Contract Over + TIPS COUNT -->
                     <div id="notification-module-filters" class="notif-filter-bar" role="tablist" aria-label="Module Filters">
                         <button type="button" class="notif-filter-btn active" data-notif-filter="all">ALL <span id="notif-cnt-all">0</span></button>
-                        <button type="button" class="notif-filter-btn" data-notif-filter="aio">All-in-One Terminal <span id="notif-cnt-aio">0</span></button>
                         <button type="button" class="notif-filter-btn" data-notif-filter="candle_chart_basic">Candle Chart Basic <span id="notif-cnt-candle_chart_basic">0</span></button>
                         <button type="button" class="notif-filter-btn" data-notif-filter="ai_digital">AI DIGITAL <span id="notif-cnt-ai_digital">0</span></button>
                         <button type="button" class="notif-filter-btn" data-notif-filter="ai_charts">AI CHARTS <span id="notif-cnt-ai_charts">0</span></button>
@@ -605,121 +600,114 @@
                         </button>
                     </div>
 
-                    <!-- 4-Module Filters inside Contract Over tab -->
+                    <!-- Module Filters inside Contract Over tab -->
                     <div id="notification-contract-over-filters" class="notif-co-filter-bar hidden" role="group" aria-label="Contract Over Module Filters">
                         <span class="notif-co-filter-label"><i class="fa-solid fa-filter" aria-hidden="true"></i> Filter:</span>
                         <button type="button" class="notif-filter-btn notif-co-filter-btn active" data-co-filter="all">All <span id="notif-co-cnt-all">0</span></button>
-                        <button type="button" class="notif-filter-btn notif-co-filter-btn" data-co-filter="aio">All-in-One Terminal <span id="notif-co-cnt-aio">0</span></button>
                         <button type="button" class="notif-filter-btn notif-co-filter-btn" data-co-filter="candle_chart_basic">Candle Chart Basic <span id="notif-co-cnt-candle_chart_basic">0</span></button>
                         <button type="button" class="notif-filter-btn notif-co-filter-btn" data-co-filter="ai_digital">AI DIGITAL <span id="notif-co-cnt-ai_digital">0</span></button>
                         <button type="button" class="notif-filter-btn notif-co-filter-btn" data-co-filter="ai_charts">AI CHARTS <span id="notif-co-cnt-ai_charts">0</span></button>
                         <button type="button" class="notif-filter-btn notif-co-filter-btn" data-co-filter="special_equity">Special Equity <span id="notif-co-cnt-special_equity">0</span></button>
                     </div>
 
-                    <!-- 4-Module P/L Breakdown Panel (visible inside Contract Over tab) -->
+                    <!-- Module P/L Breakdown Panel (visible inside Contract Over tab) -->
                     <div id="notification-contract-over-pl-panel" class="notif-co-pl-grid hidden" aria-label="Contract Over Module Profit and Loss Breakdown"></div>
 
-                    <!-- Main Signals Table -->
-                    <div id="notification-msg-table-wrap" class="notif-table-wrap">
-                        <table class="notif-tbl notif-main-tbl">
-                            <colgroup>
-                                <col class="col-date">
-                                <col class="col-time">
-                                <col class="col-mod">
-                                <col class="col-script">
-                                <col class="col-narr">
-                                <col class="col-pin">
-                                <col class="col-seen">
-                                <col class="col-entry">
-                                <col class="col-ltp">
-                                <col class="col-tgts">
-                                <col class="col-sl">
-                                <col class="col-tgtpts">
-                                <col class="col-pnl">
-                                <col class="col-res">
-                                <col class="col-chance">
-                                <col class="col-sel">
-                            </colgroup>
-                            <thead>
-                                <tr>
-                                    <th>Date</th>
-                                    <th>Time</th>
-                                    <th>Module / Tab</th>
-                                    <th>Script / Notification Msg</th>
-                                    <th class="mh-th-narration">NARRATION</th>
-                                    <th class="notif-th-lock">Lock</th>
-                                    <th class="notif-th-seen"><button type="button" id="notif-toggle-all-seen-btn" class="notif-th-seen-btn" title="Click to toggle all visible entries Seen / Unseen" aria-label="Toggle all visible entries Seen or Unseen"><i class="fa-solid fa-eye" aria-hidden="true"></i></button></th>
-                                    <th>Entry</th>
-                                    <th>Live LTP</th>
-                                    <th>Targets (T1 / T2)</th>
-                                    <th>Stop Loss</th>
-                                    <th>Tgt Points</th>
-                                    <th class="notif-th-pnl">P/L (1 Lot)</th>
-                                    <th>Result</th>
-                                    <th>Chance %</th>
-                                    <th class="notif-th-sel" title="Select / Deselect All">
-                                        <input type="checkbox" id="notif-select-all-chk" class="notif-sel-chk" aria-label="Select all entries">
-                                    </th>
-                                </tr>
-                            </thead>
-                            <tbody id="notification-msg-tbody">
-                                <tr><td colspan="16" class="notif-empty-cell">Loading System Signals Log...</td></tr>
-                            </tbody>
-                            <tfoot id="notification-msg-tfoot"></tfoot>
-                        </table>
-                    </div>
+                    <!-- Main Signals Table (Unified 19-Column Format) -->
+                    <section id="notification-msg-table-wrap" class="mh-table-card" aria-label="NOTIFICATION MSG Unified Signals Table">
+                        <div class="mh-table-head">
+                            <h3><i class="fa-solid fa-bolt" aria-hidden="true"></i> Unified Live Signals &amp; Notification Feed</h3>
+                            <div class="mh-table-meta">
+                                <button type="button" id="notif-toggle-all-seen-btn" class="notif-th-seen-btn" title="Click to toggle all visible entries Seen / Unseen" aria-label="Toggle all visible entries Seen or Unseen"><i class="fa-solid fa-eye" aria-hidden="true"></i></button>
+                                <label class="mh-meta-sel-all" title="Select / Deselect All for Delete">
+                                    <input type="checkbox" id="notif-select-all-chk" class="notif-sel-chk" aria-label="Select all entries">
+                                    <span>All</span>
+                                </label>
+                                <span class="mh-live-dot" aria-hidden="true"></span>
+                                <span>Sub-Second LTP · Cross-Device Sync</span>
+                                <span id="notif-table-count" class="mh-count-pill">0 Signals</span>
+                            </div>
+                        </div>
+                        <div class="mh-table-wrap">
+                            <table class="mh-tbl notif-main-tbl">
+                                <thead>
+                                    <tr>
+                                        <th>DATE</th>
+                                        <th>TIME (Min Ago)</th>
+                                        <th>TAB</th>
+                                        <th>CALL/PUT</th>
+                                        <th>SCRIPT NAME</th>
+                                        <th>EXP. DATE</th>
+                                        <th>STRIKE PRICE</th>
+                                        <th class="mh-th-narration">NARRATION</th>
+                                        <th>LOT SIZE</th>
+                                        <th class="mh-th-chk" title="Check to pin on top">CHECK BOX</th>
+                                        <th>ENTRY</th>
+                                        <th>LIVE RATE</th>
+                                        <th class="mh-th-pnl">P/L</th>
+                                        <th>TARGET-1</th>
+                                        <th>TARGET-2</th>
+                                        <th class="mh-th-sl">SL</th>
+                                        <th class="mh-th-tgtpts">TGT POINTS</th>
+                                        <th>RESULT</th>
+                                        <th>CHANGE%</th>
+                                    </tr>
+                                </thead>
+                                <tbody id="notification-msg-tbody">
+                                    <tr><td colspan="19" class="mh-empty-row">Loading System Signals Log...</td></tr>
+                                </tbody>
+                                <tfoot id="notification-msg-tfoot"></tfoot>
+                            </table>
+                        </div>
+                    </section>
 
-                    <!-- Notifications Events Tab (Newest First Message Log) -->
-                    <div id="notification-events-panel" class="notif-table-wrap hidden" aria-label="Notifications Message Feed">
-                        <table class="notif-tbl notif-events-tbl">
-                            <colgroup>
-                                <col class="ev-col-date">
-                                <col class="ev-col-time">
-                                <col class="ev-col-mod">
-                                <col class="ev-col-seen">
-                                <col class="ev-col-side">
-                                <col class="ev-col-sym">
-                                <col class="ev-col-exp">
-                                <col class="ev-col-strike">
-                                <col class="ev-col-narr">
-                                <col class="ev-col-entry">
-                                <col class="ev-col-ltp">
-                                <col class="ev-col-tgts">
-                                <col class="ev-col-sl">
-                                <col class="ev-col-tgtpts">
-                                <col class="ev-col-pnl">
-                                <col class="ev-col-res">
-                                <col class="ev-col-sel">
-                            </colgroup>
-                            <thead>
-                                <tr>
-                                    <th>DATE</th>
-                                    <th>TIME (Min Ago)</th>
-                                    <th>Module / Tab</th>
-                                    <th class="notif-th-seen"><button type="button" id="notif-events-toggle-all-seen-btn" class="notif-th-seen-btn" title="Click to toggle all notifications Seen / Unseen" aria-label="Toggle all notifications Seen or Unseen"><i class="fa-solid fa-eye" aria-hidden="true"></i></button></th>
-                                    <th>Call/Putt</th>
-                                    <th>Script</th>
-                                    <th>Expiry Date</th>
-                                    <th>Strike Price</th>
-                                    <th class="mh-th-narration">NARRATION</th>
-                                    <th>Entry</th>
-                                    <th>Live LTP</th>
-                                    <th>Target-1/2</th>
-                                    <th>Stop Loss</th>
-                                    <th>Tgt Points</th>
-                                    <th class="notif-th-pnl">Profit / Loss</th>
-                                    <th>Result</th>
-                                    <th class="notif-th-sel" title="Select / Deselect All">
-                                        <input type="checkbox" id="notif-events-select-all-chk" class="notif-sel-chk" aria-label="Select all notifications">
-                                    </th>
-                                </tr>
-                            </thead>
-                            <tbody id="notification-events-tbody">
-                                <tr><td colspan="17" class="notif-empty-cell">No notifications generated yet.</td></tr>
-                            </tbody>
-                            <tfoot id="notification-events-tfoot"></tfoot>
-                        </table>
-                    </div>
+                    <!-- Notifications Events Tab (Unified 19-Column Format) -->
+                    <section id="notification-events-panel" class="mh-table-card hidden" aria-label="Notifications Message Feed">
+                        <div class="mh-table-head">
+                            <h3><i class="fa-solid fa-bell" aria-hidden="true"></i> Notifications Message Feed</h3>
+                            <div class="mh-table-meta">
+                                <button type="button" id="notif-events-toggle-all-seen-btn" class="notif-th-seen-btn" title="Click to toggle all notifications Seen / Unseen" aria-label="Toggle all notifications Seen or Unseen"><i class="fa-solid fa-eye" aria-hidden="true"></i></button>
+                                <label class="mh-meta-sel-all" title="Select / Deselect All for Delete">
+                                    <input type="checkbox" id="notif-events-select-all-chk" class="notif-sel-chk" aria-label="Select all notifications">
+                                    <span>All</span>
+                                </label>
+                                <span class="mh-live-dot" aria-hidden="true"></span>
+                                <span>Sub-Second LTP · Newest First</span>
+                                <span id="notif-events-count" class="mh-count-pill">0 Events</span>
+                            </div>
+                        </div>
+                        <div class="mh-table-wrap">
+                            <table class="mh-tbl notif-events-tbl">
+                                <thead>
+                                    <tr>
+                                        <th>DATE</th>
+                                        <th>TIME (Min Ago)</th>
+                                        <th>TAB</th>
+                                        <th>CALL/PUT</th>
+                                        <th>SCRIPT NAME</th>
+                                        <th>EXP. DATE</th>
+                                        <th>STRIKE PRICE</th>
+                                        <th class="mh-th-narration">NARRATION</th>
+                                        <th>LOT SIZE</th>
+                                        <th class="mh-th-chk" title="Check to pin on top">CHECK BOX</th>
+                                        <th>ENTRY</th>
+                                        <th>LIVE RATE</th>
+                                        <th class="mh-th-pnl">P/L</th>
+                                        <th>TARGET-1</th>
+                                        <th>TARGET-2</th>
+                                        <th class="mh-th-sl">SL</th>
+                                        <th class="mh-th-tgtpts">TGT POINTS</th>
+                                        <th>RESULT</th>
+                                        <th>CHANGE%</th>
+                                    </tr>
+                                </thead>
+                                <tbody id="notification-events-tbody">
+                                    <tr><td colspan="19" class="mh-empty-row">No notifications generated yet.</td></tr>
+                                </tbody>
+                                <tfoot id="notification-events-tfoot"></tfoot>
+                            </table>
+                        </div>
+                    </section>
 
                     <!-- TIPS COUNT Compact Per-Module Per-Script Table -->
                     <div id="notification-tips-count-panel" class="notif-tips-wrap hidden" aria-label="Per-Module Script Tips Count"></div>
@@ -1098,259 +1086,6 @@
                         <div id="demo-positions-grid" class="demo-positions-grid"></div>
                     </section>
                 </div>
-
-                <!-- Flagship Workspace: Rahul All-in-One Trading Terminal (4 Integrated Modules) -->
-                <section id="all-in-one-tab-content" class="aio-terminal-shell hidden" aria-label="Rahul All-in-One Trading Terminal">
-                    <!-- Dedicated 4-Tab Top Navigation Bar -->
-                    <header class="aio-top-bar">
-                        <div class="aio-brand-zone">
-                            <span class="aio-brand-title">Rahul All-in-One Trading Terminal</span>
-                        </div>
-                        <nav class="aio-tab-nav" role="tablist" aria-label="All-in-One Trading Modules">
-                            <button type="button" class="aio-tab-btn active" id="aio-tab-mcx" role="tab" aria-selected="true" data-aio-tab="mcx">
-                                Rahul MCX Intraday
-                            </button>
-                            <button type="button" class="aio-tab-btn" id="aio-tab-index" role="tab" aria-selected="false" data-aio-tab="index">
-                                Rahul Index Intraday CE-PE
-                            </button>
-                            <button type="button" class="aio-tab-btn" id="aio-tab-nse" role="tab" aria-selected="false" data-aio-tab="nse">
-                                Rahul NSE Stock Intraday
-                            </button>
-                            <button type="button" class="aio-tab-btn" id="aio-tab-log" role="tab" aria-selected="false" data-aio-tab="log">
-                                Master Signal Log <span class="aio-tab-count" id="aio-log-tab-count">0</span>
-                            </button>
-                        </nav>
-                        <div class="aio-header-actions">
-                            <span class="aio-tick-stream" id="aio-tick-stream-indicator" title="Live 350ms High-Frequency Price Engine">
-                                <span class="aio-tick-dot" aria-hidden="true"></span>
-                                <span>3 TICKS/SEC</span>
-                            </span>
-                            <button type="button" id="aio-sound-toggle" class="aio-ctrl-btn active" aria-pressed="true" title="Toggle Sound Alerts on New Signals &amp; Target Hits">
-                                <i class="fa-solid fa-volume-high" aria-hidden="true"></i>
-                                <span>Sound ON</span>
-                            </button>
-                        </div>
-                    </header>
-
-                    <!-- TAB 1: RAHUL MCX INTRADAY (GOLD MINI & SILVER MINI 5-MIN SCALPING) -->
-                    <div id="aio-panel-mcx" class="aio-module-panel" role="tabpanel" aria-labelledby="aio-tab-mcx">
-                        <div class="aio-module-toolbar">
-                            <div class="aio-instrument-seg" role="group" aria-label="MCX Instrument Selector">
-                                <button type="button" class="aio-seg-btn active" data-aio-mcx-sym="GOLDM">GOLD MINI (GOLDM)</button>
-                                <button type="button" class="aio-seg-btn" data-aio-mcx-sym="SILVERM">SILVER MINI (SILVERM)</button>
-                            </div>
-                            <div class="aio-toolbar-meta">
-                                <span id="aio-mcx-session-badge" class="aio-session-tag">STANDARD MCX SESSION</span>
-                                <span class="aio-meta-sep" aria-hidden="true">·</span>
-                                <span id="aio-mcx-spot-readout" class="aio-live-spot-readout">--</span>
-                            </div>
-                            <div class="aio-toolbar-right">
-                                <button type="button" class="aio-ctrl-btn" data-aio-restore-card="mcx">Signal Window</button>
-                                <button type="button" class="aio-ctrl-btn" id="aio-mcx-refresh-btn">Refresh 5m</button>
-                            </div>
-                        </div>
-
-                        <div class="aio-confluence-strip" id="aio-mcx-confluence-strip">
-                            <span class="aio-rule-label">5m AI Confluence:</span>
-                            <span class="aio-ind-metric" id="aio-mcx-m-vwap">VWAP: --</span>
-                            <span class="aio-ind-metric" id="aio-mcx-m-ema">EMA 9/21: --</span>
-                            <span class="aio-ind-metric" id="aio-mcx-m-st">SuperTrend (7,2): --</span>
-                            <span class="aio-ind-metric" id="aio-mcx-m-pivot">Pivot P: --</span>
-                            <span class="aio-ind-metric" id="aio-mcx-m-atr">ATR(14): --</span>
-                            <span class="aio-ind-metric" id="aio-mcx-m-ai">AI: --</span>
-                        </div>
-
-                        <div class="aio-chart-stage" id="aio-stage-mcx" data-testid="aio-stage-mcx">
-                            <div class="aio-chart-canvas" id="aio-chart-mcx" data-testid="aio-chart-mcx"></div>
-                            <svg class="aio-connector-svg" id="aio-svg-mcx" data-testid="aio-svg-mcx" aria-hidden="true"></svg>
-                            <div class="aio-candle-ohlc-hud hidden" id="aio-ohlc-hud-mcx" data-testid="aio-ohlc-hud-mcx" aria-live="polite"></div>
-                            <div class="aio-floating-card hidden" id="aio-card-mcx" data-testid="aio-card-mcx" role="region" aria-label="MCX Signal Suggestion Window"></div>
-                        </div>
-
-                        <div class="aio-pivots-strip" id="aio-mcx-pivots-strip"></div>
-                    </div>
-
-                    <!-- TAB 2: RAHUL INDEX INTRADAY CE-PE (SENSEX, NIFTY 50, BANK NIFTY) -->
-                    <div id="aio-panel-index" class="aio-module-panel hidden" role="tabpanel" aria-labelledby="aio-tab-index">
-                        <div class="aio-module-toolbar">
-                            <div class="aio-instrument-seg" role="group" aria-label="Index Instrument Selector">
-                                <button type="button" class="aio-seg-btn active" data-aio-idx-sym="SENSEX">SENSEX</button>
-                                <button type="button" class="aio-seg-btn" data-aio-idx-sym="NIFTY">NIFTY 50</button>
-                                <button type="button" class="aio-seg-btn" data-aio-idx-sym="BANKNIFTY">BANK NIFTY</button>
-                            </div>
-                            <div class="aio-toolbar-meta">
-                                <span id="aio-index-session-badge" class="aio-session-tag">INDEX SCALP SESSION</span>
-                                <span class="aio-meta-sep" aria-hidden="true">·</span>
-                                <span id="aio-index-cpr-type" class="aio-cpr-readout">CPR: --</span>
-                                <span class="aio-meta-sep" aria-hidden="true">·</span>
-                                <span id="aio-index-spot-readout" class="aio-live-spot-readout">--</span>
-                            </div>
-                            <div class="aio-toolbar-right">
-                                <button type="button" class="aio-ctrl-btn" data-aio-restore-card="index">Signal Window</button>
-                                <button type="button" class="aio-ctrl-btn" id="aio-index-refresh-btn">Refresh 5m</button>
-                            </div>
-                        </div>
-
-                        <div class="aio-confluence-strip" id="aio-index-confluence-strip">
-                            <span class="aio-rule-label">5m AI CE-PE Rules:</span>
-                            <span class="aio-ind-metric" id="aio-idx-m-cpr">TC / P / BC: --</span>
-                            <span class="aio-ind-metric" id="aio-idx-m-vwap">VWAP: --</span>
-                            <span class="aio-ind-metric" id="aio-idx-m-ema">EMA 9/21: --</span>
-                            <span class="aio-ind-metric" id="aio-idx-m-adx">ADX(14): --</span>
-                            <span class="aio-ind-metric" id="aio-idx-m-ai">AI: --</span>
-                            <span class="aio-ind-metric" id="aio-idx-m-atm">ATM Contract: --</span>
-                        </div>
-
-                        <div class="aio-chart-stage" id="aio-stage-index" data-testid="aio-stage-index">
-                            <div class="aio-chart-canvas" id="aio-chart-index" data-testid="aio-chart-index"></div>
-                            <svg class="aio-connector-svg" id="aio-svg-index" data-testid="aio-svg-index" aria-hidden="true"></svg>
-                            <div class="aio-candle-ohlc-hud hidden" id="aio-ohlc-hud-index" data-testid="aio-ohlc-hud-index" aria-live="polite"></div>
-                            <div class="aio-floating-card hidden" id="aio-card-index" data-testid="aio-card-index" role="region" aria-label="Index CE-PE Signal Suggestion Window"></div>
-                        </div>
-
-                        <div class="aio-pivots-strip" id="aio-index-pivots-strip"></div>
-                    </div>
-
-                    <!-- TAB 3: RAHUL NSE STOCK INTRADAY (FULL-WIDTH SCREENER LIST + FULLSCREEN CHART ON CLICK) -->
-                    <div id="aio-panel-nse" class="aio-module-panel hidden" role="tabpanel" aria-labelledby="aio-tab-nse">
-                        <div class="aio-module-toolbar">
-                            <div class="aio-nse-filter-bar">
-                                <input type="text" id="aio-nse-search" class="aio-search-input" placeholder="Search NSE stock (e.g. SBIN, RELIANCE, ETERNAL, TMPV)..." aria-label="Filter NSE Screener Stocks" />
-                                <button type="button" id="aio-nse-passed-toggle" class="aio-ctrl-btn" aria-pressed="false">Showing All (incl. Guardrail)</button>
-                            </div>
-                            <div class="aio-toolbar-meta">
-                                <span id="aio-nse-session-badge" class="aio-session-tag">ACTIVE NSE SESSION</span>
-                                <span class="aio-meta-sep" aria-hidden="true">·</span>
-                                <span class="aio-live-spot-readout">Click any stock row to open Fullscreen 5m Chart</span>
-                            </div>
-                            <div class="aio-toolbar-right">
-                                <button type="button" class="aio-ctrl-btn" id="aio-nse-refresh-btn">Rescan NSE</button>
-                            </div>
-                        </div>
-
-                        <div class="aio-confluence-strip" id="aio-nse-list-rule-strip">
-                            <span class="aio-rule-label">Pre-Screen &amp; 5m ORB:</span>
-                            <span class="aio-ind-metric">Vol &gt; 10L · ₹100–₹3,000 · ATR% &gt; 2.5% · Circuit &gt; 1.5% · ATM CE/PE</span>
-                        </div>
-
-                        <div class="aio-nse-screener-wrap aio-nse-screener-full" data-testid="aio-nse-screener-full">
-                            <div class="aio-screener-head">
-                                <span>NSE High-Volume &amp; Volatility Universe</span>
-                                <span id="aio-nse-count-label" class="aio-screener-count">0 stocks</span>
-                            </div>
-                            <div class="aio-screener-scroll">
-                                <table class="aio-screener-tbl aio-screener-tbl-full" id="aio-nse-screener-table">
-                                    <thead>
-                                        <tr>
-                                            <th>Stock</th>
-                                            <th>ATM Option Contract</th>
-                                            <th>Spot LTP</th>
-                                            <th>Volume</th>
-                                            <th>ATR%</th>
-                                            <th>RVOL</th>
-                                            <th>ATM Entry</th>
-                                            <th>Target 1 / 2</th>
-                                            <th>SL 1 / 2</th>
-                                            <th>Circuit / Status</th>
-                                            <th>Chart</th>
-                                        </tr>
-                                    </thead>
-                                    <tbody id="aio-nse-screener-tbody"></tbody>
-                                </table>
-                            </div>
-                        </div>
-
-                        <!-- Fullscreen Chart Modal (Opens when clicking any NSE Stock row; Closes back to List) -->
-                        <div id="aio-nse-chart-modal" class="aio-nse-fs-modal hidden" role="dialog" aria-modal="true" aria-label="NSE Stock Fullscreen Chart" data-testid="aio-nse-chart-modal">
-                            <div class="aio-nse-fs-header">
-                                <div class="aio-nse-fs-title-group">
-                                    <strong id="aio-nse-fs-symbol" class="aio-nse-fs-symbol">NSE STOCK</strong>
-                                    <span id="aio-nse-fs-session-badge" class="aio-session-tag">ACTIVE NSE SESSION</span>
-                                    <span class="aio-meta-sep" aria-hidden="true">·</span>
-                                    <span id="aio-nse-spot-readout" class="aio-live-spot-readout">--</span>
-                                </div>
-                                <div class="aio-nse-fs-actions">
-                                    <button type="button" class="aio-ctrl-btn" data-aio-restore-card="nse">Signal Window</button>
-                                    <button type="button" class="aio-ctrl-btn" id="aio-nse-fs-refresh-btn">Refresh 5m</button>
-                                    <button type="button" class="aio-nse-fs-close-btn" id="aio-nse-modal-close-btn" aria-label="Close Fullscreen Chart and Return to NSE List">
-                                        <i class="fa-solid fa-xmark" aria-hidden="true"></i>
-                                        <span>Close Chart</span>
-                                    </button>
-                                </div>
-                            </div>
-                            <div class="aio-confluence-strip" id="aio-nse-confluence-strip">
-                                <span class="aio-rule-label">5m AI ORB &amp; VWAP:</span>
-                                <span class="aio-ind-metric" id="aio-nse-m-rvol">RVOL: --</span>
-                                <span class="aio-ind-metric" id="aio-nse-m-orb">15m ORB: --</span>
-                                <span class="aio-ind-metric" id="aio-nse-m-vwap">VWAP: --</span>
-                                <span class="aio-ind-metric" id="aio-nse-m-ai">AI: --</span>
-                            </div>
-                            <div class="aio-chart-stage aio-nse-fs-stage" id="aio-stage-nse" data-testid="aio-stage-nse">
-                                <div class="aio-chart-canvas" id="aio-chart-nse" data-testid="aio-chart-nse"></div>
-                                <svg class="aio-connector-svg" id="aio-svg-nse" data-testid="aio-svg-nse" aria-hidden="true"></svg>
-                                <div class="aio-candle-ohlc-hud hidden" id="aio-ohlc-hud-nse" data-testid="aio-ohlc-hud-nse" aria-live="polite"></div>
-                                <div class="aio-floating-card hidden" id="aio-card-nse" data-testid="aio-card-nse" role="region" aria-label="NSE Stock Signal Suggestion Window"></div>
-                            </div>
-                            <div class="aio-pivots-strip" id="aio-nse-pivots-strip"></div>
-                        </div>
-                    </div>
-
-                    <!-- TAB 4: MASTER SIGNAL LOG (LIVE TRACKER — EXACT 13 COLUMNS) -->
-                    <div id="aio-panel-log" class="aio-module-panel hidden" role="tabpanel" aria-labelledby="aio-tab-log">
-                        <div class="aio-log-toolbar">
-                            <div class="aio-log-filters" role="group" aria-label="Filter Master Signal Log">
-                                <button type="button" class="aio-filter-btn active" data-aio-filter="ALL">ALL <span id="aio-cnt-all">0</span></button>
-                                <button type="button" class="aio-filter-btn" data-aio-filter="PINNED">PINNED <span id="aio-cnt-pinned">0</span></button>
-                                <button type="button" class="aio-filter-btn" data-aio-filter="MCX">MCX <span id="aio-cnt-mcx">0</span></button>
-                                <button type="button" class="aio-filter-btn" data-aio-filter="INDEX">INDEX CE-PE <span id="aio-cnt-index">0</span></button>
-                                <button type="button" class="aio-filter-btn" data-aio-filter="NSE">NSE STOCKS <span id="aio-cnt-nse">0</span></button>
-                            </div>
-                            <div class="aio-log-summary" id="aio-log-summary-strip">
-                                <span>Win Rate: <strong id="aio-sum-winrate" class="aio-txt-green">--</strong></span>
-                                <span class="aio-meta-sep" aria-hidden="true">·</span>
-                                <span>Running: <strong id="aio-sum-running">0</strong></span>
-                                <span class="aio-meta-sep" aria-hidden="true">·</span>
-                                <span>Targets Hit: <strong id="aio-sum-tgt" class="aio-txt-green">0</strong></span>
-                                <span class="aio-meta-sep" aria-hidden="true">·</span>
-                                <span>SL Hit: <strong id="aio-sum-sl" class="aio-txt-red">0</strong></span>
-                            </div>
-                            <div class="aio-toolbar-right">
-                                <button type="button" id="aio-export-csv-btn" class="aio-ctrl-btn aio-btn-export">
-                                    <i class="fa-solid fa-file-csv" aria-hidden="true"></i>
-                                    <span>Export CSV</span>
-                                </button>
-                            </div>
-                        </div>
-
-                        <div class="aio-master-table-wrap">
-                            <table class="aio-master-tbl" id="aio-master-log-table">
-                                <thead>
-                                    <tr>
-                                        <th class="aio-col-pin" title="Lock row at top of Master Signal Log">Lock</th>
-                                        <th class="aio-col-seen"><button type="button" id="aio-toggle-all-seen-btn" class="notif-th-seen-btn" title="Click to toggle all Master Log entries Seen / Unseen" aria-label="Toggle all Master Log entries Seen or Unseen"><i class="fa-solid fa-eye" aria-hidden="true"></i></button></th>
-                                        <th>તારીખ<br><span>Date</span></th>
-                                        <th>સમય<br><span>Time</span></th>
-                                        <th>સ્ક્રીપ્ટનું નામ<br><span>Script</span></th>
-                                        <th class="mh-th-narration">NARRATION<br><span>Copy</span></th>
-                                        <th>પોઇન્ટ ટાર્ગેટેડ<br><span>Points</span></th>
-                                        <th>એન્ટ્રી<br><span>Entry</span></th>
-                                        <th>લાઇવ ભાવ<br><span>Live LTP (ATM)</span></th>
-                                        <th>Tgt Points<br><span>(Pts)</span></th>
-                                        <th>ટાર્ગેટ-1<br><span>Tgt 1</span></th>
-                                        <th>ટાર્ગેટ-2<br><span>Tgt 2</span></th>
-                                        <th>સ્ટોપ લોસ-1<br><span>SL 1</span></th>
-                                        <th>સ્ટોપ લોસ-2<br><span>SL 2</span></th>
-                                        <th>રીઝલ્ટ<br><span>Result</span></th>
-                                        <th>શક્યતા<br><span>Possibility %</span></th>
-                                    </tr>
-                                </thead>
-                                <tbody id="aio-master-log-tbody">
-                                    <tr><td colspan="16" class="aio-empty-row">Scanning 5-minute MCX, Index CE-PE &amp; NSE setups for 100% confluence...</td></tr>
-                                </tbody>
-                            </table>
-                        </div>
-                    </div>
-                </section>
 
                 <!-- Workspace 0: Market Overview -->
                 <div id="overview-tab-content" class="hidden">
@@ -2702,27 +2437,46 @@
 
                 <div id="ot-exit-banner" class="ot-exit-banner hidden" role="status" aria-live="polite"></div>
 
-                <div class="table-wrapper ot-table-wrapper">
-                    <table id="option-tips-table" class="ot-table">
-                        <thead>
-                            <tr>
-                                <th>SCRIPT NAME</th>
-                                <th class="mh-th-narration">NARRATION</th>
-                                <th class="ot-th-center">TIP DATE &amp; TIME</th>
-                                <th class="ot-th-center">BUY / SELL</th>
-                                <th class="ot-th-right">ENTRY</th>
-                                <th class="ot-th-right">LIVE CMP</th>
-                                <th class="ot-th-right">TARGET</th>
-                                <th class="ot-th-right">STOPLOSS</th>
-                                <th>BROKER / SOURCE</th>
-                                <th>STATUS / EXIT MSG</th>
-                            </tr>
-                        </thead>
-                        <tbody id="option-tips-tbody">
-                            <tr><td colspan="10" class="ot-loading-cell">Loading 1-second live Option, Gold/Silver &amp; All NSE Tips...</td></tr>
-                        </tbody>
-                    </table>
-                </div>
+                <section class="mh-table-card" aria-label="Option Tips Live Unified Table">
+                    <div class="mh-table-head">
+                        <h3><i class="fa-solid fa-bolt" aria-hidden="true"></i> Option Tips — Live Signals Feed</h3>
+                        <div class="mh-table-meta">
+                            <span class="mh-live-dot" aria-hidden="true"></span>
+                            <span>1s Live Option, Gold/Silver &amp; NSE Tips</span>
+                            <span id="ot-table-count" class="mh-count-pill">0 Tips</span>
+                        </div>
+                    </div>
+                    <div class="mh-table-wrap">
+                        <table id="option-tips-table" class="mh-tbl">
+                            <thead>
+                                <tr>
+                                    <th>DATE</th>
+                                    <th>TIME (Min Ago)</th>
+                                    <th>TAB</th>
+                                    <th>CALL/PUT</th>
+                                    <th>SCRIPT NAME</th>
+                                    <th>EXP. DATE</th>
+                                    <th>STRIKE PRICE</th>
+                                    <th class="mh-th-narration">NARRATION</th>
+                                    <th>LOT SIZE</th>
+                                    <th class="mh-th-chk" title="Check to pin on top">CHECK BOX</th>
+                                    <th>ENTRY</th>
+                                    <th>LIVE RATE</th>
+                                    <th class="mh-th-pnl">P/L</th>
+                                    <th>TARGET-1</th>
+                                    <th>TARGET-2</th>
+                                    <th class="mh-th-sl">SL</th>
+                                    <th class="mh-th-tgtpts">TGT POINTS</th>
+                                    <th>RESULT</th>
+                                    <th>CHANGE%</th>
+                                </tr>
+                            </thead>
+                            <tbody id="option-tips-tbody">
+                                <tr><td colspan="19" class="mh-empty-row">Loading 1-second live Option, Gold/Silver &amp; All NSE Tips...</td></tr>
+                            </tbody>
+                        </table>
+                    </div>
+                </section>
 
                 <div id="ot-pagination-bar" class="ot-pagination-bar hidden">
                     <span id="ot-showing-info" class="ot-showing-info">Showing 0 of 0</span>
@@ -3190,32 +2944,47 @@
                 <div id="aid-stats-banner" class="aid-stats-banner">
                     <!-- Win/Loss Success Ratio Summary -->
                 </div>
-                <div class="aid-list-table-wrap">
-                    <table class="aid-list-tbl">
-                        <thead>
-                            <tr>
-                                <th class="aid-col-lock" title="Lock row at top">Lock</th>
-                                <th class="aid-col-seen"><button type="button" id="aid-toggle-all-seen-btn" class="notif-th-seen-btn" title="Click to toggle all AI Digital List entries Seen / Unseen" aria-label="Toggle all AI Digital List entries Seen or Unseen"><i class="fa-solid fa-eye" aria-hidden="true"></i></button></th>
-                                <th>તારીખ<br><span>(Date)</span></th>
-                                <th>સમય<br><span>(Time)</span></th>
-                                <th>સ્ક્રીપ્ટનું નામ<br><span>(Script)</span></th>
-                                <th class="mh-th-narration">NARRATION<br><span>(Copy)</span></th>
-                                <th>પોઇન્ટ ટાર્ગેટેડ<br><span>(Points)</span></th>
-                                <th>એન્ટ્રી<br><span>(Entry)</span></th>
-                                <th>લાઇવ ભાવ<br><span>(Live LTP)</span></th>
-                                <th>ટાર્ગેટ-1<br><span>(Tgt 1)</span></th>
-                                <th>ટાર્ગેટ-2<br><span>(Tgt 2)</span></th>
-                                <th>સ્ટોપ લોસ<br><span>(Stop Loss)</span></th>
-                                <th>Tgt Points<br><span>(Pts)</span></th>
-                                <th>રીઝલ્ટ<br><span>(Result)</span></th>
-                                <th>Possibility<br><span>(%)</span></th>
-                            </tr>
-                        </thead>
-                        <tbody id="aid-list-tbody">
-                            <tr><td colspan="15" class="aid-list-empty">Loading AI DIGITAL signals history...</td></tr>
-                        </tbody>
-                    </table>
-                </div>
+                <section class="mh-table-card" aria-label="AI Digital List Unified Signals Table">
+                    <div class="mh-table-head">
+                        <h3><i class="fa-solid fa-bolt" aria-hidden="true"></i> AI Digital List — Live Signals Feed</h3>
+                        <div class="mh-table-meta">
+                            <button type="button" id="aid-toggle-all-seen-btn" class="notif-th-seen-btn" title="Click to toggle all AI Digital List entries Seen / Unseen" aria-label="Toggle all AI Digital List entries Seen or Unseen"><i class="fa-solid fa-eye" aria-hidden="true"></i></button>
+                            <span class="mh-live-dot" aria-hidden="true"></span>
+                            <span>100-Day Ledger · Live Option Chain LTP</span>
+                            <span id="aid-table-count" class="mh-count-pill">0 Signals</span>
+                        </div>
+                    </div>
+                    <div class="mh-table-wrap">
+                        <table class="mh-tbl">
+                            <thead>
+                                <tr>
+                                    <th>DATE</th>
+                                    <th>TIME (Min Ago)</th>
+                                    <th>TAB</th>
+                                    <th>CALL/PUT</th>
+                                    <th>SCRIPT NAME</th>
+                                    <th>EXP. DATE</th>
+                                    <th>STRIKE PRICE</th>
+                                    <th class="mh-th-narration">NARRATION</th>
+                                    <th>LOT SIZE</th>
+                                    <th class="mh-th-chk" title="Check to pin on top">CHECK BOX</th>
+                                    <th>ENTRY</th>
+                                    <th>LIVE RATE</th>
+                                    <th class="mh-th-pnl">P/L</th>
+                                    <th>TARGET-1</th>
+                                    <th>TARGET-2</th>
+                                    <th class="mh-th-sl">SL</th>
+                                    <th class="mh-th-tgtpts">TGT POINTS</th>
+                                    <th>RESULT</th>
+                                    <th>CHANGE%</th>
+                                </tr>
+                            </thead>
+                            <tbody id="aid-list-tbody">
+                                <tr><td colspan="19" class="mh-empty-row">Loading AI DIGITAL signals history...</td></tr>
+                            </tbody>
+                        </table>
+                    </div>
+                </section>
             </div>
         </div>
 
@@ -4368,27 +4137,26 @@
     <script src="/ai-charts-engine.js?v=20270101hol1" defer></script>
     <script src="/ai-digital-engine.js?v=20270101hol1" defer></script>
     <script src="/master-hub-engine.js?v=20270101oe5" defer></script>
-    <script src="/rf-ai-charts.js?v=20270101oe1" defer></script>
+    <script src="/rf-ai-charts.js?v=20270101uni1" defer></script>
     <script src="/aio-strategy-engine.js?v=20270101hol1" defer></script>
-    <script src="/rf-all-in-one.js?v=20261230mh26" defer></script>
-    <script src="/rf-notif-hub.js?v=20270101oe5" defer></script>
+    <script src="/rf-notif-hub.js?v=20270101uni1" defer></script>
     <script src="/rf-net-health.js?v=20261214a" defer></script>
     <script src="/rf-terminal-ui.js?v=20261231mh28" defer></script>
     <script type="module" src="/rf-tanstack-grid.js"></script>
     <script src="/rf-auth-admin.js?v=20261222f" defer></script>
-    <script src="/rf-push.js?v=20261222h" defer></script>
+    <script src="/rf-push.js?v=20270101uni1" defer></script>
     <script src="/demo-trading-engine.js?v=20261231demo5" defer></script>
     <script src="/rf-demo-trading.js?v=20261231demo5" defer></script>
     <script src="/strike-chart-engine.js?v=20261229mh17" defer></script>
     <script src="/rf-strike-chart.js?v=20270101oe1" defer></script>
     <script src="/intraday-scalping-engine.js?v=20261229mh5" defer></script>
-    <script src="/rf-master-hub.js?v=20270101oe5" defer></script>
+    <script src="/rf-master-hub.js?v=20270101uni1" defer></script>
     <script src="/rf-intraday-engine.js?v=20261230mh26" defer></script>
     <script src="/special-equity-engine.js?v=20261228seq4" defer></script>
     <script src="/rf-special-equity.js?v=20261230mh26" defer></script>
     <script src="/other-equities-engine.js?v=20270101oe5" defer></script>
-    <script src="/rf-other-equities.js?v=20270101oe5" defer></script>
+    <script src="/rf-other-equities.js?v=20270101uni2" defer></script>
     <script src="/rf-sidebar-badges.js?v=20270101oe1" defer></script>
-    <script src="/app.js?v=20270101oe1" defer></script>
+    <script src="/app.js?v=20270101uni2" defer></script>
 </body>
 </html>

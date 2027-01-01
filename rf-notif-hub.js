@@ -15,7 +15,6 @@
     const LIVE_TICK_MS = 220; // ~4.5 updates/sec
 
     const MODULES = [
-        { id: 'aio', key: 'ALL-IN-ONE TERMINAL', label: 'ALL-IN-ONE TERMINAL', short: 'ALL-IN-ONE', color: '#38bdf8' },
         { id: 'candle_chart_basic', key: 'CANDLE CHART BASIC', label: 'CANDLE CHART BASIC', short: 'CANDLE BASIC', color: '#fbbf24' },
         { id: 'ai_digital', key: 'AI DIGITAL', label: 'AI DIGITAL', short: 'AI DIGITAL', color: '#a855f7' },
         { id: 'ai_charts', key: 'AI CHARTS', label: 'AI CHARTS', short: 'AI CHARTS', color: '#34d399' },
@@ -57,7 +56,7 @@
 
     const state = {
         activeView: 'main', // 'main' | 'contract_over' | 'notifications' | 'tips_count'
-        contractOverFilter: 'all', // 'all' | 'aio' | 'candle_chart_basic' | 'ai_digital' | 'ai_charts'
+        contractOverFilter: 'all', // 'all' | 'candle_chart_basic' | 'ai_digital' | 'ai_charts' | 'special_equity'
         selectedModules: new Set(['all']),
         isFullscreen: false,
         entries: [],
@@ -111,7 +110,7 @@
             if (global.RfSound && typeof global.RfSound.isEnabled === 'function') {
                 return Boolean(global.RfSound.isEnabled());
             }
-            const raw = localStorage.getItem('rf_aio_sound_enabled_v1');
+            const raw = localStorage.getItem('rf_sound_enabled_v1');
             return raw !== '0' && raw !== 'false';
         } catch (_) {
             return true;
@@ -187,15 +186,15 @@
         const s = String(raw || '').trim().toUpperCase();
         if (!s) return 'ai_charts';
         if (s.includes('SPECIAL EQUITY') || s === 'SPECIAL_EQUITY' || s.includes('NSE EQUITY CE-PE')) return 'special_equity';
-        if (s.includes('ALL-IN-ONE') || s.includes('ALL IN ONE') || s === 'AIO' || s === 'MCX' || s === 'INDEX' || s === 'NSE') return 'aio';
         if (s.includes('CANDLE') || s === 'CANDLE_CHART_BASIC') return 'candle_chart_basic';
         if (s.includes('DIGITAL') || s === 'AI_DIGITAL') return 'ai_digital';
         if (s.includes('CHART') || s === 'AI_CHARTS') return 'ai_charts';
+        if (s.includes('ALL-IN-ONE') || s.includes('ALL IN ONE') || s === 'AIO') return 'disconnected_aio';
         return 'ai_charts';
     }
 
     function getModuleMeta(raw) {
-        return MODULE_BY_KEY[normalizeModuleId(raw)] || MODULES[3];
+        return MODULE_BY_KEY[normalizeModuleId(raw)] || MODULES[2];
     }
 
     function parsePriceNum(v) {
@@ -654,31 +653,8 @@
         return { ids: Array.from(idSet), seKey };
     }
 
-    function syncAioPinnedStorageForRecord(rec, isPin) {
-        try {
-            if (typeof localStorage === 'undefined' || !rec) return;
-            const rawIds = [rec.sigId, rec.id].filter(Boolean).map(v => String(v).replace(/^aio_/, ''));
-            if (!rawIds.length) return;
-            const storageKey = 'rf_aio_pinned_ids_v1';
-            let cur = [];
-            try {
-                const raw = localStorage.getItem(storageKey);
-                const parsed = raw ? JSON.parse(raw) : [];
-                if (Array.isArray(parsed)) cur = parsed.map(String);
-            } catch (_) {}
-            const nextSet = new Set(cur);
-            let changed = false;
-            rawIds.forEach(rid => {
-                if (isPin) {
-                    if (!nextSet.has(rid)) { nextSet.add(rid); changed = true; }
-                } else {
-                    if (nextSet.has(rid)) { nextSet.delete(rid); changed = true; }
-                }
-            });
-            if (changed) {
-                localStorage.setItem(storageKey, JSON.stringify(Array.from(nextSet)));
-            }
-        } catch (_) {}
+    function syncAioPinnedStorageForRecord() {
+        // Disconnected: All-in-One Terminal removed
     }
 
     function isPinnedKey(id, seKey, sigId) {
@@ -887,12 +863,6 @@
                     global.renderAiDigitalListTable({ skipAutoScan: true, skipPaneSync: true });
                 }
             }
-            if (global.RahulAllInOneTerminal && typeof global.RahulAllInOneTerminal.renderMasterLog === 'function') {
-                const aioTab = document.getElementById('all-in-one-tab-content');
-                if (aioTab && !aioTab.classList.contains('hidden')) {
-                    global.RahulAllInOneTerminal.renderMasterLog();
-                }
-            }
         } catch (_) {}
     }
 
@@ -1090,12 +1060,6 @@
                 const aidTab = document.getElementById('ai-digital-list-tab-content');
                 if (aidTab && !aidTab.classList.contains('hidden')) {
                     global.renderAiDigitalListTable({ skipAutoScan: true, skipPaneSync: true });
-                }
-            }
-            if (global.RahulAllInOneTerminal && typeof global.RahulAllInOneTerminal.renderMasterLog === 'function') {
-                const aioTab = document.getElementById('all-in-one-tab-content');
-                if (aioTab && !aioTab.classList.contains('hidden')) {
-                    global.RahulAllInOneTerminal.renderMasterLog();
                 }
             }
         } catch (_) {}
@@ -1668,22 +1632,6 @@
                 if (Array.isArray(parsedPin.seKeys)) {
                     parsedPin.seKeys.filter(Boolean).map(String).forEach(k => {
                         if ((state.lockedTs[k] || 1) >= (state.unlockedTs[k] || 0)) state.pinnedSeKeys.add(k);
-                    });
-                }
-            }
-        } catch (_) {}
-        try {
-            const rawAioPinned = localStorage.getItem('rf_aio_pinned_ids_v1');
-            if (rawAioPinned) {
-                const arr = JSON.parse(rawAioPinned);
-                if (Array.isArray(arr)) {
-                    arr.filter(Boolean).map(String).forEach(rawId => {
-                        const hubId = rawId.startsWith('aio_') ? rawId : `aio_${rawId}`;
-                        if ((state.lockedTs[hubId] || state.lockedTs[rawId] || 1) >= (state.unlockedTs[hubId] || state.unlockedTs[rawId] || 0)) {
-                            state.pinnedIds.add(rawId);
-                            state.pinnedIds.add(hubId);
-                            hasPinnedStore = true;
-                        }
                     });
                 }
             }
@@ -2579,79 +2527,7 @@
             }
         } catch (_) {}
 
-        // 2. Sync All-in-One Terminal Master Signal Log (date-keyed object map rf_aio_locked_signals_v6_YYYY-MM-DD)
-        try {
-            const aioItems = [];
-            const seenAioKeys = new Set();
-            for (let i = 0; i < localStorage.length; i++) {
-                const k = localStorage.key(i);
-                if (!k) continue;
-                if (k.startsWith('rf_aio_locked_signals_v6_') || k === 'rf_aio_master_signal_log_v1' || k === 'rf_aio_signal_log_v1') {
-                    seenAioKeys.add(k);
-                    const rawAio = localStorage.getItem(k);
-                    if (!rawAio) continue;
-                    if (!force && ledgerRawFingerprints.get(k) === rawAio) continue;
-                    ledgerRawFingerprints.set(k, rawAio);
-                    const parsed = JSON.parse(rawAio);
-                    if (Array.isArray(parsed)) {
-                        aioItems.push(...parsed);
-                    } else if (parsed && typeof parsed === 'object') {
-                        aioItems.push(...Object.values(parsed));
-                    }
-                }
-            }
-            for (const item of aioItems.slice(0, 200)) {
-                if (!item || typeof item !== 'object') continue;
-                const entryNum = parsePriceNum(item.entry);
-                if (entryNum <= 0) continue;
-                upsertSignal({
-                    id: `aio_${item.id || ''}`,
-                    module: 'ALL-IN-ONE TERMINAL',
-                    symbol: item.symbolCode || item.symbol,
-                    symbolCode: item.symbolCode || item.symbol,
-                    contractLabel: item.scriptName || item.contractLabel,
-                    direction: item.actionLabel || item.direction,
-                    optionType: item.optType || item.optionType || item.actionLabel,
-                    expiryTag: item.expiryTag,
-                    strike: item.optStrike || item.strike,
-                    lotSize: item.lotSize,
-                    entry: entryNum,
-                    liveLtp: parsePriceNum(item.liveLtp) > 0 ? parsePriceNum(item.liveLtp) : entryNum,
-                    target1: parsePriceNum(item.tgt1 ?? item.target1),
-                    target2: parsePriceNum(item.tgt2 ?? item.target2),
-                    sl: parsePriceNum(item.sl ?? item.sl1),
-                    status: item.status,
-                    resultText: item.resultText || item.status,
-                    chancePct: item.possibilityPct ?? item.chancePct ?? 74,
-                    timestampMs: item.timestampMs || item.createdAtMs || (Number(item.signalTime) ? Number(item.signalTime) * 1000 : Date.now()),
-                    sigId: item.id
-                }, batchOpts);
-                if (__lastUpsertMutated) anyMutated = true;
-                if (__lastUpsertIsBrandNew) anyNew = true;
-            }
-            for (const fk of Array.from(ledgerRawFingerprints.keys())) {
-                if ((fk.startsWith('rf_aio_locked_signals_v6_') || fk === 'rf_aio_master_signal_log_v1' || fk === 'rf_aio_signal_log_v1') && !seenAioKeys.has(fk)) {
-                    ledgerRawFingerprints.delete(fk);
-                }
-            }
-        } catch (_) {}
-
-        // 3. Also pull live in-memory All-in-One signals if exposed (fingerprinted)
-        try {
-            const memSigs = global.RahulAllInOneTerminal?.getSignals?.();
-            if (Array.isArray(memSigs) && memSigs.length > 0) {
-                const memFp = memSigs.map(s => `${s?.id || ''}:${s?.status || ''}:${s?.entry || ''}:${s?.tgt1 || ''}:${s?.tgt2 || ''}:${s?.sl || s?.sl1 || ''}`).join('|');
-                if (force || ledgerRawFingerprints.get('__aio_mem__') !== memFp) {
-                    ledgerRawFingerprints.set('__aio_mem__', memFp);
-                    for (const item of memSigs) {
-                        if (!item) continue;
-                        upsertSignal({ ...item, module: 'ALL-IN-ONE TERMINAL' }, batchOpts);
-                        if (__lastUpsertMutated) anyMutated = true;
-                        if (__lastUpsertIsBrandNew) anyNew = true;
-                    }
-                }
-            }
-        } catch (_) {}
+        // All-in-One Terminal sync intentionally removed/disconnected.
 
         if (anyMutated || force) {
             enforceContractOverTransitions();
@@ -3189,17 +3065,22 @@
                     cached.pnlEl.classList.toggle('is-pos', pnl > 0);
                     cached.pnlEl.classList.toggle('is-neg', pnl < 0);
                 }
-                const ageStr = `${rec.time12} ${formatAgeSuffix(rec.createdMs, nowMs)}`;
+                const ageStr = formatMinAgoSuffix(rec.createdMs, nowMs);
                 if (cached.timeEl && cached.timeEl.textContent !== ageStr) {
                     cached.timeEl.textContent = ageStr;
                 }
                 if (cached.resEl) {
+                    const mhResCls = rec.status === 'TGT_2_HIT' || rec.status === 'TGT_1_HIT' ? 'is-win' : (rec.status === 'SL_HIT' ? 'is-loss' : 'is-open');
                     if (cached.resEl.textContent !== rec.resultText) cached.resEl.textContent = rec.resultText;
-                    cached.resEl.className = `notif-res-badge ${rec.status === 'TGT_2_HIT' || rec.status === 'TGT_1_HIT' ? 'is-res-tgt' : (rec.status === 'SL_HIT' ? 'is-res-sl' : 'is-res-open')}`;
+                    cached.resEl.className = `mh-res-badge ${mhResCls}`;
                 }
-                const chStr = `${rec.chancePct}%`;
-                if (cached.chanceEl && cached.chanceEl.textContent !== chStr) {
-                    cached.chanceEl.textContent = chStr;
+                if (cached.chgEl) {
+                    const entryN = Number(rec.entry) || 0;
+                    const ltpN = Number(rec.liveLtp) || 0;
+                    const chgPct = (entryN > 0 && ltpN > 0) ? (((ltpN - entryN) / entryN) * 100) : 0;
+                    const chgStr = `${chgPct > 0 ? '+' : ''}${chgPct.toFixed(2)}%`;
+                    if (cached.chgEl.textContent !== chgStr) cached.chgEl.textContent = chgStr;
+                    cached.chgEl.className = chgPct > 0 ? 'is-pos' : (chgPct < 0 ? 'is-neg' : '');
                 }
             }
         }
@@ -3257,8 +3138,9 @@
                 if (!cachedEv) continue;
                 applyLtpDomUpdate(cachedEv.ltpEl, merged.liveLtp, merged, evFlash);
                 if (cachedEv.resEl) {
+                    const mhResCls = merged.status === 'TGT_2_HIT' || merged.status === 'TGT_1_HIT' ? 'is-win' : (merged.status === 'SL_HIT' ? 'is-loss' : 'is-open');
                     if (cachedEv.resEl.textContent !== merged.resultText) cachedEv.resEl.textContent = merged.resultText;
-                    cachedEv.resEl.className = `notif-res-badge ${merged.status === 'TGT_2_HIT' || merged.status === 'TGT_1_HIT' ? 'is-res-tgt' : (merged.status === 'SL_HIT' ? 'is-res-sl' : 'is-res-open')}`;
+                    cachedEv.resEl.className = `mh-res-badge ${mhResCls}`;
                 }
                 const evPnlStr = fmtInr(evPnl, 0);
                 if (cachedEv.pnlEl && cachedEv.pnlEl.textContent !== evPnlStr) {
@@ -3266,7 +3148,15 @@
                     cachedEv.pnlEl.classList.toggle('is-pos', evPnl > 0);
                     cachedEv.pnlEl.classList.toggle('is-neg', evPnl < 0);
                 }
-                const evTimeStr = `${ev.time12} ${formatMinAgoSuffix(ev.eventMs, nowMs)}`;
+                if (cachedEv.chgEl) {
+                    const entryN = Number(merged.entry) || 0;
+                    const ltpN = Number(merged.liveLtp) || 0;
+                    const chgPct = (entryN > 0 && ltpN > 0) ? (((ltpN - entryN) / entryN) * 100) : 0;
+                    const chgStr = `${chgPct > 0 ? '+' : ''}${chgPct.toFixed(2)}%`;
+                    if (cachedEv.chgEl.textContent !== chgStr) cachedEv.chgEl.textContent = chgStr;
+                    cachedEv.chgEl.className = chgPct > 0 ? 'is-pos' : (chgPct < 0 ? 'is-neg' : '');
+                }
+                const evTimeStr = formatMinAgoSuffix(ev.eventMs, nowMs);
                 if (cachedEv.timeEl && cachedEv.timeEl.textContent !== evTimeStr) {
                     cachedEv.timeEl.textContent = evTimeStr;
                 }
@@ -3307,13 +3197,13 @@
             }
             return baseArch;
         }
-        const base = state.entries.filter(passesMinTargetPoints);
+        const base = state.entries.filter(r => r.moduleId !== 'aio' && r.moduleId !== 'disconnected_aio' && passesMinTargetPoints(r));
         if (state.selectedModules.has('all')) return base;
         return base.filter(r => state.selectedModules.has(r.moduleId));
     }
 
     function setContractOverFilter(val = 'all') {
-        const valid = (val === 'aio' || val === 'candle_chart_basic' || val === 'ai_digital' || val === 'ai_charts' || val === 'special_equity') ? val : 'all';
+        const valid = (val === 'candle_chart_basic' || val === 'ai_digital' || val === 'ai_charts' || val === 'special_equity') ? val : 'all';
         state.contractOverFilter = valid;
         renderTable();
     }
@@ -3324,10 +3214,9 @@
         const show = state.activeView === 'contract_over';
         bar.classList.toggle('hidden', !show);
         if (!show) return;
-        const coRows = state.archive.filter(passesMinTargetPoints);
+        const coRows = state.archive.filter(r => r.moduleId !== 'aio' && r.moduleId !== 'disconnected_aio' && passesMinTargetPoints(r));
         const counts = {
             all: coRows.length,
-            aio: coRows.filter(r => r.moduleId === 'aio').length,
             candle_chart_basic: coRows.filter(r => r.moduleId === 'candle_chart_basic').length,
             ai_digital: coRows.filter(r => r.moduleId === 'ai_digital').length,
             ai_charts: coRows.filter(r => r.moduleId === 'ai_charts').length,
@@ -3476,11 +3365,13 @@
         for (const r of state.entries) liveById.set(r.id, r);
         for (const r of state.archive) if (!liveById.has(r.id)) liveById.set(r.id, r);
 
-        const list = dedupEventsKeepEarliest(state.notifEvents).filter(passesMinTargetPoints);
+        const list = dedupEventsKeepEarliest(state.notifEvents).filter(r => r.moduleId !== 'aio' && r.moduleId !== 'disconnected_aio' && passesMinTargetPoints(r));
+        const evCountPill = document.getElementById('notif-events-count');
+        if (evCountPill) evCountPill.textContent = `${list.length} Events`;
         syncHeaderSeenButtonState(document.getElementById('notif-events-toggle-all-seen-btn'), list);
         if (!list.length) {
             state.eventRowDomMap.clear();
-            tbody.innerHTML = '<tr><td colspan="17" class="notif-empty-cell">No notifications generated yet.</td></tr>';
+            tbody.innerHTML = '<tr><td colspan="19" class="mh-empty-row">No notifications generated yet.</td></tr>';
             if (tfoot) tfoot.innerHTML = '';
             syncSelectionControls();
             return;
@@ -3518,22 +3409,30 @@
             const pnl = computeRowPnl(merged);
             if (pnl >= 0) totalProfit += pnl;
             else totalLoss += Math.abs(pnl);
-            const sideCls = merged.side === 'PUT' ? 'is-put' : 'is-call';
-            const resCls = merged.status === 'TGT_2_HIT' || merged.status === 'TGT_1_HIT'
-                ? 'is-res-tgt'
-                : (merged.status === 'SL_HIT' ? 'is-res-sl' : 'is-res-open');
-            const expTodayHtml = merged.expToday ? `<span class="notif-exp-today">Exp. Today</span>` : '';
-            const timeStr = `${ev.time12} ${formatMinAgoSuffix(ev.eventMs, nowMs)}`;
+            const shortSide = merged.side === 'PUT' ? 'PE' : 'CE';
+            const sideCls = shortSide === 'PE' ? 'is-pe' : 'is-ce';
+            const segBadgeCls = mod.id === 'candle_chart_basic' ? 'is-mcx' : (mod.id === 'ai_digital' ? 'is-index' : 'is-equity');
+            const mhResCls = merged.status === 'TGT_2_HIT' || merged.status === 'TGT_1_HIT'
+                ? 'is-win'
+                : (merged.status === 'SL_HIT' ? 'is-loss' : 'is-open');
+            const agoStr = formatMinAgoSuffix(ev.eventMs, nowMs);
             const tgtPtsInfo = computeTgtPointsInfo(merged);
             const isSel = state.selectedEventKeys.has(ev.eventKey);
             const isSeen = isRecordSeen(ev) || (liveRec && isRecordSeen(liveRec));
+            const isPin = Boolean(isPinnedRecord(liveRec || ev));
+            const entryN = Number(merged.entry) || 0;
+            const ltpN = Number(merged.liveLtp) || 0;
+            const chgPct = (entryN > 0 && ltpN > 0) ? (((ltpN - entryN) / entryN) * 100) : 0;
+            const chgStr = `${chgPct > 0 ? '+' : ''}${chgPct.toFixed(2)}%`;
+            const chgCls = chgPct > 0 ? 'is-pos' : (chgPct < 0 ? 'is-neg' : '');
 
             const cached = canPatchDom ? prevEvMap.get(ev.eventKey) : null;
             if (cached && cached.tr && cached.tr.parentNode === tbody) {
                 cached.ev = ev;
                 cached.merged = merged;
-                cached.tr.className = `notif-row notif-event-row${isSeen ? '' : ' is-unseen'}${isSel ? ' is-selected' : ''}`;
+                cached.tr.className = `${isPin ? 'is-pinned ' : ''}${isSeen ? '' : 'is-unseen '}${isSel ? 'is-selected' : ''}`.trim();
                 if (cached.selChk && cached.selChk.checked !== isSel) cached.selChk.checked = isSel;
+                if (cached.pinChk && cached.pinChk.checked !== isPin) cached.pinChk.checked = isPin;
                 if (cached.seenBtn) {
                     cached.seenBtn.classList.toggle('is-seen', isSeen);
                     cached.seenBtn.classList.toggle('is-unseen', !isSeen);
@@ -3544,10 +3443,8 @@
                         ico.classList.toggle('fa-eye-slash', isSeen);
                         ico.classList.toggle('fa-eye', !isSeen);
                     }
-                    const mobTag = cached.seenBtn.querySelector('.notif-chk-mob-tag.is-seen');
-                    if (mobTag) mobTag.textContent = isSeen ? 'Seen' : 'New';
                 }
-                if (cached.timeEl && cached.timeEl.textContent !== timeStr) cached.timeEl.textContent = timeStr;
+                if (cached.timeEl && cached.timeEl.textContent !== agoStr) cached.timeEl.textContent = agoStr;
                 if (cached.ltpEl) applyLtpDomUpdate(cached.ltpEl, merged.liveLtp, merged, 0);
                 const pnlStr = fmtInr(pnl, 0);
                 if (cached.pnlEl && cached.pnlEl.textContent !== pnlStr) {
@@ -3557,7 +3454,11 @@
                 }
                 if (cached.resEl) {
                     if (cached.resEl.textContent !== merged.resultText) cached.resEl.textContent = merged.resultText;
-                    cached.resEl.className = `notif-res-badge ${resCls}`;
+                    cached.resEl.className = `mh-res-badge ${mhResCls}`;
+                }
+                if (cached.chgEl) {
+                    if (cached.chgEl.textContent !== chgStr) cached.chgEl.textContent = chgStr;
+                    cached.chgEl.className = chgCls;
                 }
                 desiredTrs.push(cached.tr);
                 nextEvMap.set(ev.eventKey, cached);
@@ -3565,64 +3466,69 @@
             }
 
             const tr = document.createElement('tr');
-            tr.className = `notif-row notif-event-row${isSeen ? '' : ' is-unseen'}${isSel ? ' is-selected' : ''}`;
+            tr.className = `${isPin ? 'is-pinned ' : ''}${isSeen ? '' : 'is-unseen '}${isSel ? 'is-selected' : ''}`.trim();
             tr.dataset.eventKey = ev.eventKey;
             if (ev.recId) tr.dataset.recId = ev.recId;
             tr.title = 'Double-click to open chart with this suggestion box';
             tr.innerHTML = `
-                <td class="notif-td-date" data-label="Date">${escapeHtml(ev.dateLabel)}</td>
-                <td class="notif-td-time" data-role="time" data-label="Time">${escapeHtml(timeStr)}</td>
-                <td class="notif-td-mod" data-label="Module"><span class="notif-mod-badge" style="--mod-color:${mod.color}">${escapeHtml(mod.label)}</span></td>
-                <td class="notif-td-seen" data-label="Seen">
-                    <button type="button" class="notif-seen-btn ${isSeen ? 'is-seen' : 'is-unseen'}" title="${isSeen ? 'Seen (click to mark as new)' : 'Mark as seen'}" aria-pressed="${isSeen ? 'true' : 'false'}" aria-label="Mark notification ${escapeHtml(merged.symbolBase)} as seen">
-                        <i class="fa-solid ${isSeen ? 'fa-eye-slash' : 'fa-eye'}" aria-hidden="true"></i>
-                        <span class="notif-chk-mob-tag is-seen">${isSeen ? 'Seen' : 'New'}</span>
-                    </button>
+                <td class="mh-num">${escapeHtml(ev.dateLabel)}</td>
+                <td class="mh-num mh-time-cell">
+                    <span class="mh-time-main">${escapeHtml(ev.time12)}</span>
+                    ${agoStr ? `<span class="mh-min-ago" data-role="time">${escapeHtml(agoStr)}</span>` : ''}
                 </td>
-                <td class="notif-td-side" data-label="Type"><span class="np-side ${sideCls}">${escapeHtml(merged.side)}</span></td>
-                <td class="notif-td-sym" data-label="Script"><span class="np-sym">${escapeHtml(merged.symbolBase)}</span></td>
-                <td class="notif-td-exp" data-label="Expiry"><span class="np-exp">${escapeHtml(merged.expiryTag)}</span>${expTodayHtml}</td>
-                <td class="notif-td-strike" data-label="Strike"><span class="np-strike">${escapeHtml(merged.strike)}</span></td>
-                <td class="mh-narration-cell notif-td-narr" data-label="Narration">${buildNarrationCellInner(merged)}</td>
-                <td class="notif-td-num notif-td-entry" data-label="Entry">₹${fmtNum(merged.entry, 2)}</td>
-                <td class="notif-td-num notif-td-ltp ${getLtpTrendClass(merged)}" data-role="ltp" data-label="Live LTP">₹${fmtNum(merged.liveLtp, 2)}</td>
-                <td class="notif-td-num notif-td-tgts" data-label="Target 1 / 2">₹${fmtNum(merged.target1, 2)} / ₹${fmtNum(merged.target2, 2)}</td>
-                <td class="notif-td-num notif-td-sl" data-label="Stop Loss">₹${fmtNum(merged.sl, 0)}</td>
-                <td class="notif-td-num notif-td-tgtpts ${tgtPtsInfo.pos ? 'is-pos' : ''}" data-label="Tgt Points" title="${escapeHtml(tgtPtsInfo.title)}">${escapeHtml(tgtPtsInfo.text)}</td>
-                <td class="notif-td-num notif-td-pnl ${pnl > 0 ? 'is-pos' : (pnl < 0 ? 'is-neg' : '')}" data-role="pnl" data-label="Profit / Loss">${escapeHtml(fmtInr(pnl, 0))}</td>
-                <td class="notif-td-res" data-label="Result"><span class="notif-res-badge ${resCls}" data-role="res">${escapeHtml(merged.resultText)}</span></td>
-                <td class="notif-td-sel" data-label="Delete"><label class="notif-inline-chk-lbl" title="Select to delete"><span class="notif-chk-mob-tag is-del">Del</span><input type="checkbox" class="notif-sel-chk" ${isSel ? 'checked' : ''} aria-label="Select notification ${escapeHtml(merged.symbolBase)}"></label></td>
+                <td class="mh-tab-cell"><span class="mh-seg-badge ${segBadgeCls}">${escapeHtml(mod.short || mod.label)}</span></td>
+                <td class="mh-side-cell"><span class="mh-side-pill ${sideCls}">${shortSide}</span></td>
+                <td class="mh-sym-cell"><strong>${escapeHtml(merged.symbolBase)}</strong>${!isSeen ? '<span class="mh-new-badge">NEW</span>' : ''}</td>
+                <td class="mh-num">${escapeHtml(merged.expiryTag)}</td>
+                <td class="mh-num">${escapeHtml(merged.strike)}</td>
+                <td class="mh-narration-cell">${buildNarrationCellInner(merged)}</td>
+                <td class="mh-num">${escapeHtml(String(merged.lotSize || '--'))}</td>
+                <td class="mh-chk-cell"><input type="checkbox" class="mh-pin-chk" ${isPin ? 'checked' : ''} aria-label="Pin ${escapeHtml(merged.symbolBase)}"></td>
+                <td class="mh-num">₹${fmtNum(merged.entry, 2)}</td>
+                <td class="mh-num" data-role="ltp">₹${fmtNum(merged.liveLtp, 2)}</td>
+                <td class="mh-num mh-td-pnl ${pnl > 0 ? 'is-pos' : (pnl < 0 ? 'is-neg' : '')}" data-role="pnl">${escapeHtml(fmtInr(pnl, 0))}</td>
+                <td class="mh-num is-t1">₹${fmtNum(merged.target1, 2)}</td>
+                <td class="mh-num is-t2">₹${fmtNum(merged.target2, 2)}</td>
+                <td class="mh-num is-sl">₹${fmtNum(merged.sl, 2)}</td>
+                <td class="mh-num mh-td-tgtpts ${tgtPtsInfo.pos ? 'is-pos' : ''}" title="${escapeHtml(tgtPtsInfo.title)}">${escapeHtml(tgtPtsInfo.text)}</td>
+                <td><span class="mh-res-badge ${mhResCls}" data-role="res">${escapeHtml(merged.resultText)}</span></td>
+                <td class="mh-num mh-chg-del-cell">
+                    <span class="${chgCls}" data-role="chg">${escapeHtml(chgStr)}</span>
+                    <button type="button" class="mh-del-row-btn notif-seen-btn ${isSeen ? 'is-seen' : 'is-unseen'}" title="${isSeen ? 'Seen (click to mark as new)' : 'Mark as seen'}" aria-pressed="${isSeen ? 'true' : 'false'}" aria-label="Mark ${escapeHtml(merged.symbolBase)} as seen"><i class="fa-solid ${isSeen ? 'fa-eye-slash' : 'fa-eye'}" aria-hidden="true"></i></button>
+                    <input type="checkbox" class="notif-sel-chk mh-del-sel-chk" ${isSel ? 'checked' : ''} title="Select to delete" aria-label="Select notification ${escapeHtml(merged.symbolBase)}">
+                </td>
             `;
             const entryObj = {
                 tr,
                 ev,
                 merged,
+                pinChk: tr.querySelector('.mh-pin-chk'),
                 seenBtn: tr.querySelector('.notif-seen-btn'),
                 selChk: tr.querySelector('.notif-sel-chk'),
-                narrEl: tr.querySelector('.notif-td-narr'),
                 ltpEl: tr.querySelector('[data-role="ltp"]'),
                 pnlEl: tr.querySelector('[data-role="pnl"]'),
                 resEl: tr.querySelector('[data-role="res"]'),
+                chgEl: tr.querySelector('[data-role="chg"]'),
                 timeEl: tr.querySelector('[data-role="time"]')
             };
-            const seenTd = tr.querySelector('.notif-td-seen');
-            if (seenTd) {
-                seenTd.addEventListener('click', e => e.stopPropagation());
-                seenTd.addEventListener('dblclick', e => e.stopPropagation());
+            if (entryObj.pinChk) {
+                entryObj.pinChk.addEventListener('click', e => e.stopPropagation());
+                entryObj.pinChk.addEventListener('dblclick', e => e.stopPropagation());
+                entryObj.pinChk.addEventListener('change', e => {
+                    setRecordPinned(liveRec || entryObj.ev, Boolean(e.target.checked));
+                });
             }
             if (entryObj.seenBtn) {
+                entryObj.seenBtn.addEventListener('dblclick', e => e.stopPropagation());
                 entryObj.seenBtn.addEventListener('click', e => {
                     e.stopPropagation();
                     const cur = entryObj.ev;
                     setRecordSeen(cur, !isRecordSeen(cur));
                 });
             }
-            const selTd = tr.querySelector('.notif-td-sel');
-            if (selTd) {
-                selTd.addEventListener('click', e => e.stopPropagation());
-                selTd.addEventListener('dblclick', e => e.stopPropagation());
-            }
             if (entryObj.selChk) {
+                entryObj.selChk.addEventListener('click', e => e.stopPropagation());
+                entryObj.selChk.addEventListener('dblclick', e => e.stopPropagation());
                 entryObj.selChk.addEventListener('change', e => {
                     const cur = entryObj.ev;
                     if (e.target.checked) state.selectedEventKeys.add(cur.eventKey);
@@ -3665,7 +3571,7 @@
             const cls = net > 0 ? 'is-pos' : (net < 0 ? 'is-neg' : '');
             tfoot.innerHTML = `
                 <tr class="notif-total-row">
-                    <td colspan="14" class="notif-total-label">
+                    <td colspan="12" class="notif-total-label">
                         Total Suggestions: <strong>${list.length}</strong>
                         <span class="notif-tot-sep">·</span>
                         <span id="notif-events-total-profit" class="is-pos">Profit: ₹${p.toLocaleString('en-IN')}</span>
@@ -3674,8 +3580,8 @@
                         <span class="notif-tot-sep">·</span>
                         <span>Net P/L:</span>
                     </td>
-                    <td id="notif-events-total-pnl" class="notif-td-num notif-td-pnl ${cls}">${escapeHtml(fmtInr(net, 0))}</td>
-                    <td colspan="2"></td>
+                    <td id="notif-events-total-pnl" class="mh-num mh-td-pnl ${cls}">${escapeHtml(fmtInr(net, 0))}</td>
+                    <td colspan="6"></td>
                 </tr>
             `;
         }
@@ -3759,12 +3665,8 @@
         if (!rec) return;
         global.__aioReturnToNotificationOnExit = true;
         global.__aidReturnToListOnExit = false;
-        if (rec.moduleId === 'aio') {
-            if (typeof global.openAioChartFullscreen === 'function') {
-                global.openAioChartFullscreen(rec.symbol, rec);
-                return;
-            }
-            const tabBtn = document.getElementById('tab-all-in-one');
+        if (rec.moduleId === 'aio' || rec.moduleId === 'disconnected_aio') {
+            const tabBtn = document.getElementById('tab-master-hub');
             if (tabBtn) tabBtn.click();
             return;
         }
@@ -3804,13 +3706,12 @@
         renderNotificationsEventsPanel();
         renderTipsCountPanel();
 
-        // Update filter button counts
-        const visEntries = state.entries.filter(passesMinTargetPoints);
-        const visArchive = state.archive.filter(passesMinTargetPoints);
-        const visEvents = state.notifEvents.filter(passesMinTargetPoints);
+        // Update filter button counts (excluding disconnected AIO)
+        const visEntries = state.entries.filter(r => r.moduleId !== 'aio' && r.moduleId !== 'disconnected_aio' && passesMinTargetPoints(r));
+        const visArchive = state.archive.filter(r => r.moduleId !== 'aio' && r.moduleId !== 'disconnected_aio' && passesMinTargetPoints(r));
+        const visEvents = state.notifEvents.filter(r => r.moduleId !== 'aio' && r.moduleId !== 'disconnected_aio' && passesMinTargetPoints(r));
         const countElMap = {
             all: visEntries.length,
-            aio: visEntries.filter(r => r.moduleId === 'aio').length,
             candle_chart_basic: visEntries.filter(r => r.moduleId === 'candle_chart_basic').length,
             ai_digital: visEntries.filter(r => r.moduleId === 'ai_digital').length,
             ai_charts: visEntries.filter(r => r.moduleId === 'ai_charts').length,
@@ -3829,7 +3730,9 @@
             return;
         }
 
-        const rows = getFilteredRows();
+        const rows = getFilteredRows().filter(r => r.moduleId !== 'aio' && r.moduleId !== 'disconnected_aio');
+        const mainCountPill = document.getElementById('notif-table-count');
+        if (mainCountPill) mainCountPill.textContent = `${rows.length} ${state.activeView === 'contract_over' ? 'Over' : 'Signals'}`;
         syncHeaderSeenButtonState(document.getElementById('notif-toggle-all-seen-btn'), rows);
         if (!rows.length) {
             state.rowDomMap.clear();
@@ -3837,8 +3740,8 @@
                 ? (state.contractOverFilter !== 'all'
                     ? `No Contract Over signals found for ${getModuleMeta(state.contractOverFilter).label}.`
                     : 'Contract Over archive is empty. Settled Tgt 2 Hit and SL Hit signals appear here permanently.')
-                : 'No active signals yet. Live signals from All-in-One Terminal, Candle Chart Basic, AI DIGITAL, and AI CHARTS appear here automatically.';
-            tbody.innerHTML = `<tr><td colspan="16" class="notif-empty-cell">${escapeHtml(msg)}</td></tr>`;
+                : 'No active signals yet. Live signals from Candle Chart Basic, AI DIGITAL, AI CHARTS, and Special Equity appear here automatically.';
+            tbody.innerHTML = `<tr><td colspan="19" class="mh-empty-row">${escapeHtml(msg)}</td></tr>`;
             if (tfoot) tfoot.innerHTML = '';
             syncSelectionControls();
             return;
@@ -3856,31 +3759,27 @@
             const isSel = state.selectedIds.has(rec.id);
             const isSeen = isRecordSeen(rec);
             const isPin = Boolean(rec.pinned);
-            const sideCls = rec.side === 'PUT' ? 'is-put' : 'is-call';
-            const resCls = rec.status === 'TGT_2_HIT' || rec.status === 'TGT_1_HIT'
-                ? 'is-res-tgt'
-                : (rec.status === 'SL_HIT' ? 'is-res-sl' : 'is-res-open');
-            const expTodayHtml = rec.expToday ? `<span class="notif-exp-today">Exp. Today</span>` : '';
-            const ageStr = `${rec.time12} ${formatAgeSuffix(rec.createdMs, nowMs)}`;
+            const shortSide = rec.side === 'PUT' ? 'PE' : 'CE';
+            const sideCls = shortSide === 'PE' ? 'is-pe' : 'is-ce';
+            const segBadgeCls = mod.id === 'candle_chart_basic' ? 'is-mcx' : (mod.id === 'ai_digital' ? 'is-index' : 'is-equity');
+            const mhResCls = rec.status === 'TGT_2_HIT' || rec.status === 'TGT_1_HIT'
+                ? 'is-win'
+                : (rec.status === 'SL_HIT' ? 'is-loss' : 'is-open');
+            const ageStr = formatMinAgoSuffix(rec.createdMs, nowMs);
             const tgtPtsInfo = computeTgtPointsInfo(rec);
+            const entryN = Number(rec.entry) || 0;
+            const ltpN = Number(rec.liveLtp) || 0;
+            const chgPct = (entryN > 0 && ltpN > 0) ? (((ltpN - entryN) / entryN) * 100) : 0;
+            const chgStr = `${chgPct > 0 ? '+' : ''}${chgPct.toFixed(2)}%`;
+            const chgCls = chgPct > 0 ? 'is-pos' : (chgPct < 0 ? 'is-neg' : '');
             const contractSig = `${rec.moduleId}|${rec.side}|${rec.symbolBase}|${rec.expiryTag}|${rec.strike}|${rec.lotSize}|${rec.expToday ? 1 : 0}`;
 
             const cached = canPatchDom ? prevDomMap.get(rec.id) : null;
             if (cached && cached.tr && cached.tr.parentNode === tbody) {
                 cached.rec = rec;
-                cached.tr.className = `notif-row${isPin ? ' is-pinned' : ''}${isSeen ? '' : ' is-unseen'}${isSel ? ' is-selected' : ''}`;
+                cached.tr.className = `${isPin ? 'is-pinned ' : ''}${isSeen ? '' : 'is-unseen '}${isSel ? 'is-selected' : ''}`.trim();
                 if (cached.selChk && cached.selChk.checked !== isSel) cached.selChk.checked = isSel;
-                if (cached.lockBtn) {
-                    cached.lockBtn.classList.toggle('is-locked', isPin);
-                    cached.lockBtn.classList.toggle('is-unlocked', !isPin);
-                    cached.lockBtn.title = isPin ? 'Locked at top (click to unlock)' : 'Lock entry at top';
-                    cached.lockBtn.setAttribute('aria-pressed', isPin ? 'true' : 'false');
-                    const lockIco = cached.lockBtn.querySelector('i');
-                    if (lockIco) {
-                        lockIco.classList.toggle('fa-lock', isPin);
-                        lockIco.classList.toggle('fa-lock-open', !isPin);
-                    }
-                }
+                if (cached.pinChk && cached.pinChk.checked !== isPin) cached.pinChk.checked = isPin;
                 if (cached.seenBtn) {
                     cached.seenBtn.classList.toggle('is-seen', isSeen);
                     cached.seenBtn.classList.toggle('is-unseen', !isSeen);
@@ -3891,43 +3790,16 @@
                         ico.classList.toggle('fa-eye-slash', isSeen);
                         ico.classList.toggle('fa-eye', !isSeen);
                     }
-                    const mobTag = cached.seenBtn.querySelector('.notif-chk-mob-tag.is-seen');
-                    if (mobTag) mobTag.textContent = isSeen ? 'Seen' : 'New';
-                }
-                if (cached.contractSig !== contractSig) {
-                    cached.contractSig = contractSig;
-                    if (cached.modEl) {
-                        cached.modEl.innerHTML = `<span class="notif-mod-badge" style="--mod-color:${mod.color}">${escapeHtml(mod.label)}</span>`;
-                    }
-                    if (cached.scriptEl) {
-                        cached.scriptEl.innerHTML = `
-                            <div class="notif-pipe-grid">
-                                <span class="np-side ${sideCls}">${escapeHtml(rec.side)}</span>
-                                <span class="np-sep">|</span>
-                                <span class="np-sym">${escapeHtml(rec.symbolBase)}</span>
-                                <span class="np-sep">|</span>
-                                <span class="np-exp">${escapeHtml(rec.expiryTag)}</span>
-                                <span class="np-sep">|</span>
-                                <span class="np-strike">${escapeHtml(rec.strike)}</span>
-                                <span class="np-sep">|</span>
-                                <span class="np-lot">Lot = ${escapeHtml(String(rec.lotSize))}</span>
-                                ${expTodayHtml}
-                            </div>
-                        `;
-                    }
-                    if (cached.narrEl) {
-                        cached.narrEl.innerHTML = buildNarrationCellInner(rec);
-                    }
-                } else if (cached.narrEl && /\b(PUT|CALL)\b/.test(cached.narrEl.textContent || '')) {
-                    cached.narrEl.innerHTML = buildNarrationCellInner(rec);
                 }
                 if (cached.timeEl && cached.timeEl.textContent !== ageStr) cached.timeEl.textContent = ageStr;
                 const entryStr = `₹${fmtNum(rec.entry, 2)}`;
                 if (cached.entryEl && cached.entryEl.textContent !== entryStr) cached.entryEl.textContent = entryStr;
                 if (cached.ltpEl) applyLtpDomUpdate(cached.ltpEl, rec.liveLtp, rec, 0);
-                const tgtsStr = `₹${fmtNum(rec.target1, 2)} / ₹${fmtNum(rec.target2, 2)}`;
-                if (cached.tgtsEl && cached.tgtsEl.textContent !== tgtsStr) cached.tgtsEl.textContent = tgtsStr;
-                const slStr = `₹${fmtNum(rec.sl, 0)}`;
+                const t1Str = `₹${fmtNum(rec.target1, 2)}`;
+                const t2Str = `₹${fmtNum(rec.target2, 2)}`;
+                if (cached.t1El && cached.t1El.textContent !== t1Str) cached.t1El.textContent = t1Str;
+                if (cached.t2El && cached.t2El.textContent !== t2Str) cached.t2El.textContent = t2Str;
+                const slStr = `₹${fmtNum(rec.sl, 2)}`;
                 if (cached.slEl && cached.slEl.textContent !== slStr) cached.slEl.textContent = slStr;
                 if (cached.tgtPtsEl) {
                     if (cached.tgtPtsEl.textContent !== tgtPtsInfo.text) cached.tgtPtsEl.textContent = tgtPtsInfo.text;
@@ -3942,102 +3814,80 @@
                 }
                 if (cached.resEl) {
                     if (cached.resEl.textContent !== rec.resultText) cached.resEl.textContent = rec.resultText;
-                    cached.resEl.className = `notif-res-badge ${resCls}`;
+                    cached.resEl.className = `mh-res-badge ${mhResCls}`;
                 }
-                const chStr = `${rec.chancePct}%`;
-                if (cached.chanceEl && cached.chanceEl.textContent !== chStr) cached.chanceEl.textContent = chStr;
+                if (cached.chgEl) {
+                    if (cached.chgEl.textContent !== chgStr) cached.chgEl.textContent = chgStr;
+                    cached.chgEl.className = chgCls;
+                }
                 desiredTrs.push(cached.tr);
                 nextDomMap.set(rec.id, cached);
                 continue;
             }
 
             const tr = document.createElement('tr');
-            tr.className = `notif-row${isPin ? ' is-pinned' : ''}${isSeen ? '' : ' is-unseen'}${isSel ? ' is-selected' : ''}`;
+            tr.className = `${isPin ? 'is-pinned ' : ''}${isSeen ? '' : 'is-unseen '}${isSel ? 'is-selected' : ''}`.trim();
             tr.dataset.recId = rec.id;
             tr.dataset.notifId = rec.id;
 
             tr.innerHTML = `
-                <td class="notif-td-date" data-label="Date">${escapeHtml(rec.dateLabel)}</td>
-                <td class="notif-td-time" data-role="time" data-label="Time">${escapeHtml(ageStr)}</td>
-                <td class="notif-td-mod" data-label="Module"><span class="notif-mod-badge" style="--mod-color:${mod.color}">${escapeHtml(mod.label)}</span>${rec.isIntraday ? ' <span class="mh-intraday-badge">INTRADAY</span>' : ''}</td>
-                <td class="notif-td-script" data-label="Contract">
-                    <div class="notif-pipe-grid">
-                        <span class="np-side ${sideCls}">${escapeHtml(rec.side)}</span>
-                        <span class="np-sep">|</span>
-                        <span class="np-sym">${escapeHtml(rec.symbolBase)}</span>
-                        <span class="np-sep">|</span>
-                        <span class="np-exp">${escapeHtml(rec.expiryTag)}</span>
-                        <span class="np-sep">|</span>
-                        <span class="np-strike">${escapeHtml(rec.strike)}</span>
-                        <span class="np-sep">|</span>
-                        <span class="np-lot">Lot = ${escapeHtml(String(rec.lotSize))}</span>
-                        ${expTodayHtml}
-                    </div>
+                <td class="mh-num">${escapeHtml(rec.dateLabel)}</td>
+                <td class="mh-num mh-time-cell">
+                    <span class="mh-time-main">${escapeHtml(rec.time12)}</span>
+                    ${ageStr ? `<span class="mh-min-ago" data-role="time">${escapeHtml(ageStr)}</span>` : ''}
                 </td>
-                <td class="mh-narration-cell notif-td-narr" data-label="Narration">${buildNarrationCellInner(rec)}</td>
-                <td class="notif-td-pin" data-label="Lock">
-                    <button type="button" class="notif-lock-btn ${isPin ? 'is-locked' : 'is-unlocked'}" title="${isPin ? 'Locked at top (click to unlock)' : 'Lock entry at top'}" aria-pressed="${isPin ? 'true' : 'false'}" aria-label="Lock ${escapeHtml(rec.symbolBase)}">
-                        <i class="fa-solid ${isPin ? 'fa-lock' : 'fa-lock-open'}" aria-hidden="true"></i>
-                        <span class="notif-chk-mob-tag is-pin">Lock</span>
-                    </button>
+                <td class="mh-tab-cell"><span class="mh-seg-badge ${segBadgeCls}">${escapeHtml(mod.short || mod.label)}</span>${rec.isIntraday ? '<span class="mh-intraday-badge">INTRADAY</span>' : ''}</td>
+                <td class="mh-side-cell"><span class="mh-side-pill ${sideCls}">${shortSide}</span></td>
+                <td class="mh-sym-cell"><strong>${escapeHtml(rec.symbolBase)}</strong>${!isSeen ? '<span class="mh-new-badge">NEW</span>' : ''}</td>
+                <td class="mh-num">${escapeHtml(rec.expiryTag)}</td>
+                <td class="mh-num">${escapeHtml(rec.strike)}</td>
+                <td class="mh-narration-cell">${buildNarrationCellInner(rec)}</td>
+                <td class="mh-num">${escapeHtml(String(rec.lotSize || '--'))}</td>
+                <td class="mh-chk-cell"><input type="checkbox" class="mh-pin-chk" ${isPin ? 'checked' : ''} aria-label="Pin ${escapeHtml(rec.symbolBase)}"></td>
+                <td class="mh-num" data-role="entry">₹${fmtNum(rec.entry, 2)}</td>
+                <td class="mh-num" data-role="ltp">₹${fmtNum(rec.liveLtp, 2)}</td>
+                <td class="mh-num mh-td-pnl ${pnl > 0 ? 'is-pos' : (pnl < 0 ? 'is-neg' : '')}" data-role="pnl">${escapeHtml(fmtInr(pnl, 0))}</td>
+                <td class="mh-num is-t1" data-role="t1">₹${fmtNum(rec.target1, 2)}</td>
+                <td class="mh-num is-t2" data-role="t2">₹${fmtNum(rec.target2, 2)}</td>
+                <td class="mh-num is-sl" data-role="sl">₹${fmtNum(rec.sl, 2)}</td>
+                <td class="mh-num mh-td-tgtpts ${tgtPtsInfo.pos ? 'is-pos' : ''}" data-role="tgtpts" title="${escapeHtml(tgtPtsInfo.title)}">${escapeHtml(tgtPtsInfo.text)}</td>
+                <td><span class="mh-res-badge ${mhResCls}" data-role="res">${escapeHtml(rec.resultText)}</span></td>
+                <td class="mh-num mh-chg-del-cell">
+                    <span class="${chgCls}" data-role="chg">${escapeHtml(chgStr)}</span>
+                    <button type="button" class="mh-del-row-btn notif-seen-btn ${isSeen ? 'is-seen' : 'is-unseen'}" title="${isSeen ? 'Seen (click to mark as new)' : 'Mark as seen'}" aria-pressed="${isSeen ? 'true' : 'false'}" aria-label="Mark as seen ${escapeHtml(rec.symbolBase)}"><i class="fa-solid ${isSeen ? 'fa-eye-slash' : 'fa-eye'}" aria-hidden="true"></i></button>
+                    <input type="checkbox" class="notif-sel-chk mh-del-sel-chk" ${isSel ? 'checked' : ''} title="Select to delete" aria-label="Select ${escapeHtml(rec.symbolBase)}">
                 </td>
-                <td class="notif-td-seen" data-label="Seen">
-                    <button type="button" class="notif-seen-btn ${isSeen ? 'is-seen' : 'is-unseen'}" title="${isSeen ? 'Seen (click to mark as new)' : 'Mark as seen'}" aria-pressed="${isSeen ? 'true' : 'false'}" aria-label="Mark as seen ${escapeHtml(rec.symbolBase)}">
-                        <i class="fa-solid ${isSeen ? 'fa-eye-slash' : 'fa-eye'}" aria-hidden="true"></i>
-                        <span class="notif-chk-mob-tag is-seen">${isSeen ? 'Seen' : 'New'}</span>
-                    </button>
-                </td>
-                <td class="notif-td-num notif-td-entry" data-label="Entry">₹${fmtNum(rec.entry, 2)}</td>
-                <td class="notif-td-num notif-td-ltp ${getLtpTrendClass(rec)}" data-role="ltp" data-label="Live LTP">₹${fmtNum(rec.liveLtp, 2)}</td>
-                <td class="notif-td-num notif-td-tgts" data-label="Target 1 / 2">₹${fmtNum(rec.target1, 2)} / ₹${fmtNum(rec.target2, 2)}</td>
-                <td class="notif-td-num notif-td-sl" data-label="Stop Loss">₹${fmtNum(rec.sl, 0)}</td>
-                <td class="notif-td-num notif-td-tgtpts ${tgtPtsInfo.pos ? 'is-pos' : ''}" data-label="Tgt Points" title="${escapeHtml(tgtPtsInfo.title)}">${escapeHtml(tgtPtsInfo.text)}</td>
-                <td class="notif-td-num notif-td-pnl ${pnl > 0 ? 'is-pos' : (pnl < 0 ? 'is-neg' : '')}" data-role="pnl" data-label="P/L (1 Lot)">${escapeHtml(fmtInr(pnl, 0))}</td>
-                <td class="notif-td-res" data-label="Result"><span class="notif-res-badge ${resCls}" data-role="res">${escapeHtml(rec.resultText)}</span></td>
-                <td class="notif-td-chance" data-role="chance" data-label="Chance">${escapeHtml(String(rec.chancePct))}%</td>
-                <td class="notif-td-sel" data-label="Delete"><label class="notif-inline-chk-lbl" title="Select to delete"><span class="notif-chk-mob-tag is-del">Del</span><input type="checkbox" class="notif-sel-chk" ${isSel ? 'checked' : ''} aria-label="Select ${escapeHtml(rec.symbolBase)}"></label></td>
             `;
 
             const entryObj = {
                 tr,
                 rec,
                 contractSig,
-                modEl: tr.querySelector('.notif-td-mod'),
-                scriptEl: tr.querySelector('.notif-td-script'),
-                narrEl: tr.querySelector('.notif-td-narr'),
-                lockBtn: tr.querySelector('.notif-lock-btn'),
+                pinChk: tr.querySelector('.mh-pin-chk'),
                 seenBtn: tr.querySelector('.notif-seen-btn'),
-                entryEl: tr.querySelector('.notif-td-entry'),
+                entryEl: tr.querySelector('[data-role="entry"]'),
                 ltpEl: tr.querySelector('[data-role="ltp"]'),
-                tgtsEl: tr.querySelector('.notif-td-tgts'),
-                slEl: tr.querySelector('.notif-td-sl'),
-                tgtPtsEl: tr.querySelector('.notif-td-tgtpts'),
+                t1El: tr.querySelector('[data-role="t1"]'),
+                t2El: tr.querySelector('[data-role="t2"]'),
+                slEl: tr.querySelector('[data-role="sl"]'),
+                tgtPtsEl: tr.querySelector('[data-role="tgtpts"]'),
                 pnlEl: tr.querySelector('[data-role="pnl"]'),
                 timeEl: tr.querySelector('[data-role="time"]'),
                 resEl: tr.querySelector('[data-role="res"]'),
-                chanceEl: tr.querySelector('[data-role="chance"]'),
+                chgEl: tr.querySelector('[data-role="chg"]'),
                 selChk: tr.querySelector('.notif-sel-chk')
             };
 
-            const pinTd = tr.querySelector('.notif-td-pin');
-            if (pinTd) {
-                pinTd.addEventListener('click', ev => ev.stopPropagation());
-                pinTd.addEventListener('dblclick', ev => ev.stopPropagation());
-            }
-            if (entryObj.lockBtn) {
-                entryObj.lockBtn.addEventListener('click', ev => {
-                    ev.stopPropagation();
-                    const cur = entryObj.rec;
-                    setRecordPinned(cur, !Boolean(cur.pinned));
+            if (entryObj.pinChk) {
+                entryObj.pinChk.addEventListener('click', ev => ev.stopPropagation());
+                entryObj.pinChk.addEventListener('dblclick', ev => ev.stopPropagation());
+                entryObj.pinChk.addEventListener('change', ev => {
+                    setRecordPinned(entryObj.rec, Boolean(ev.target.checked));
                 });
             }
 
-            const seenTd = tr.querySelector('.notif-td-seen');
-            if (seenTd) {
-                seenTd.addEventListener('click', ev => ev.stopPropagation());
-                seenTd.addEventListener('dblclick', ev => ev.stopPropagation());
-            }
             if (entryObj.seenBtn) {
+                entryObj.seenBtn.addEventListener('dblclick', ev => ev.stopPropagation());
                 entryObj.seenBtn.addEventListener('click', ev => {
                     ev.stopPropagation();
                     const cur = entryObj.rec;
@@ -4045,12 +3895,9 @@
                 });
             }
 
-            const selTd = tr.querySelector('.notif-td-sel');
-            if (selTd) {
-                selTd.addEventListener('click', ev => ev.stopPropagation());
-                selTd.addEventListener('dblclick', ev => ev.stopPropagation());
-            }
             if (entryObj.selChk) {
+                entryObj.selChk.addEventListener('click', ev => ev.stopPropagation());
+                entryObj.selChk.addEventListener('dblclick', ev => ev.stopPropagation());
                 entryObj.selChk.addEventListener('change', ev => {
                     const cur = entryObj.rec;
                     if (ev.target.checked) state.selectedIds.add(cur.id);
@@ -4102,8 +3949,8 @@
                         <span class="notif-tot-sep">·</span>
                         <span>Net P/L:</span>
                     </td>
-                    <td id="notif-total-pnl-val" class="notif-td-num notif-td-pnl ${cls}">${escapeHtml(fmtInr(tTotals.net, 0))}</td>
-                    <td colspan="3"></td>
+                    <td id="notif-total-pnl-val" class="mh-num mh-td-pnl ${cls}">${escapeHtml(fmtInr(tTotals.net, 0))}</td>
+                    <td colspan="6"></td>
                 </tr>
             `;
         }
@@ -4260,41 +4107,6 @@
             }
         } catch (_) {}
 
-        try {
-            for (let i = 0; i < localStorage.length; i++) {
-                const k = localStorage.key(i);
-                if (!k) continue;
-                if (k.startsWith('rf_aio_locked_signals_v6_') || k === 'rf_aio_master_signal_log_v1' || k === 'rf_aio_signal_log_v1') {
-                    const rawAio = localStorage.getItem(k);
-                    if (!rawAio) continue;
-                    const parsed = JSON.parse(rawAio);
-                    if (Array.isArray(parsed)) {
-                        const filtered = parsed.filter(item => {
-                            if (!item) return false;
-                            const rawId = String(item.id || '');
-                            const aioId = `aio_${rawId}`;
-                            const sk = getScriptEntryKey({ symbol: item.symbolCode || item.symbol, entry: item.entry });
-                            return !idsToDelete.has(rawId) && !idsToDelete.has(aioId) && !(sk && seKeysToDelete.has(sk));
-                        });
-                        if (filtered.length !== parsed.length) safeSetStorageJson(k, filtered);
-                    } else if (parsed && typeof parsed === 'object') {
-                        let changed = false;
-                        Object.keys(parsed).forEach(pk => {
-                            const item = parsed[pk];
-                            if (!item) return;
-                            const rawId = String(item.id || pk || '');
-                            const aioId = `aio_${rawId}`;
-                            const sk = getScriptEntryKey({ symbol: item.symbolCode || item.symbol, entry: item.entry });
-                            if (idsToDelete.has(rawId) || idsToDelete.has(aioId) || (sk && seKeysToDelete.has(sk))) {
-                                delete parsed[pk];
-                                changed = true;
-                            }
-                        });
-                        if (changed) safeSetStorageJson(k, parsed);
-                    }
-                }
-            }
-        } catch (_) {}
 
         savePersisted();
         renderTable();
@@ -4570,8 +4382,6 @@
                 const k = String(ev && ev.key || '');
                 if (
                     k.startsWith('rf_ai_digital_') ||
-                    k.startsWith('rf_aio_locked_signals_') ||
-                    k.startsWith('rf_aio_master_signal_log') ||
                     k.startsWith('rf_special_equity_') ||
                     k.startsWith('rf_master_hub_')
                 ) {
@@ -4598,31 +4408,8 @@
         return ingestAidLedgerArray(list);
     };
 
-    global.syncAioSignalsToNotifHub = function (signals) {
-        if (!Array.isArray(signals) || signals.length === 0) return;
-        let anyMutated = false;
-        let anyNew = false;
-        for (const s of signals) {
-            upsertSignal({ ...s, module: 'ALL-IN-ONE TERMINAL' }, {
-                skipRender: true,
-                skipSave: true,
-                skipReconcileAll: true,
-                skipPoll: true,
-                preserveLiveLtp: true
-            });
-            if (__lastUpsertMutated) anyMutated = true;
-            if (__lastUpsertIsBrandNew) anyNew = true;
-        }
-        if (anyMutated) {
-            enforceContractOverTransitions();
-            savePersisted();
-            if (anyNew) {
-                queueImmediateOptionLtpPoll();
-                renderTable();
-            } else {
-                scheduleRender();
-            }
-        }
+    global.syncAioSignalsToNotifHub = function () {
+        // Disconnected: All-in-One Terminal removed
     };
 
     function openNotificationMsgAllTab() {

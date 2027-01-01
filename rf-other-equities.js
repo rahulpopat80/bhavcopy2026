@@ -476,7 +476,7 @@
                     <td class="mh-num">${esc(sig.dateStr || '--')}</td>
                     <td class="mh-num mh-time-cell">
                         <span class="mh-time-main">${esc(sig.timeStr || '--')}</span>
-                        ${durText ? `<span class="mh-dur-badge">⏱ ${esc(durText)}</span>` : (agoText ? `<span class="mh-min-ago">${esc(agoText)}</span>` : '')}
+                        ${durText ? `<span class="mh-dur-badge" data-f="dur" title="Completed in ${esc(durText)}">⏱ ${esc(durText)}</span>` : (agoText ? `<span class="mh-min-ago" data-f="ago" data-ts="${Number(sig.timestampMs) || 0}">${esc(agoText)}</span>` : '')}
                     </td>
                     <td class="mh-tab-cell"><span class="mh-seg-badge is-other-eq">${esc(sig.exchange === 'BSE' ? 'BSE EQ' : 'NSE EQ')}</span></td>
                     <td class="mh-side-cell"><span class="mh-side-pill ${sideCls}">${shortSide}</span></td>

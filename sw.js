@@ -4,9 +4,9 @@
 // read-only market API snapshots for genuine offline viewing, and supports
 // Periodic Background Sync / Background Sync when online.
 // =========================================================================
-const SHELL_CACHE = 'rahul-finance-shell-v144-20270101oe5';
-const API_CACHE = 'rahul-finance-api-v144-20270101oe5';
-const ASSET_CACHE = 'rahul-finance-assets-v144-20270101oe5';
+const SHELL_CACHE = 'rahul-finance-shell-v146-20270101uni3';
+const API_CACHE = 'rahul-finance-api-v146-20270101uni3';
+const ASSET_CACHE = 'rahul-finance-assets-v146-20270101uni3';
 const ACTIVE_CACHES = [SHELL_CACHE, API_CACHE, ASSET_CACHE];
 
 const SHELL_ASSETS = [
@@ -17,7 +17,6 @@ const SHELL_ASSETS = [
   '/ai-charts-engine.js',
   '/ai-digital-engine.js',
   '/aio-strategy-engine.js',
-  '/rf-all-in-one.js',
   '/rf-notif-hub.js',
   '/rf-ai-charts.js',
   '/rf-net-health.js',
@@ -232,7 +231,7 @@ self.addEventListener('push', (event) => {
   const title = String(notif.title || data.title || 'Rahul Finance Signal Alert');
   const body = String(notif.body || data.body || 'New trading alert received.');
   const tag = String(notif.tag || data.tag || data.signalId || `rf-push-${Date.now()}`);
-  const targetUrl = String(data.url || raw.fcmOptions?.link || '/?tab=all-in-one&aioTab=log');
+  const targetUrl = String(data.url || raw.fcmOptions?.link || '/?tab=master-hub');
 
   event.waitUntil(
     (async () => {
@@ -277,7 +276,7 @@ self.addEventListener('push', (event) => {
 self.addEventListener('notificationclick', (event) => {
   event.notification.close();
   const data = event.notification?.data || {};
-  const targetUrl = String(data.url || '/?tab=all-in-one&aioTab=log');
+  const targetUrl = String(data.url || '/?tab=master-hub');
 
   event.waitUntil(
     (async () => {

@@ -5416,6 +5416,9 @@
             scanAiDigitalScriptsForLedger(activeAidCategory, !hasChartsInCat);
         }
 
+        const aidCountPill = document.getElementById('aid-table-count');
+        if (aidCountPill) aidCountPill.textContent = `${preparedRows.length} Signals`;
+
         if (preparedRows.length === 0) {
             const aidHeaderSeenBtn = document.getElementById('aid-toggle-all-seen-btn');
             if (aidHeaderSeenBtn && window.RfNotifHub?.syncHeaderSeenButtonState) {
@@ -5424,7 +5427,7 @@
             const msg = catState?.inFlight
                 ? `Scanning live AI DIGITAL & AI CHARTS signals & Option Chain prices for ${activeAidCategory === 'stocks' ? 'NSE Equities / Stocks' : 'Indices & Bullions'}...`
                 : `No ${activeAidSourceFilter === 'ai_charts' ? 'AI CHARTS' : (activeAidSourceFilter === 'ai_digital' ? 'AI DIGITAL' : 'AI DIGITAL / AI CHARTS')} signals recorded yet for ${activeAidCategory === 'stocks' ? 'NSE Equities / Stocks' : 'Indices & Bullions'}. Click Refresh to scan live Option Chain signals.`;
-            tbody.innerHTML = `<tr><td colspan="15" class="aid-list-empty">${escapeHtml(msg)}</td></tr>`;
+            tbody.innerHTML = `<tr><td colspan="19" class="mh-empty-row">${escapeHtml(msg)}</td></tr>`;
             return;
         }
 
@@ -5478,14 +5481,34 @@
         }
         window.__rfAidVisibleHubObjects = preparedRows.map(p => buildAidHubObj(p.item));
 
-        tbody.innerHTML = preparedRows.map(({ item, scriptCode, ltpRes, eNum, t1Num, t2Num, dispStatus, resText, resBadgeCls, poss }) => {
+        const fmtAidMoney = (val) => {
+            const n = Number(val);
+            if (!Number.isFinite(n) || n <= 0) return '--';
+            return `₹${n.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+        };
+        const fmtAidMinAgo = (tsMs) => {
+            if (!Number.isFinite(tsMs) || tsMs <= 0) return '';
+            const diffSec = Math.max(0, Math.floor((nowMs - tsMs) / 1000));
+            const totalMins = Math.floor(diffSec / 60);
+            if (totalMins < 1) return '(Just Now)';
+            if (totalMins < 60) return `(${totalMins} Min Ago)`;
+            const hrs = Math.floor(totalMins / 60);
+            const rem = totalMins % 60;
+            if (hrs < 24) return rem > 0 ? `(${hrs} H ${rem} M Ago)` : `(${hrs} H Ago)`;
+            const days = Math.floor(hrs / 24);
+            const remH = hrs % 24;
+            return remH > 0 ? `(${days} D ${remH} H Ago)` : `(${days} D Ago)`;
+        };
+
+        tbody.innerHTML = preparedRows.map(({ item, scriptCode, ltpRes, eNum, t1Num, t2Num, slNum, dispStatus, resText }) => {
             const displaySym = getStandardDisplaySymbol(item.symbol);
             const itemSource = normalizeChartTabSource(item.source);
             const itemInterval = String(item.interval || '5m').toLowerCase();
-            const srcBadgeCls = itemSource === 'candle_chart_basic' ? 'is-candle-basic' : (itemSource === 'ai_charts' ? 'is-charts' : 'is-digital');
-            const srcBadgeText = itemSource === 'candle_chart_basic' ? 'Candle Chart Basic' : (itemSource === 'ai_charts' ? 'AI CHARTS' : 'AI DIGITAL');
+            const segBadgeCls = itemSource === 'candle_chart_basic' ? 'is-mcx' : (itemSource === 'ai_charts' ? 'is-equity' : 'is-index');
+            const srcBadgeText = itemSource === 'candle_chart_basic' ? 'CANDLE BASIC' : (itemSource === 'ai_charts' ? 'AI CHARTS' : 'AI DIGITAL');
             const sigIdAttr = String(item.sigId || item.id || '');
-            const sigSecAttr = String(Math.floor(parseEntryTimestamp(item) / 1000));
+            const tsMs = parseEntryTimestamp(item);
+            const sigSecAttr = String(Math.floor(tsMs / 1000));
 
             const parsedContract = (api && typeof api.parseContractStrikeAndType === 'function')
                 ? api.parseContractStrikeAndType(item.contractLabel, item.direction)
@@ -5496,7 +5519,8 @@
                     ? { isPut: true, optType: 'PE', side: 'PUT', arrow: '▼', cls: 'is-put' }
                     : { isPut: false, optType: 'CE', side: 'CALL', arrow: '▲', cls: 'is-call' });
             const rowStrike = Number(item.optStrike) || parsedContract.strike || 0;
-            const rowOptType = item.optType || cpMeta.optType || 'CE';
+            const rowOptType = (item.optType || cpMeta.optType || 'CE').toUpperCase() === 'PE' ? 'PE' : 'CE';
+            const sidePillCls = rowOptType === 'PE' ? 'is-pe' : 'is-ce';
             const rowOptDec = Number.isFinite(Number(item.optDecimals)) ? Number(item.optDecimals) : (String(item.entry || '').includes('.') ? 2 : 0);
             const ltpTitle = (ltpRes.fromOc && ltpRes.matchedStrike)
                 ? `${scriptCode} ${ltpRes.matchedStrike} ${ltpRes.optType || rowOptType} · Live Option Chain LTP`
@@ -5512,22 +5536,11 @@
             const rowClasses = [];
             if (isLocked) rowClasses.push('is-pinned');
             if (!isSeen) rowClasses.push('is-unseen');
-            if (!isSeen && isFresh) rowClasses.push('aid-row-new');
-            if (isMaster) rowClasses.push('aid-row-master');
-            const newTag = (!isSeen && isFresh) ? '<span class="aid-new-dot">NEW</span>' : '';
-            const srcTag = `<span class="aid-src-badge ${srcBadgeCls}">${srcBadgeText}</span>`;
+            if (!isSeen && isFresh) rowClasses.push('mh-row-new');
+            const newTag = (!isSeen && isFresh) ? '<span class="mh-new-badge">NEW</span>' : '';
             const masterTag = isMaster
-                ? `<span class="aid-master-badge" title="Master Call — Highest profit point potential with strong AI CHARTS all-indicator confluence">★ MASTER CALL</span>`
+                ? ' <span class="mh-intraday-badge" title="Master Call">★</span>'
                 : '';
-            const dirArrowHtml = `<span class="aid-dir-arrow ${cpMeta.cls}" data-opt-side="${cpMeta.optType}" title="${cpMeta.isPut ? 'PUT (PE) Signal' : 'CALL (CE) Signal'}" aria-label="${cpMeta.side} (${cpMeta.optType})">${cpMeta.arrow}</span>`;
-
-
-            const possTier = dispStatus === 'TARGET_HIT'
-                ? 'is-hit'
-                : (dispStatus === 'SL_HIT' ? 'is-sl' : (poss >= 75 ? 'is-high' : (poss >= 55 ? 'is-mid' : 'is-low')));
-            const possTooltip = item.aiChartsAligned
-                ? `Target Possibility: ${poss}% · AI CHARTS Indicators Aligned: ${item.aiChartsAligned}/${item.aiChartsTotal || 8}`
-                : `Target Possibility: ${poss}% (Live Market & Indicator Confluence)`;
 
             const fmtAidPt = v => {
                 if (!Number.isFinite(v)) return '--';
@@ -5552,45 +5565,57 @@
                 : [displaySym, rowOptType, rowStrike > 0 ? rowStrike : ''].filter(Boolean).join(' ') || '--')
                 .replace(/\bPUT\b/g, 'PE').replace(/\bCALL\b/g, 'CE');
 
+            const liveNumVal = (ltpRes.isLive && Number(ltpRes.ltp) > 0)
+                ? Number(ltpRes.ltp)
+                : (Number(item.liveLtp) > 0 ? Number(item.liveLtp) : eNum);
+            const lotNum = Number(item.lotSize) > 0 ? Number(item.lotSize) : 0;
+            const pnlVal = (eNum > 0 && liveNumVal > 0) ? ((liveNumVal - eNum) * (lotNum > 0 ? lotNum : 1)) : NaN;
+            const pnlText = Number.isFinite(pnlVal)
+                ? `${pnlVal > 0 ? '+' : (pnlVal < 0 ? '-' : '')}₹${Math.abs(Math.round(pnlVal)).toLocaleString('en-IN')}`
+                : '--';
+            const pnlCls = Number.isFinite(pnlVal) ? (pnlVal > 0 ? 'is-pos' : (pnlVal < 0 ? 'is-neg' : '')) : '';
+            const chgPct = (eNum > 0 && liveNumVal > 0) ? (((liveNumVal - eNum) / eNum) * 100) : NaN;
+            const chgText = Number.isFinite(chgPct) ? `${chgPct > 0 ? '+' : ''}${chgPct.toFixed(2)}%` : '--';
+            const chgCls = Number.isFinite(chgPct) ? (chgPct > 0 ? 'is-pos' : (chgPct < 0 ? 'is-neg' : '')) : '';
+            const mhResCls = dispStatus === 'TARGET_HIT' ? 'is-win' : (dispStatus === 'SL_HIT' ? 'is-loss' : 'is-open');
+            const expText = String(item.expiryTag || item.expiry || '').trim() || '--';
+            const agoText = fmtAidMinAgo(tsMs);
+
             return `
-            <tr class="${rowClasses.join(' ')}" title="Double-click to open chart with this suggestion box" data-aid-sym="${escapeHtml(scriptCode)}" data-aid-expiry="${escapeHtml(String(item.expiryTag || item.expiry || ''))}" data-aid-source="${escapeHtml(itemSource)}" data-aid-interval="${escapeHtml(itemInterval)}" data-aid-sig-id="${escapeHtml(sigIdAttr)}" data-aid-raw-id="${escapeHtml(rawAidKey)}" data-aid-sec="${escapeHtml(sigSecAttr)}" data-aid-ts="${escapeHtml(String(parseEntryTimestamp(item)))}" data-aid-master="${isMaster ? '1' : '0'}" data-aid-strike="${escapeHtml(String(rowStrike))}" data-aid-opttype="${escapeHtml(rowOptType)}" data-aid-optdec="${escapeHtml(String(rowOptDec))}" data-aid-contract="${escapeHtml(String(item.contractLabel || ''))}" data-aid-entry="${escapeHtml(String(item.entry || ''))}" data-aid-dir="${escapeHtml(String(item.direction || 'BUY'))}">
-                <td class="aid-col-lock">
-                    <button type="button" class="aid-lock-btn ${isLocked ? 'is-locked' : 'is-unlocked'}" data-aid-lock-key="${escapeHtml(rawAidKey)}" title="${isLocked ? 'Locked at top (click to unlock)' : 'Lock row at top'}" aria-pressed="${isLocked ? 'true' : 'false'}" aria-label="Lock ${escapeHtml(displaySym)} to top">
-                        <i class="fa-solid ${isLocked ? 'fa-lock' : 'fa-lock-open'}" aria-hidden="true"></i>
-                    </button>
+            <tr class="${rowClasses.join(' ')}" title="Double-click to open chart with this suggestion box" data-aid-sym="${escapeHtml(scriptCode)}" data-aid-expiry="${escapeHtml(String(item.expiryTag || item.expiry || ''))}" data-aid-source="${escapeHtml(itemSource)}" data-aid-interval="${escapeHtml(itemInterval)}" data-aid-sig-id="${escapeHtml(sigIdAttr)}" data-aid-raw-id="${escapeHtml(rawAidKey)}" data-aid-sec="${escapeHtml(sigSecAttr)}" data-aid-ts="${escapeHtml(String(tsMs))}" data-aid-master="${isMaster ? '1' : '0'}" data-aid-strike="${escapeHtml(String(rowStrike))}" data-aid-opttype="${escapeHtml(rowOptType)}" data-aid-optdec="${escapeHtml(String(rowOptDec))}" data-aid-contract="${escapeHtml(String(item.contractLabel || ''))}" data-aid-entry="${escapeHtml(String(item.entry || ''))}" data-aid-dir="${escapeHtml(String(item.direction || 'BUY'))}">
+                <td class="mh-num">${escapeHtml(item.dateStr || '--')}</td>
+                <td class="mh-num mh-time-cell">
+                    <span class="mh-time-main">${escapeHtml(item.timeStr || '--')}</span>
+                    ${agoText ? `<span class="mh-min-ago">${escapeHtml(agoText)}</span>` : ''}
                 </td>
-                <td class="aid-col-seen">
-                    <button type="button" class="aid-seen-btn ${isSeen ? 'is-seen' : 'is-unseen'}" data-aid-seen-key="${escapeHtml(rawAidKey)}" title="${isSeen ? 'Seen (click to mark as new)' : 'Mark as seen'}" aria-pressed="${isSeen ? 'true' : 'false'}" aria-label="Mark ${escapeHtml(displaySym)} as seen">
-                        <i class="fa-solid ${isSeen ? 'fa-eye-slash' : 'fa-eye'}" aria-hidden="true"></i>
-                    </button>
-                </td>
-                <td>${escapeHtml(item.dateStr)}${newTag}</td>
-                <td>${escapeHtml(item.timeStr)}</td>
-                <td class="aid-script-cell"><span class="aid-script-wrap"><strong>${escapeHtml(displaySym)}</strong>${dirArrowHtml}${srcTag}${masterTag}</span></td>
+                <td class="mh-tab-cell"><span class="mh-seg-badge ${segBadgeCls}">${escapeHtml(srcBadgeText)}</span>${masterTag}</td>
+                <td class="mh-side-cell"><span class="mh-side-pill ${sidePillCls}">${rowOptType}</span></td>
+                <td class="mh-sym-cell"><strong>${escapeHtml(displaySym)}</strong>${newTag}</td>
+                <td class="mh-num">${escapeHtml(expText)}</td>
+                <td class="mh-num">${rowStrike > 0 ? escapeHtml(String(rowStrike)) : '--'}</td>
                 <td class="mh-narration-cell">
                     <div class="mh-narr-wrap">
                         <span class="mh-narr-txt" title="${escapeHtml(aidNarration)}">${escapeHtml(aidNarration)}</span>
                         ${aidNarration !== '--' ? `<button type="button" class="mh-copy-narr-btn" data-mh-copy="${escapeHtml(aidNarration)}" title="Copy Narration" aria-label="Copy ${escapeHtml(aidNarration)}"><i class="fa-regular fa-copy" aria-hidden="true"></i></button>` : ''}
                     </div>
                 </td>
-                <td><span style="color: #fbbf24; font-weight: 650;">${escapeHtml(item.pointsTargeted)}</span></td>
-                <td>${escapeHtml(item.entry)}</td>
-                <td class="aid-ltp-cell" title="${escapeHtml(ltpTitle)}">
-                    <span class="aid-ltp-wrap">
-                        <span class="aid-ltp-val">${escapeHtml(ltpRes.text)}</span>
-                        <span class="aid-ltp-dot" aria-hidden="true"></span>
-                    </span>
+                <td class="mh-num">${lotNum > 0 ? escapeHtml(String(lotNum)) : '--'}</td>
+                <td class="mh-chk-cell">
+                    <input type="checkbox" class="mh-pin-chk" data-aid-lock-key="${escapeHtml(rawAidKey)}" ${isLocked ? 'checked' : ''} title="${isLocked ? 'Locked at top (uncheck to unlock)' : 'Check to pin on top'}" aria-label="Pin ${escapeHtml(displaySym)} to top">
                 </td>
-                <td>${escapeHtml(item.tgt1)}</td>
-                <td>${escapeHtml(item.tgt2)}</td>
-                <td>${escapeHtml(item.sl ?? item.sl1)}</td>
-                <td class="aid-tgtpts-cell" style="color:${aidTgtPtsPos ? '#34d399' : '#94a3b8'}; font-weight:700; white-space:nowrap;">${escapeHtml(aidTgtPtsText)}</td>
-                <td><span class="aid-badge-result ${escapeHtml(resBadgeCls)}">${escapeHtml(resText)}</span></td>
-                <td>
-                    <div class="aid-poss-cell ${possTier}" title="${escapeHtml(possTooltip)}">
-                        <span class="aid-poss-val">${poss}%</span>
-                        <span class="aid-poss-bar"><span class="aid-poss-fill" style="width:${poss}%"></span></span>
-                    </div>
+                <td class="mh-num">${escapeHtml(fmtAidMoney(eNum))}</td>
+                <td class="mh-num aid-ltp-cell" title="${escapeHtml(ltpTitle)}"><span class="aid-ltp-val">${escapeHtml(String(ltpRes.text || '--').startsWith('₹') ? ltpRes.text : (Number(ltpRes.ltp) > 0 ? fmtAidMoney(ltpRes.ltp) : (ltpRes.text || '--')))}</span></td>
+                <td class="mh-num mh-td-pnl ${pnlCls}">${escapeHtml(pnlText)}</td>
+                <td class="mh-num is-t1">${escapeHtml(fmtAidMoney(t1Num))}</td>
+                <td class="mh-num is-t2">${escapeHtml(fmtAidMoney(t2Num))}</td>
+                <td class="mh-num is-sl">${escapeHtml(fmtAidMoney(slNum))}</td>
+                <td class="mh-num mh-td-tgtpts ${aidTgtPtsPos ? 'is-pos' : ''}">${escapeHtml(aidTgtPtsText)}</td>
+                <td><span class="mh-res-badge ${mhResCls}">${escapeHtml(String(resText || 'OPEN').toUpperCase())}</span></td>
+                <td class="mh-num mh-chg-del-cell">
+                    <span class="${chgCls}">${escapeHtml(chgText)}</span>
+                    <button type="button" class="mh-del-row-btn aid-seen-btn ${isSeen ? 'is-seen' : 'is-unseen'}" data-aid-seen-key="${escapeHtml(rawAidKey)}" title="${isSeen ? 'Seen (click to mark as new)' : 'Mark as seen'}" aria-pressed="${isSeen ? 'true' : 'false'}" aria-label="Mark ${escapeHtml(displaySym)} as seen">
+                        <i class="fa-solid ${isSeen ? 'fa-eye-slash' : 'fa-eye'}" aria-hidden="true"></i>
+                    </button>
                 </td>
             </tr>
         `;
@@ -5598,16 +5623,15 @@
 
         const findPreparedByKey = (key) => preparedRows.find(p => String(p.item?.id || p.item?.sigId || '') === key)?.item;
 
-        tbody.querySelectorAll('.aid-lock-btn').forEach(btn => {
-            btn.addEventListener('dblclick', e => e.stopPropagation());
-            btn.addEventListener('click', e => {
-                e.stopPropagation();
-                const key = btn.getAttribute('data-aid-lock-key') || '';
+        tbody.querySelectorAll('input[data-aid-lock-key]').forEach(chk => {
+            chk.addEventListener('click', e => e.stopPropagation());
+            chk.addEventListener('dblclick', e => e.stopPropagation());
+            chk.addEventListener('change', e => {
+                const key = chk.getAttribute('data-aid-lock-key') || '';
                 const item = findPreparedByKey(key);
                 if (!item || !window.RfNotifHub?.setRecordLocked) return;
                 const hubObj = buildAidHubObj(item);
-                const next = !window.RfNotifHub.isRecordLocked?.(hubObj);
-                window.RfNotifHub.setRecordLocked(hubObj, next);
+                window.RfNotifHub.setRecordLocked(hubObj, Boolean(e.target.checked));
                 renderAiDigitalListTable({ skipAutoScan: true, skipPaneSync: true });
             });
         });
