@@ -6,7 +6,8 @@ import {
   sanitizeCsvFilename,
   extractFirstCsvFromZip,
   validateBhavcopyCsv,
-  shouldTriggerDailyAutoBhavcopy
+  shouldTriggerDailyAutoBhavcopy,
+  getMissingBhavcopyDates
 } from '../api/bhavcopy.js';
 
 function makeMinimalZip(entryName, content) {
@@ -121,3 +122,42 @@ test('shouldTriggerDailyAutoBhavcopy fires at/after 6:00 PM IST on weekdays only
     lastAttemptMs: thurs600pm - 5 * 60 * 1000
   }).shouldRun, false);
 });
+
+test('getMissingBhavcopyDates catches up missing trading days chronologically including before 6 PM IST', () => {
+  const friMorningIst = Date.UTC(2027, 0, 1, 5, 26, 0); // 2027-01-01 10:56 IST (Fri)
+  const friEveningIst = Date.UTC(2027, 0, 1, 12, 35, 0); // 2027-01-01 18:05 IST (Fri)
+  const sunMorningIst = Date.UTC(2027, 0, 3, 4, 30, 0); // 2027-01-03 10:00 IST (Sun)
+
+  assert.deepEqual(
+    getMissingBhavcopyDates({
+      existingHeaders: ['SYMBOL', 'SERIES', 'ISIN', 'HIGH', '29-12-2026', '28-12-2026'],
+      nowMs: friMorningIst
+    }),
+    ['2026-12-30', '2026-12-31']
+  );
+
+  assert.deepEqual(
+    getMissingBhavcopyDates({
+      existingHeaders: ['SYMBOL', 'SERIES', 'ISIN', 'HIGH', '29-12-2026'],
+      nowMs: friEveningIst
+    }),
+    ['2026-12-30', '2026-12-31', '2027-01-01']
+  );
+
+  assert.deepEqual(
+    getMissingBhavcopyDates({
+      existingHeaders: ['SYMBOL', 'SERIES', 'ISIN', 'HIGH', '31-12-2026', '30-12-2026', '29-12-2026'],
+      nowMs: friMorningIst
+    }),
+    []
+  );
+
+  assert.deepEqual(
+    getMissingBhavcopyDates({
+      existingHeaders: ['SYMBOL', 'SERIES', 'ISIN', 'HIGH', '30-12-2026'],
+      nowMs: sunMorningIst
+    }),
+    ['2026-12-31', '2027-01-01']
+  );
+});
+

@@ -1727,16 +1727,56 @@ function updateCloudSyncUI(status, message) {
 }
 
 // Save Master Excel Data to Firestore in chunks of 1000 rows
-async function saveMasterToCloud() {
+const CLOUD_SYNC_PENDING_KEY = 'rf_master_cloud_sync_pending';
+const CLOUD_QUOTA_BACKOFF_UNTIL_KEY = 'rf_master_cloud_quota_backoff_ms';
+const CLOUD_QUOTA_BACKOFF_MS = 15 * 60 * 1000;
+
+function getLatestMasterDateMs(headers = []) {
+    let maxMs = -Infinity;
+    if (!Array.isArray(headers)) return maxMs;
+    for (const h of headers) {
+        const m = String(h || '').trim().match(/^(\d{2})-(\d{2})-(\d{4})$/);
+        if (!m) continue;
+        const dd = Number(m[1]);
+        const mm = Number(m[2]);
+        const yyyy = Number(m[3]);
+        const dt = new Date(Date.UTC(yyyy, mm - 1, dd));
+        if (dt.getUTCFullYear() !== yyyy || dt.getUTCMonth() !== mm - 1 || dt.getUTCDate() !== dd) continue;
+        const ms = dt.getTime();
+        if (ms > maxMs) maxMs = ms;
+    }
+    return maxMs;
+}
+
+function withCloudTimeout(promise, ms = 12000, label = 'Cloud operation') {
+    let timer = null;
+    const timeoutPromise = new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error(`${label} timed out (${Math.round(ms / 1000)}s)`)), ms);
+    });
+    return Promise.race([promise, timeoutPromise]).finally(() => {
+        if (timer) clearTimeout(timer);
+    });
+}
+
+async function saveMasterToCloud(options = {}) {
+    const { force = false } = options || {};
     if (!db) {
         console.error("Firestore not initialized");
+        setLocalStorageItem(CLOUD_SYNC_PENDING_KEY, '1');
         updateCloudSyncUI('error', 'Firebase Offline');
-        return;
+        return false;
     }
 
     if (!state.masterData || state.masterData.length === 0) {
         console.warn("No master data to save to cloud");
-        return;
+        return false;
+    }
+
+    const backoffUntil = Number(getLocalStorageItem(CLOUD_QUOTA_BACKOFF_UNTIL_KEY) || 0);
+    if (!force && backoffUntil > Date.now()) {
+        setLocalStorageItem(CLOUD_SYNC_PENDING_KEY, '1');
+        updateCloudSyncUI('success', 'Saved Locally (Sync Pending)');
+        return false;
     }
 
     updateCloudSyncUI('connecting', 'Cloud Syncing...');
@@ -1750,39 +1790,61 @@ async function saveMasterToCloud() {
         // Extract headers
         const headers = state.masterData[0];
         
-        // Update metadata document
-        await db.collection('metadata').doc('master').set({
-            filename: state.masterFile ? state.masterFile.name : (getLocalStorageItem('master_excel_filename') || 'Master_Stored.xlsx'),
-            filesize: state.masterFile ? formatBytes(state.masterFile.size) : (getLocalStorageItem('master_excel_filesize') || 'Saved Data'),
-            headers: headers,
-            updatedAt: firebase.firestore.FieldValue.serverTimestamp(),
-            chunkCount: chunkCount,
-            totalRows: totalRows,
-            volumesJson: state.latestVolumes ? JSON.stringify(Array.from(state.latestVolumes.entries())) : "[]"
-        });
-
-        // Save chunks
+        // Save chunks FIRST so metadata/master never advertises headers before chunks are committed
         for (let i = 0; i < chunkCount; i++) {
             const start = i * batchSize;
             const end = Math.min(start + batchSize, totalRows);
             const chunkRows = state.masterData.slice(start, end);
             
-            await db.collection('chunks').doc(`chunk_${i}`).set({
-                rowsJson: JSON.stringify(chunkRows)
-            });
+            await withCloudTimeout(
+                db.collection('chunks').doc(`chunk_${i}`).set({
+                    rowsJson: JSON.stringify(chunkRows)
+                }),
+                12000,
+                `Sync chunk_${i}`
+            );
             log(`- Synced chunk ${i + 1} of ${chunkCount} (${chunkRows.length} rows)`, 'info');
         }
 
+        // Commit metadata document LAST (atomic pointer update)
+        await withCloudTimeout(
+            db.collection('metadata').doc('master').set({
+                filename: state.masterFile ? state.masterFile.name : (getLocalStorageItem('master_excel_filename') || 'Master_Stored.xlsx'),
+                filesize: state.masterFile ? formatBytes(state.masterFile.size) : (getLocalStorageItem('master_excel_filesize') || 'Saved Data'),
+                headers: headers,
+                updatedAt: firebase.firestore.FieldValue.serverTimestamp(),
+                chunkCount: chunkCount,
+                totalRows: totalRows,
+                volumesJson: state.latestVolumes ? JSON.stringify(Array.from(state.latestVolumes.entries())) : "[]"
+            }),
+            12000,
+            'Sync metadata/master'
+        );
+
+        setLocalStorageItem(CLOUD_SYNC_PENDING_KEY, '');
+        setLocalStorageItem(CLOUD_QUOTA_BACKOFF_UNTIL_KEY, '');
         updateCloudSyncUI('success', 'Cloud Synced');
         log('Successfully synced all data to Firebase Cloud Firestore!', 'success');
         showNotification('Data synced to Cloud Firestore!', 'success');
+        return true;
     } catch (err) {
-        console.error('Error syncing to Firestore:', err);
-        updateCloudSyncUI('error', 'Sync Failed');
-        const logContainer = document.getElementById('process-log-container');
-        if (logContainer) logContainer.classList.remove('hidden');
-        log(`Cloud sync failed: ${err.message}`, 'error');
-        showNotification(`Cloud sync failed: ${err.message}. Check Firebase Console/Rules.`, 'error');
+        const msg = String(err?.message || err || '');
+        const isQuota = err?.code === 'resource-exhausted' || /quota|resource-exhausted|timed out/i.test(msg);
+        setLocalStorageItem(CLOUD_SYNC_PENDING_KEY, '1');
+        if (isQuota) {
+            setLocalStorageItem(CLOUD_QUOTA_BACKOFF_UNTIL_KEY, String(Date.now() + CLOUD_QUOTA_BACKOFF_MS));
+            updateCloudSyncUI('success', 'Saved Locally (Sync Pending)');
+            log('Cloud Firestore write quota reached; Master data is saved locally and will auto-sync once quota resets.', 'warning');
+            showNotification('Bhavcopy updated locally! Cloud sync will retry automatically when Firebase quota resets.', 'warning');
+        } else {
+            console.error('Error syncing to Firestore:', err);
+            updateCloudSyncUI('error', 'Sync Failed');
+            const logContainer = document.getElementById('process-log-container');
+            if (logContainer) logContainer.classList.remove('hidden');
+            log(`Cloud sync failed: ${msg}`, 'error');
+            showNotification(`Cloud sync failed: ${msg}. Check Firebase Console/Rules.`, 'error');
+        }
+        return false;
     }
 }
 
@@ -1862,8 +1924,26 @@ async function loadMasterFromCloud(options = {}) {
             throw new Error('Loaded empty dataset from cloud');
         }
 
-        // Update application state
+        // Update application state (trust assembled chunk header row if metadata ever lagged)
         const filteredCloud = filterMasterForEQOnly(assembledRows);
+        if (Array.isArray(metaData.headers) && Array.isArray(filteredCloud[0])) {
+            const metaHdrKey = JSON.stringify(metaData.headers.slice(0, 8));
+            const chunkHdrKey = JSON.stringify(filteredCloud[0].slice(0, 8));
+            if (metaHdrKey !== chunkHdrKey) {
+                console.warn('[Cloud] metadata/master headers differed from chunk_0; using chunk_0 headers so data stays aligned.');
+            }
+        }
+        // Guard: Never overwrite newer local Master Excel columns (e.g. pending cloud sync during quota limit) with older Cloud data
+        if (hasLocalCache && Array.isArray(state.masterData) && Array.isArray(state.masterData[0]) && Array.isArray(filteredCloud[0])) {
+            const localLatestMs = getLatestMasterDateMs(state.masterData[0]);
+            const cloudLatestMs = getLatestMasterDateMs(filteredCloud[0]);
+            if (localLatestMs > cloudLatestMs) {
+                setLocalStorageItem(CLOUD_SYNC_PENDING_KEY, '1');
+                updateCloudSyncUI('success', 'Saved Locally (Sync Pending)');
+                log('Keeping newer local Master Excel data (ahead of Cloud) until Cloud sync completes.', 'info');
+                return true;
+            }
+        }
         const existingLocalJson = hasLocalCache ? getLocalStorageItem('master_excel_data') : null;
         const newCloudJson = JSON.stringify(filteredCloud);
         const isIdenticalToCache = Boolean(existingLocalJson && existingLocalJson === newCloudJson);
@@ -2057,34 +2137,249 @@ async function autoFetchAndUploadBhavcopy({ isoDate = '', trigger = 'auto-6pm', 
     }
 }
 
+const AUTO_BHAVCOPY_RETRY_MAP_KEY = 'rf_auto_bhavcopy_retry_map';
+
+function getMissingBhavcopyDatesClient(existingHeaders = [], nowMs = Date.now(), maxLookbackDays = 10) {
+    const ist = getIstClockPartsForBhavcopy(nowMs);
+    const [yr, mo, dy] = ist.isoDate.split('-').map(Number);
+    const dayMs = 24 * 60 * 60 * 1000;
+    let latestMs = Date.UTC(yr, mo - 1, dy);
+    let dow = new Date(latestMs).getUTCDay();
+    if (dow === 6) {
+        latestMs -= dayMs;
+    } else if (dow === 0) {
+        latestMs -= 2 * dayMs;
+    } else if (ist.hour < 18) {
+        latestMs -= dayMs;
+        dow = new Date(latestMs).getUTCDay();
+        if (dow === 0) latestMs -= 2 * dayMs;
+    }
+
+    const existingSet = new Set();
+    let maxExistingMs = -Infinity;
+    if (Array.isArray(existingHeaders)) {
+        for (const h of existingHeaders) {
+            const m = String(h || '').trim().match(/^(\d{2})-(\d{2})-(\d{4})$/);
+            if (!m) continue;
+            const dd = Number(m[1]);
+            const mm = Number(m[2]);
+            const yyyy = Number(m[3]);
+            const dt = new Date(Date.UTC(yyyy, mm - 1, dd));
+            if (dt.getUTCFullYear() !== yyyy || dt.getUTCMonth() !== mm - 1 || dt.getUTCDate() !== dd) continue;
+            existingSet.add(`${m[3]}-${m[2]}-${m[1]}`);
+            const ms = dt.getTime();
+            if (ms > maxExistingMs) maxExistingMs = ms;
+        }
+    }
+
+    const startFloorMs = latestMs - (Math.max(1, maxLookbackDays) * 2 * dayMs);
+    const startMs = Number.isFinite(maxExistingMs)
+        ? Math.max(maxExistingMs + dayMs, startFloorMs)
+        : latestMs;
+    if (startMs > latestMs) return [];
+
+    const missing = [];
+    for (let ms = startMs; ms <= latestMs; ms += dayMs) {
+        const dt = new Date(ms);
+        const d = dt.getUTCDay();
+        if (d === 0 || d === 6) continue;
+        const iso = `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, '0')}-${String(dt.getUTCDate()).padStart(2, '0')}`;
+        if (!existingSet.has(iso)) missing.push(iso);
+    }
+    return missing.slice(-Math.max(1, maxLookbackDays));
+}
+
+function getBhavcopyRetryMap() {
+    try {
+        const raw = getLocalStorageItem(AUTO_BHAVCOPY_RETRY_MAP_KEY);
+        const parsed = raw ? JSON.parse(raw) : {};
+        return (parsed && typeof parsed === 'object') ? parsed : {};
+    } catch (_) {
+        return {};
+    }
+}
+
+function setBhavcopyRetryTimestamp(isoDate, tsMs) {
+    try {
+        const map = getBhavcopyRetryMap();
+        map[isoDate] = tsMs;
+        // Bound map size to last 20 dates
+        const keys = Object.keys(map).sort();
+        while (keys.length > 20) {
+            delete map[keys.shift()];
+        }
+        setLocalStorageItem(AUTO_BHAVCOPY_RETRY_MAP_KEY, JSON.stringify(map));
+    } catch (_) {}
+}
+
+async function autoBackfillMissingBhavcopyDates({
+    isoDates = null,
+    trigger = 'auto-catchup',
+    skipCloudIfReadOnly = true,
+    ignoreCooldown = false,
+    silentIfUpToDate = true
+} = {}) {
+    if (autoBhavcopyInFlight) {
+        return { ok: false, error: 'Bhavcopy fetch is already running.' };
+    }
+    if (!state.masterData || state.masterData.length < 2) {
+        return { ok: false, error: 'Master Excel data is not loaded yet.' };
+    }
+
+    const nowMs = Date.now();
+    const candidates = Array.isArray(isoDates) && isoDates.length > 0
+        ? [...new Set(isoDates)].sort()
+        : getMissingBhavcopyDatesClient(state.masterData[0], nowMs, 10);
+
+    if (candidates.length === 0) {
+        if (!silentIfUpToDate) {
+            log('Master Excel is already up to date with the latest trading day bhavcopy.', 'info');
+        }
+        return { ok: true, skipped: true, uploadedDates: [], unavailableDates: [] };
+    }
+
+    const retryMap = getBhavcopyRetryMap();
+    const datesToFetch = ignoreCooldown
+        ? candidates
+        : candidates.filter(iso => {
+            const last = Number(retryMap[iso] || 0);
+            return !(last > 0 && (nowMs - last) < AUTO_BHAVCOPY_RETRY_MS);
+        });
+
+    if (datesToFetch.length === 0) {
+        return { ok: true, skipped: true, reason: 'cooldown', uploadedDates: [], unavailableDates: [] };
+    }
+
+    autoBhavcopyInFlight = true;
+    try {
+        if (trigger !== 'manual') {
+            setLocalStorageItem(AUTO_BHAVCOPY_LAST_ATTEMPT_KEY, String(nowMs));
+        }
+
+        const filesToProcess = [];
+        const preferredDatesByFile = {};
+        const uploadedDates = [];
+        const unavailableDates = [];
+        const sources = new Set();
+
+        for (const isoDate of datesToFetch) {
+            const [yyyy, mm, dd] = isoDate.split('-');
+            const fallbackDdMmYyyy = `${dd}-${mm}-${yyyy}`;
+            if (trigger !== 'manual' && hasMasterDateColumn(fallbackDdMmYyyy)) {
+                continue;
+            }
+            if (trigger !== 'manual') {
+                setBhavcopyRetryTimestamp(isoDate, Date.now());
+            }
+            try {
+                const res = await fetch(`/api/bhavcopy?date=${encodeURIComponent(isoDate)}`, { cache: 'no-store' });
+                const data = await res.json();
+                if (!res.ok || !data || !data.ok || !data.csvText) {
+                    unavailableDates.push({ isoDate, error: data?.error || `HTTP ${res.status}` });
+                    continue;
+                }
+                const tradingDate = String(data.tradingDate || fallbackDdMmYyyy).trim();
+                if (trigger !== 'manual' && tradingDate && hasMasterDateColumn(tradingDate)) {
+                    continue;
+                }
+                const safeName = String(data.filename || `${isoDate.replace(/-/g, '')}_NSE.csv`).replace(/[^A-Za-z0-9._-]/g, '_');
+                const blob = new Blob([data.csvText], { type: 'text/csv;charset=utf-8' });
+                const fileObj = new File([blob], safeName, { type: 'text/csv' });
+                filesToProcess.push(fileObj);
+                preferredDatesByFile[safeName] = tradingDate;
+                uploadedDates.push(tradingDate);
+                sources.add(String(data.source || 'NSE/SAMCO'));
+            } catch (err) {
+                unavailableDates.push({ isoDate, error: err?.message || 'fetch failed' });
+            }
+        }
+
+        if (filesToProcess.length === 0) {
+            return { ok: true, skipped: true, uploadedDates: [], unavailableDates };
+        }
+
+        const latestFile = filesToProcess[filesToProcess.length - 1];
+        const sourceLabel = Array.from(sources).join('/');
+        state.csvFiles = filesToProcess;
+        state.csvFile = latestFile;
+        if (csvFilename) {
+            csvFilename.textContent = filesToProcess.length > 1
+                ? `${filesToProcess.length} files (${uploadedDates[0]} → ${uploadedDates[uploadedDates.length - 1]})`
+                : `${latestFile.name} (${sourceLabel})`;
+        }
+        if (csvFilesize) {
+            const totalSize = filesToProcess.reduce((acc, f) => acc + f.size, 0);
+            csvFilesize.textContent = formatBytes(totalSize);
+        }
+        if (csvDropzone) csvDropzone.classList.add('hidden');
+        if (csvStatus) csvStatus.classList.remove('hidden');
+
+        parseCSVFile(latestFile);
+
+        log(`Auto-fetched ${filesToProcess.length} missing ${sourceLabel} bhavcopy file(s): ${uploadedDates.join(', ')}. Inserting next to HIGH...`, 'info');
+        await processFiles({
+            autoTrigger: trigger !== 'manual',
+            skipCloudIfReadOnly,
+            preferredDatesByFile
+        });
+
+        const newestDate = uploadedDates[uploadedDates.length - 1];
+        if (newestDate) {
+            setLocalStorageItem(AUTO_BHAVCOPY_LAST_DATE_KEY, newestDate);
+            setLocalStorageItem(AUTO_BHAVCOPY_LAST_SOURCE_KEY, sourceLabel);
+        }
+        if (trigger !== 'manual') {
+            showNotification(`Auto-uploaded ${sourceLabel} Bhavcopy (${uploadedDates.join(', ')}) next to HIGH!`, 'success');
+        }
+
+        return {
+            ok: true,
+            source: sourceLabel,
+            uploadedDates,
+            unavailableDates,
+            processed: true
+        };
+    } catch (err) {
+        return { ok: false, error: err?.message || 'Failed to backfill missing bhavcopy files.' };
+    } finally {
+        autoBhavcopyInFlight = false;
+    }
+}
+
 function checkDailyAutoBhavcopySchedule() {
     if (autoBhavcopyInFlight) return;
     if (!state.masterData || state.masterData.length < 2) return;
 
-    const nowMs = Date.now();
-    const ist = getIstClockPartsForBhavcopy(nowMs);
-    if (ist.weekday === 'Sat' || ist.weekday === 'Sun') return;
-    if (ist.hour < 18) return; // Wait until 6:00 PM IST
+    const missing = getMissingBhavcopyDatesClient(state.masterData[0], Date.now(), 10);
+    if (missing.length > 0) {
+        autoBackfillMissingBhavcopyDates({
+            isoDates: missing,
+            trigger: 'auto-6pm',
+            skipCloudIfReadOnly: true,
+            silentIfUpToDate: true
+        });
+        return;
+    }
 
-    const lastDate = getLocalStorageItem(AUTO_BHAVCOPY_LAST_DATE_KEY) || '';
-    if (lastDate === ist.ddmmyyyy || hasMasterDateColumn(ist.ddmmyyyy)) {
-        return;
+    // Retry pending cloud sync once Firestore quota backoff expires
+    const pendingSync = getLocalStorageItem(CLOUD_SYNC_PENDING_KEY) === '1';
+    const backoffUntil = Number(getLocalStorageItem(CLOUD_QUOTA_BACKOFF_UNTIL_KEY) || 0);
+    const canCloudSync = !window.RfAuthAdmin || window.RfAuthAdmin.canMutateCloud();
+    if (pendingSync && canCloudSync && Date.now() >= backoffUntil) {
+        saveMasterToCloud();
     }
-    const lastAttempt = Number(getLocalStorageItem(AUTO_BHAVCOPY_LAST_ATTEMPT_KEY) || 0);
-    if (lastAttempt > 0 && (nowMs - lastAttempt) < AUTO_BHAVCOPY_RETRY_MS) {
-        return;
-    }
-    autoFetchAndUploadBhavcopy({ isoDate: ist.isoDate, trigger: 'auto-6pm', silentIfAlreadyUploaded: true });
 }
 
 function initDailyAutoBhavcopyScheduler() {
     if (autoBhavcopyTimer) return;
     // Check immediately after local cache load (with short delay so initial paint finishes first)
     setTimeout(checkDailyAutoBhavcopySchedule, 2500);
-    // Re-check every 60 seconds so at exactly 6:00 PM IST it automatically fetches & uploads
+    // Re-check every 60 seconds so at exactly 6:00 PM IST (and for any missed prior trading days) it auto-fetches & uploads
     autoBhavcopyTimer = setInterval(checkDailyAutoBhavcopySchedule, 60000);
 }
 window.rfAutoFetchBhavcopy = autoFetchAndUploadBhavcopy;
+window.rfBackfillMissingBhavcopy = autoBackfillMissingBhavcopyDates;
+window.rfGetMissingBhavcopyDates = () => getMissingBhavcopyDatesClient(state.masterData?.[0] || [], Date.now(), 10);
 
 // Delete Master Excel Data from Firestore
 async function deleteMasterFromCloud() {
@@ -3685,7 +3980,8 @@ async function processFiles(options = {}) {
     const {
         skipCloudIfReadOnly = false,
         autoTrigger = false,
-        preferredDate = ''
+        preferredDate = '',
+        preferredDatesByFile = null
     } = (options && !(options instanceof Event)) ? options : {};
     processLogContainer.classList.remove('hidden');
     log('Data update and processing starting...', 'info');
@@ -3754,8 +4050,9 @@ async function processFiles(options = {}) {
             
             // FIX: Use extractDateFromBhavcopy() to get validated DD-MM-YYYY trading date; prompt user only for manual runs
             let dateStr = extractDateFromBhavcopy(csvData, csvKeys, file.name);
-            if (!isValidDDMMYYYY(dateStr) && isValidDDMMYYYY(preferredDate)) {
-                dateStr = String(preferredDate).trim();
+            const perFilePref = (preferredDatesByFile && preferredDatesByFile[file.name]) || preferredDate;
+            if (!isValidDDMMYYYY(dateStr) && isValidDDMMYYYY(perFilePref)) {
+                dateStr = String(perFilePref).trim();
             }
             if (!isValidDDMMYYYY(dateStr)) {
                 if (autoTrigger) {
@@ -4120,21 +4417,34 @@ async function processFiles(options = {}) {
         // =====================================================================
         
         saveMasterToLocalStorage();
-        const canCloudSync = !skipCloudIfReadOnly || !window.RfAuthAdmin || window.RfAuthAdmin.canMutateCloud();
-        if (canCloudSync) {
-            await saveMasterToCloud(); // Push to Firebase Cloud Firestore!
-            log('All files processed successfully, saved locally and synced to Cloud.', 'success');
-        } else {
-            log('All files processed and saved locally (read-only role skipped Cloud write).', 'info');
-        }
-
-        
         state.latestDateColIndex = lastInsertIndex;
         state.diffColIndex = lastDiffColIndex;
         state.highColIndex = lastHighColIndex;
         state.symbolColIndex = lastSymbolColIndex;
         state.seriesColIndex = lastSeriesColIndex;
-        
+
+        // Immediately refresh BOTH Step 1 Master preview table and bottom results table BEFORE awaiting Cloud sync
+        const masterStorageStatusEl = document.getElementById('master-storage-status');
+        detectColumnIndexes(updatedMaster[0]);
+        renderPreview(updatedMaster, masterTable, masterRowCount, masterPreviewContainer);
+        if (masterStorageStatusEl) masterStorageStatusEl.textContent = 'Updated · Syncing';
+        renderFilteredResults();
+        renderGainersAnalysis();
+
+        const canCloudSync = !skipCloudIfReadOnly || !window.RfAuthAdmin || window.RfAuthAdmin.canMutateCloud();
+        if (canCloudSync) {
+            const synced = await saveMasterToCloud(); // Push to Firebase Cloud Firestore (chunks first, metadata last)!
+            if (masterStorageStatusEl) {
+                masterStorageStatusEl.textContent = synced ? 'Loaded from Cloud' : 'Updated Locally (Sync Pending)';
+            }
+            if (synced) {
+                log('All files processed successfully, saved locally and synced to Cloud.', 'success');
+            }
+        } else {
+            if (masterStorageStatusEl) masterStorageStatusEl.textContent = 'Updated Locally';
+            log('All files processed and saved locally (read-only role skipped Cloud write).', 'info');
+        }
+
         // Write updated data back to workbook
         const wb = state.masterWorkbook || XLSX.utils.book_new();
         const wsName = state.masterSheetName || 'Sheet1';
@@ -4148,9 +4458,6 @@ async function processFiles(options = {}) {
         }
         state.processedWorkbook = wb;
         
-        // Render results & analysis (only active tab triggers live Yahoo fetches)
-        renderFilteredResults();
-        renderGainersAnalysis();
         if (isTabActive('tab-morning-picks')) renderMorningPicks();
         if (isTabActive('tab-investor-advice')) renderInvestorAdvice();
         if (isTabActive('tab-volume-promoter')) renderVolumePromoterPicks();

@@ -309,6 +309,71 @@ export function shouldTriggerDailyAutoBhavcopy({ nowMs = Date.now(), existingHea
   return { shouldRun: true, reason: 'due-after-6pm', isoDate, ddmmyyyy };
 }
 
+export function getMissingBhavcopyDates({ existingHeaders = [], nowMs = Date.now(), maxLookbackDays = 10 } = {}) {
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone: 'Asia/Kolkata',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    hour12: false
+  }).formatToParts(new Date(nowMs));
+  const map = {};
+  for (const p of parts) map[p.type] = p.value;
+  const hour = Number(map.hour) % 24;
+
+  let latestMs = Date.UTC(Number(map.year), Number(map.month) - 1, Number(map.day));
+  const dayMs = 24 * 60 * 60 * 1000;
+  let dow = new Date(latestMs).getUTCDay();
+  if (dow === 6) {
+    latestMs -= dayMs;
+  } else if (dow === 0) {
+    latestMs -= 2 * dayMs;
+  } else if (hour < 18) {
+    latestMs -= dayMs;
+    dow = new Date(latestMs).getUTCDay();
+    if (dow === 0) latestMs -= 2 * dayMs;
+  }
+
+  const existingSet = new Set();
+  let maxExistingMs = -Infinity;
+  if (Array.isArray(existingHeaders)) {
+    for (const h of existingHeaders) {
+      const m = String(h || '').trim().match(/^(\d{2})-(\d{2})-(\d{4})$/);
+      if (!m) continue;
+      const dd = Number(m[1]);
+      const mm = Number(m[2]);
+      const yyyy = Number(m[3]);
+      const dt = new Date(Date.UTC(yyyy, mm - 1, dd));
+      if (dt.getUTCFullYear() !== yyyy || dt.getUTCMonth() !== mm - 1 || dt.getUTCDate() !== dd) continue;
+      const iso = `${m[3]}-${m[2]}-${m[1]}`;
+      existingSet.add(iso);
+      const ms = dt.getTime();
+      if (ms > maxExistingMs) maxExistingMs = ms;
+    }
+  }
+
+  const startFloorMs = latestMs - (Math.max(1, maxLookbackDays) * 2 * dayMs);
+  const startMs = Number.isFinite(maxExistingMs)
+    ? Math.max(maxExistingMs + dayMs, startFloorMs)
+    : latestMs;
+
+  if (startMs > latestMs) return [];
+
+  const missing = [];
+  for (let ms = startMs; ms <= latestMs; ms += dayMs) {
+    const dt = new Date(ms);
+    const d = dt.getUTCDay();
+    if (d === 0 || d === 6) continue;
+    const yyyy = dt.getUTCFullYear();
+    const mm = String(dt.getUTCMonth() + 1).padStart(2, '0');
+    const dd = String(dt.getUTCDate()).padStart(2, '0');
+    const iso = `${yyyy}-${mm}-${dd}`;
+    if (!existingSet.has(iso)) missing.push(iso);
+  }
+  return missing.slice(-Math.max(1, maxLookbackDays));
+}
+
 export default async function bhavcopyHandler(req, res) {
   if (req.method !== 'GET') {
     res.setHeader('Allow', 'GET');
