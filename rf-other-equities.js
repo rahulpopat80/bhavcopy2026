@@ -242,19 +242,23 @@
                 .filter(c => Number.isFinite(c.time) && c.open > 0 && c.close > 0);
             if (candles.length < 30) return null;
 
-            const evalRes = se.evaluateStockSetup(candles);
-            if (!evalRes || !evalRes.direction || evalRes.direction === 'NONE') return null;
-            const chance = Number(evalRes.chancePct ?? se.computeChancePct?.(evalRes) ?? 0);
+            const now = Date.now();
+            const oe = getOe();
+            if (oe && typeof oe.evaluateOtherEquitySessionWindow === 'function' && !oe.evaluateOtherEquitySessionWindow(now).allowed) {
+                return null;
+            }
+            const evalRes = se.evaluateStockSetup(candles, { symbol: stock.symbol, nowMs: now });
+            if (!evalRes || !evalRes.allFivePositive || !evalRes.rawAlignedSignal) return null;
+            const chance = Number(evalRes.chancePct ?? 0);
             if (!forceReport && chance < MIN_PROBABILITY) return null;
             if (chance < MIN_PROBABILITY) return null;
 
-            const side = evalRes.direction === 'PUT' || evalRes.direction === 'PE' || evalRes.direction === 'SELL' ? 'PE' : 'CE';
+            const side = evalRes.rawAlignedSignal === 'PE' ? 'PE' : 'CE';
             const contract = se.resolveAtmOptionContract(chain, side);
             if (!contract || !(contract.ltp > 0)) return null;
-            const levels = se.computeOptionLevels(contract.ltp, evalRes.atr || (contract.spotPrice * 0.008));
+            const levels = se.computeOptionLevels(contract.ltp, evalRes.atr14 || (contract.spotPrice * 0.008));
             if (!levels || !(levels.target1 > contract.ltp + MIN_TGT_POINTS)) return null;
 
-            const now = Date.now();
             const ist = mh.getIstParts(now);
             const sig = {
                 id: `oe_${stock.symbol}_${side}_${contract.strike}_${contract.expiryTag}_${ist.dateKey}`,
@@ -627,7 +631,7 @@
             if (!hit && !waiting) hit = await scanSingleStock(desc);
             state.lastScanText = hit
                 ? `Found >30 pts setup on ${sym}!`
-                : (waiting ? `${sym} 5/5 aligned (waiting active IST window)` : `No ≥85% & >30 pts setup on ${sym} right now`);
+                : (waiting ? `${sym} 5/5 aligned (outside 09:30 AM–03:00 PM IST)` : `No ≥85% & >30 pts setup on ${sym} right now`);
             updateStatusUi();
         });
 

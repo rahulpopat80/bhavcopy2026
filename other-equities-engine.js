@@ -171,6 +171,30 @@
         return Number.isFinite(primaryPts) && primaryPts > Number(minPts);
     }
 
+    function evaluateOtherEquitySessionWindow(epochMs, opts = {}) {
+        const IST_OFFSET_MS = 5.5 * 3600 * 1000;
+        const d = new Date(Number(epochMs) + IST_OFFSET_MS);
+        const hh = d.getUTCHours();
+        const min = d.getUTCMinutes();
+        const sec = d.getUTCSeconds();
+        const dayOfWeek = d.getUTCDay();
+        const minutesOfDay = hh * 60 + min;
+        const h12 = ((hh + 11) % 12) + 1;
+        const ampm = hh >= 12 ? 'PM' : 'AM';
+        const istTime = `${String(h12).padStart(2, '0')}:${String(min).padStart(2, '0')}:${String(sec).padStart(2, '0')} ${ampm}`;
+        const skipWeekend = opts.ignoreWeekend === true;
+        if (!skipWeekend && (dayOfWeek === 0 || dayOfWeek === 6)) {
+            return { allowed: false, code: 'WEEKEND', label: 'Weekend Closed (NSE)', istTime, minutesOfDay };
+        }
+        if (minutesOfDay < 570) {
+            return { allowed: false, code: 'PRE_ORB', label: 'ORB Forming (Before 09:30 AM IST)', istTime, minutesOfDay };
+        }
+        if (minutesOfDay <= 900) {
+            return { allowed: true, code: 'CONTINUOUS_WINDOW', label: 'Active Window (09:30 AM–03:00 PM IST)', istTime, minutesOfDay };
+        }
+        return { allowed: false, code: 'AFTER_CLOSE', label: 'Closed (After 03:00 PM IST)', istTime, minutesOfDay };
+    }
+
     function tagOtherEquitySignal(sig) {
         if (!sig || typeof sig !== 'object') return null;
         const sym = normalizeSymbol(sig.symbol || sig.script);
@@ -195,6 +219,7 @@
         buildStockDescriptor,
         parseFoMktLotsCsv,
         passesOtherEquityTargetRule,
+        evaluateOtherEquitySessionWindow,
         tagOtherEquitySignal
     };
 });

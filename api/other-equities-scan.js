@@ -217,11 +217,14 @@ async function evaluateOneStock(stock, nowMs, { requireSessionOpen = true } = {}
     const isAligned = Boolean(evalRes.allFivePositive && rawSide && Number(evalRes.chancePct) >= MIN_PROBABILITY);
     if (!isAligned) return { evaluated: true, signal: null, alignedWaiting: false };
 
-    if (requireSessionOpen && !evalRes.signal) {
-        return { evaluated: true, signal: null, alignedWaiting: true };
+    if (requireSessionOpen) {
+        const oeSession = OtherEqEngine.evaluateOtherEquitySessionWindow(nowMs);
+        if (!oeSession.allowed) {
+            return { evaluated: true, signal: null, alignedWaiting: true };
+        }
     }
 
-    const side = evalRes.signal || rawSide;
+    const side = rawSide;
     const chain = await fetchOptionChainInProcess(stock.oc || stock.symbol);
     if (!chain || chain.noFno || !Array.isArray(chain.rows) || chain.rows.length === 0) {
         return { evaluated: true, signal: null, alignedWaiting: false };
@@ -298,7 +301,7 @@ async function runFullScan({ force = false } = {}) {
     scannerState.lastDateKey = ist.dateKey;
 
     await refreshUniverse(force);
-    const session = SpecialEqEngine.evaluateSessionWindow(nowMs);
+    const session = OtherEqEngine.evaluateOtherEquitySessionWindow(nowMs);
     // Avoid hammering Yahoo unnecessarily on weekends or late night unless forced
     if (!force && !session.allowed && scannerState.lastScanAt > 0 && (nowMs - scannerState.lastScanAt) < 60000) {
         return buildPayload();
@@ -341,7 +344,7 @@ async function runFullScan({ force = false } = {}) {
 
 function buildPayload(extra = {}) {
     const nowMs = Date.now();
-    const session = SpecialEqEngine.evaluateSessionWindow(nowMs);
+    const session = OtherEqEngine.evaluateOtherEquitySessionWindow(nowMs);
     return {
         ok: true,
         universeCount: scannerState.universe.length,

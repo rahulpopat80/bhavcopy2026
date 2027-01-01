@@ -83,3 +83,28 @@ test('Other Equities strictly enforces Target Points > 30 while Master Hub stays
     assert.equal(MasterHub.hasMinTargetPoints({ optionType: 'CE', entry: 100, target1: 120, target2: 140 }, 15), true);
     assert.equal(MasterHub.hasMinTargetPoints({ optionType: 'CE', entry: 100, target1: 120, target2: 140 }, 30), false);
 });
+
+test('Other Equities allows continuous 09:30–15:00 IST (NO Lunch Block) while Special Equity keeps Lunch Block', () => {
+    // 2027-01-01 is Friday
+    const istToMs = (hh, mm) => Date.UTC(2027, 0, 1, hh, mm, 0) - (5.5 * 3600 * 1000);
+
+    // Before 09:30 IST -> blocked
+    assert.equal(OtherEq.evaluateOtherEquitySessionWindow(istToMs(9, 25)).allowed, false);
+    // Morning 09:30 IST -> allowed
+    assert.equal(OtherEq.evaluateOtherEquitySessionWindow(istToMs(9, 30)).allowed, true);
+    // Transition 11:45 IST -> allowed ONLY in Other Equities
+    assert.equal(OtherEq.evaluateOtherEquitySessionWindow(istToMs(11, 45)).allowed, true);
+    assert.equal(SpecialEq.evaluateSessionWindow(istToMs(11, 45)).allowed, false);
+    // Lunch Block 12:30 IST -> allowed in Other Equities, blocked in Special Equity / Master Hub
+    assert.equal(OtherEq.evaluateOtherEquitySessionWindow(istToMs(12, 30)).allowed, true);
+    assert.equal(SpecialEq.evaluateSessionWindow(istToMs(12, 30)).allowed, false);
+    // 13:35 IST -> allowed in Other Equities, blocked in Special Equity
+    assert.equal(OtherEq.evaluateOtherEquitySessionWindow(istToMs(13, 35)).allowed, true);
+    assert.equal(SpecialEq.evaluateSessionWindow(istToMs(13, 35)).allowed, false);
+    // 15:00 IST -> allowed; 15:01 IST -> closed
+    assert.equal(OtherEq.evaluateOtherEquitySessionWindow(istToMs(15, 0)).allowed, true);
+    assert.equal(OtherEq.evaluateOtherEquitySessionWindow(istToMs(15, 1)).allowed, false);
+    // Weekend (Saturday 2027-01-02 11:00 IST) -> closed
+    const satMs = Date.UTC(2027, 0, 2, 11, 0, 0) - (5.5 * 3600 * 1000);
+    assert.equal(OtherEq.evaluateOtherEquitySessionWindow(satMs).allowed, false);
+});
