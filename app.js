@@ -256,6 +256,9 @@ window.onRfAuthSessionChanged = function() {
     }
     if (typeof renderGainersAnalysis === 'function') renderGainersAnalysis();
     if (typeof renderWatchlist === 'function') renderWatchlist();
+    if (window.RfTerminalUI && typeof window.RfTerminalUI.refreshOverviewWidgets === 'function') {
+        window.RfTerminalUI.refreshOverviewWidgets();
+    }
     if (window.RfNotifHub && typeof window.RfNotifHub.onAuthSessionChanged === 'function') {
         try { window.RfNotifHub.onAuthSessionChanged(); } catch (_) {}
     }
@@ -288,7 +291,9 @@ function startDashboardAfterLogin() {
         loadPortfolioFromCloud();
     }
 
-    // Stock Research / Master Excel & auto-bhavcopy disabled (tab removed to reduce Firebase load)
+    // Load Master File from Local Storage after painting UI, then refresh from Cloud in background
+    loadMasterOnStartup();
+    initDailyAutoBhavcopyScheduler();
 
     // Connect real-time WebSocket stream (2x/sec push) with automatic HTTP fallback
     if (window.RfTerminalUI && typeof window.RfTerminalUI.connectMarketStream === 'function') {
@@ -336,6 +341,14 @@ function startDashboardAfterLogin() {
                         if (symbolsToUpdate.length > 0) {
                             await fetchWatchlistLivePrices(symbolsToUpdate);
                         }
+                    }
+                } else if (tabId === 'tab-research') {
+                    const visibleSymbols = Array.from(document.querySelectorAll('#movement-table tbody tr')).map(tr => {
+                        const symCell = tr.cells[0];
+                        return symCell ? symCell.textContent.trim().toUpperCase() : null;
+                    }).filter(Boolean);
+                    if (visibleSymbols.length > 0) {
+                        await fetchGainersLivePrices(visibleSymbols);
                     }
                 } else if (tabId === 'tab-results') {
                     const visibleSymbols = Array.from(document.querySelectorAll('#results-dividends-tbody .live-price-cell-results[data-symbol]'))
@@ -753,8 +766,7 @@ function initEvents() {
     const tabAdmin = document.getElementById('tab-admin');
     const adminTabContent = document.getElementById('admin-tab-content');
 
-    const tabMasterHub = document.getElementById('tab-master-hub');
-    let lastNonSamcoTabBtn = tabMasterHub || tabNotificationMsg;
+    let lastNonSamcoTabBtn = tabNotificationMsg || tabAllInOne || tabOverview || tabResearch;
     const hideAllTabs = (activePortal = false) => {
         const keepSamcoFullscreen = activePortal === true || activePortal === 'samco';
         const keepWaFullscreen = activePortal === 'wa';
@@ -795,12 +807,11 @@ function initEvents() {
             return;
         }
         const tabMasterHub = document.getElementById('tab-master-hub');
-        const targetBtn = tabMasterHub || lastNonSamcoTabBtn || tabNotificationMsg;
+        const targetBtn = tabMasterHub || lastNonSamcoTabBtn || tabAllInOne || tabOverview || tabResearch;
         if (targetBtn) targetBtn.click();
     };
     window.__rfActivateLastTabFromWa = () => {
-        const tabMasterHub = document.getElementById('tab-master-hub');
-        const targetBtn = lastNonSamcoTabBtn || tabMasterHub || tabNotificationMsg;
+        const targetBtn = lastNonSamcoTabBtn || tabAllInOne || tabOverview || tabResearch;
         if (targetBtn) targetBtn.click();
     };
 
@@ -2630,6 +2641,9 @@ async function loadPortfolioFromCloud() {
     if (navigator.onLine !== false) {
         fetchPortfolioLivePrices();
     }
+    if (window.RfTerminalUI && typeof window.RfTerminalUI.refreshOverviewWidgets === 'function') {
+        window.RfTerminalUI.refreshOverviewWidgets();
+    }
 
     // Username & Password logins or offline mode MUST stay strictly local (never stall on Firestore network call)
     if (scope.mode !== 'google' || navigator.onLine === false) {
@@ -2658,6 +2672,9 @@ async function loadPortfolioFromCloud() {
         }
         renderPortfolioTable();
         fetchPortfolioLivePrices();
+        if (window.RfTerminalUI && typeof window.RfTerminalUI.refreshOverviewWidgets === 'function') {
+            window.RfTerminalUI.refreshOverviewWidgets();
+        }
     } catch (e) {
         console.warn(`[Portfolio] Account Firestore read fallback to UID cache (${scope.uidKey}):`, e.message);
     }
@@ -13374,7 +13391,7 @@ window.initSamcoWebTab = function() {
             if (typeof window.__rfActivateLastTabFromSamco === 'function') {
                 window.__rfActivateLastTabFromSamco();
             } else {
-                const tabFallback = document.getElementById('tab-master-hub') || document.getElementById('tab-notification-msg');
+                const tabFallback = document.getElementById('tab-master-hub') || document.getElementById('tab-overview') || document.getElementById('tab-research');
                 if (tabFallback) tabFallback.click();
             }
             if (dock && !window.__rfSamcoDockDismissed && iframe && iframe.getAttribute('src')) {
@@ -13532,7 +13549,7 @@ window.initWhatsappWebTab = function() {
             if (typeof window.__rfActivateLastTabFromWa === 'function') {
                 window.__rfActivateLastTabFromWa();
             } else {
-                const tabFallback = document.getElementById('tab-master-hub') || document.getElementById('tab-notification-msg');
+                const tabFallback = document.getElementById('tab-overview') || document.getElementById('tab-research');
                 if (tabFallback) tabFallback.click();
             }
             if (dock && !window.__rfWaDockDismissed && iframe && iframe.getAttribute('src')) {
