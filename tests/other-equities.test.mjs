@@ -50,3 +50,36 @@ test('tagOtherEquitySignal isolates Other Equities entries from Master Hub', () 
     assert.equal(OtherEq.tagOtherEquitySignal({ symbol: 'RELIANCE', optionType: 'CE' }), null);
     assert.equal(MasterHub.isOtherEquitySignal({ segment: 'EQUITY', moduleLabel: 'SPECIAL EQUITY' }), false);
 });
+
+test('parseFoMktLotsCsv dynamically loads ALL NSE F&O stocks with live lot sizes while excluding indices and core 12', () => {
+    const sampleCsv = [
+        'UNDERLYING                          ,SYMBOL    ,JAN-27     ,FEB-27',
+        'NIFTY 50                            ,NIFTY     ,65         ,65',
+        'NIFTY BANK                          ,BANKNIFTY ,30         ,30',
+        'Derivatives on Individual Securities,Symbol    ,JAN-27     ,FEB-27',
+        'RELIANCE INDUSTRIES LTD             ,RELIANCE  ,500        ,500',
+        'HITACHI ENERGY INDIA LTD            ,POWERINDIA,25         ,25',
+        'HINDUSTAN AERONAUTICS LTD           ,HAL       ,150        ,150',
+        'TATA CONSULTANCY SERV LT            ,TCS       ,175        ,175',
+        'DIXON TECHNO (INDIA) LTD            ,DIXON     ,50         ,50'
+    ].join('\n');
+
+    const parsed = OtherEq.parseFoMktLotsCsv(sampleCsv);
+    const syms = Array.from(parsed, x => x.symbol);
+    assert.deepEqual(syms, ['POWERINDIA', 'HAL', 'DIXON']);
+    const powerIndia = parsed.find(x => x.symbol === 'POWERINDIA');
+    assert.equal(powerIndia.lotSize, 25);
+    assert.equal(powerIndia.yahoo, 'POWERINDIA.NS');
+});
+
+test('Other Equities strictly enforces Target Points > 30 while Master Hub stays > 15', () => {
+    assert.equal(OtherEq.MIN_TARGET_POINTS, 30);
+    assert.equal(OtherEq.passesOtherEquityTargetRule({ entry: 100, target1: 120, target2: 140 }), false);
+    assert.equal(OtherEq.passesOtherEquityTargetRule({ entry: 100, target1: 130, target2: 150 }), false);
+    assert.equal(OtherEq.passesOtherEquityTargetRule({ entry: 100, target1: 130.5, target2: 155 }), true);
+    assert.equal(OtherEq.passesOtherEquityTargetRule({ entry: 820, target1: 910, target2: 980 }), true);
+
+    // Master Hub continues to enforce > 15 independently
+    assert.equal(MasterHub.hasMinTargetPoints({ optionType: 'CE', entry: 100, target1: 120, target2: 140 }, 15), true);
+    assert.equal(MasterHub.hasMinTargetPoints({ optionType: 'CE', entry: 100, target1: 120, target2: 140 }, 30), false);
+});

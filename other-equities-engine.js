@@ -111,6 +111,66 @@
         };
     }
 
+    const MIN_TARGET_POINTS = 30;
+
+    function parseFoMktLotsCsv(csvText) {
+        if (!csvText || typeof csvText !== 'string') return [];
+        const lines = csvText.split(/\r?\n/);
+        const results = [];
+        const seen = new Set();
+        let inStockSection = false;
+        for (const rawLine of lines) {
+            const line = rawLine.trim();
+            if (!line) continue;
+            if (/^derivatives on individual securities/i.test(line)) {
+                inStockSection = true;
+                continue;
+            }
+            if (!inStockSection) continue;
+            const parts = line.split(',').map(p => p.trim());
+            if (parts.length < 3) continue;
+            const name = parts[0].replace(/\s+/g, ' ');
+            const sym = normalizeSymbol(parts[1]);
+            if (!sym || sym === 'SYMBOL' || !isOtherEquitySymbol(sym) || seen.has(sym)) continue;
+            let lotSize = 0;
+            for (let i = 2; i < parts.length; i++) {
+                const n = Number(String(parts[i]).replace(/[^0-9]/g, ''));
+                if (Number.isFinite(n) && n > 0) {
+                    lotSize = n;
+                    break;
+                }
+            }
+            if (lotSize <= 0) {
+                const fallback = UNIVERSE_MAP.get(sym);
+                lotSize = fallback ? fallback.defaultLot : 100;
+            }
+            seen.add(sym);
+            const fallback = UNIVERSE_MAP.get(sym);
+            results.push({
+                symbol: sym,
+                name: name || (fallback ? fallback.name : sym),
+                yahoo: sym === 'TATAMOTORS' ? 'TMPV.NS' : `${sym}.NS`,
+                oc: sym,
+                defaultLot: lotSize,
+                lotSize,
+                strikeStep: fallback ? fallback.strikeStep : 50
+            });
+        }
+        return results;
+    }
+
+    function passesOtherEquityTargetRule(sig, minPts = MIN_TARGET_POINTS) {
+        if (!sig || typeof sig !== 'object') return false;
+        const entry = Number(sig.entry);
+        const t1 = Number(sig.target1);
+        const t2 = Number(sig.target2);
+        if (!Number.isFinite(entry) || entry <= 0) return false;
+        const pts1 = Number.isFinite(t1) && t1 > 0 ? (t1 - entry) : NaN;
+        const pts2 = Number.isFinite(t2) && t2 > 0 ? (t2 - entry) : NaN;
+        const primaryPts = Number.isFinite(pts1) ? pts1 : pts2;
+        return Number.isFinite(primaryPts) && primaryPts > Number(minPts);
+    }
+
     function tagOtherEquitySignal(sig) {
         if (!sig || typeof sig !== 'object') return null;
         const sym = normalizeSymbol(sig.symbol || sig.script);
@@ -125,6 +185,7 @@
     }
 
     return {
+        MIN_TARGET_POINTS,
         CORE_SPECIAL_EQUITY_SYMBOLS,
         OTHER_EQUITIES_UNIVERSE,
         UNIVERSE_MAP,
@@ -132,6 +193,8 @@
         isCoreSpecialEquity,
         isOtherEquitySymbol,
         buildStockDescriptor,
+        parseFoMktLotsCsv,
+        passesOtherEquityTargetRule,
         tagOtherEquitySignal
     };
 });

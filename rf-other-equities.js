@@ -12,11 +12,11 @@
 
     const STORAGE_KEY = 'rf_other_equities_state_v1';
     const CLOUD_DOC_ID = 'other_equities_v1';
-    const SCAN_INTERVAL_MS = 60000;
+    const SCAN_INTERVAL_MS = 5000;
     const LTP_POLL_MS = 3500;
     const MIN_PROBABILITY = 85;
-    const MIN_TGT_POINTS = 15;
-    const SCAN_BATCH_SIZE = 8;
+    const MIN_TGT_POINTS = 30;
+    const SCAN_BATCH_SIZE = 12;
 
     const state = {
         activeView: 'live', // 'live' | 'contract_over'
@@ -167,7 +167,12 @@
         if (!norm) return null;
         if (mh.isContractExpired(norm.expiryTag)) return null;
         if (Number(norm.chancePct) < MIN_PROBABILITY) return null;
-        if (!mh.hasMinTargetPoints(norm, MIN_TGT_POINTS)) return null;
+        const oe = getOe();
+        if (oe && typeof oe.passesOtherEquityTargetRule === 'function') {
+            if (!oe.passesOtherEquityTargetRule(norm, MIN_TGT_POINTS)) return null;
+        } else if (!mh.hasMinTargetPoints(norm, MIN_TGT_POINTS)) {
+            return null;
+        }
         if (mh.isTombstoned(norm, state.tombstones, 0)) return null;
 
         const idx = state.signals.findIndex(s => s.id === norm.id || s.dedupKey === norm.dedupKey);
@@ -299,32 +304,35 @@
     async function runUniverseScan({ full = false } = {}) {
         if (state.scanning) return;
         const mh = getMh();
-        if (!full && mh && !mh.isSegmentMarketOpen('EQUITY', Date.now())) {
-            state.lastScanText = 'Market Closed';
-            updateStatusUi();
-            return;
-        }
-        const universe = getFullUniverse();
-        if (!universe.length) return;
         state.scanning = true;
-        updateStatusUi();
+        if (full) updateStatusUi();
         try {
-            const batch = full
-                ? universe
-                : universe.slice(state.scanCursor, state.scanCursor + SCAN_BATCH_SIZE);
-            if (!full) {
-                state.scanCursor = (state.scanCursor + SCAN_BATCH_SIZE) % universe.length;
-            }
-            const targets = batch.length ? batch : universe.slice(0, SCAN_BATCH_SIZE);
-            // Scan in parallel chunks of 4 to avoid hammering API
-            let found = 0;
-            for (let i = 0; i < targets.length; i += 4) {
-                const chunk = targets.slice(i, i + 4);
-                const res = await Promise.all(chunk.map(st => scanSingleStock(st)));
-                found += res.filter(Boolean).length;
+            const url = full ? '/api/other-equities-scan?force=1' : '/api/other-equities-scan';
+            const res = await fetch(url, { cache: 'no-store' });
+            if (res.ok) {
+                const data = await res.json();
+                if (data && data.ok) {
+                    let added = 0;
+                    const incoming = Array.isArray(data.signals) ? data.signals : [];
+                    for (const raw of incoming) {
+                        const before = state.signals.length;
+                        const saved = upsertSignal(raw, { silent: false });
+                        if (saved && state.signals.length > before) added += 1;
+                    }
+                    const ist = mh ? mh.getIstParts(Date.now()) : { time12: '' };
+                    const uCnt = Number(data.universeCount) || 0;
+                    const durSec = data.scanDurationMs ? `${(data.scanDurationMs / 1000).toFixed(1)}s` : 'live';
+                    const sessLabel = data.session && !data.session.allowed ? ` · ${data.session.label}` : '';
+                    const waitTxt = Number(data.alignedWaitingCount) > 0 ? ` · ${data.alignedWaitingCount} queued` : '';
+                    state.lastScanText = `ALL ${uCnt} NSE F&O · ${durSec} · ${incoming.length} (>30 pts)${added ? ` +${added}` : ''}${waitTxt}${sessLabel} · ${ist.time12}`;
+                    return;
+                }
             }
             const ist = mh ? mh.getIstParts(Date.now()) : { time12: '' };
-            state.lastScanText = `Scanned ${targets.length} NSE · ${found} Found · ${ist.time12}`;
+            state.lastScanText = `Scanner reconnecting… ${ist.time12}`;
+        } catch (_) {
+            const ist = mh ? mh.getIstParts(Date.now()) : { time12: '' };
+            state.lastScanText = `Scanner offline · ${ist.time12}`;
         } finally {
             state.scanning = false;
             updateStatusUi();
@@ -422,7 +430,7 @@
         if (!rows.length) {
             const msg = state.activeView === 'contract_over'
                 ? 'No settled Other Equities trades yet. Confirmed <strong>TGT 2 HIT</strong> (with permanently frozen LTP), <strong>SL HIT</strong>, and <strong>AUTO SQ-OFF</strong> rows appear here.'
-                : 'No active Other Equities suggestions yet. Scans NSE F&O stocks outside core 12 (including <strong>POWERINDIA</strong>) with <strong>≥ 85%</strong> probability &amp; Target Points <strong>&gt; 15</strong>.';
+                : 'No active Other Equities suggestions yet. Auto-scans <strong>ALL NSE F&amp;O equities</strong> (excl. core 12) every <strong>5s</strong> with Master Hub Equity indicators (5/5, <strong>≥ 85%</strong>) &amp; Target Points <strong>&gt; 30</strong>.';
             tbody.innerHTML = `<tr><td colspan="19" class="mh-empty-row">${msg}</td></tr>`;
             return;
         }
@@ -497,10 +505,8 @@
 
     function openTab() {
         if (typeof window.__rfHideAllTabs === 'function') window.__rfHideAllTabs();
-        else {
-            document.querySelectorAll('#main-app div[id$="-tab-content"], #main-app section[id$="-tab-content"]').forEach(el => el.classList.add('hidden'));
-            document.querySelectorAll('.nav-btn').forEach(b => b.classList.remove('active'));
-        }
+        document.querySelectorAll('#main-app div[id$="-tab-content"], #main-app section[id$="-tab-content"]').forEach(el => el.classList.add('hidden'));
+        document.querySelectorAll('.nav-btn').forEach(b => b.classList.remove('active'));
         document.getElementById('tab-other-equities')?.classList.add('active');
         document.getElementById('other-equities-tab-content')?.classList.remove('hidden');
         const wsTitle = document.getElementById('workspace-title');
@@ -608,8 +614,20 @@
             if (inp) inp.value = '';
             state.lastScanText = `Scanning ${sym}…`;
             updateStatusUi();
-            const hit = await scanSingleStock(desc);
-            state.lastScanText = hit ? `Found setup on ${sym}!` : `No ≥85% setup on ${sym} right now`;
+            let hit = null;
+            let waiting = false;
+            try {
+                const sRes = await fetch(`/api/other-equities-scan?symbol=${encodeURIComponent(sym)}`, { cache: 'no-store' });
+                if (sRes.ok) {
+                    const sData = await sRes.json();
+                    if (sData?.singleSignal) hit = upsertSignal(sData.singleSignal, { silent: false });
+                    waiting = Boolean(sData?.singleAlignedWaiting);
+                }
+            } catch (_) {}
+            if (!hit && !waiting) hit = await scanSingleStock(desc);
+            state.lastScanText = hit
+                ? `Found >30 pts setup on ${sym}!`
+                : (waiting ? `${sym} 5/5 aligned (waiting active IST window)` : `No ≥85% & >30 pts setup on ${sym} right now`);
             updateStatusUi();
         });
 
@@ -643,6 +661,7 @@
             state.ltpTimer = setInterval(pollLiveLtps, LTP_POLL_MS);
         }
         if (!state.scanTimer) {
+            setTimeout(() => runUniverseScan({ full: false }), 1200);
             state.scanTimer = setInterval(() => runUniverseScan({ full: false }), SCAN_INTERVAL_MS);
         }
     }

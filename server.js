@@ -13,6 +13,7 @@ import optionChainHandler from './api/option-chain.js';
 import liveMarketHandler, { getLiveMarketSnapshot } from './api/live-market.js';
 import optionTipsHandler from './api/option-tips.js';
 import bhavcopyHandler from './api/bhavcopy.js';
+import otherEquitiesScanHandler, { startOtherEquitiesScanner } from './api/other-equities-scan.js';
 import samcoProxyHandler, { validateTargetUrl as validateSamcoUrl } from './api/samco-proxy.js';
 import waProxyHandler, { validateWaTargetUrl as validateWaUrl } from './api/wa-proxy.js';
 import { extractPrefixedCookies } from './api/proxy-utils.js';
@@ -155,6 +156,17 @@ app.get('/api/bhavcopy', async (req, res) => {
     await bhavcopyHandler(req, res);
   } catch (err) {
     console.error('Error in /api/bhavcopy:', err);
+    if (!res.headersSent) {
+      res.status(500).json({ ok: false, error: 'Internal server error' });
+    }
+  }
+});
+
+app.get('/api/other-equities-scan', async (req, res) => {
+  try {
+    await otherEquitiesScanHandler(req, res);
+  } catch (err) {
+    console.error('Error in /api/other-equities-scan:', err);
     if (!res.headersSent) {
       res.status(500).json({ ok: false, error: 'Internal server error' });
     }
@@ -418,4 +430,5 @@ server.on('upgrade', (req, socket, head) => {
 server.listen(PORT, '0.0.0.0', () => {
   console.log(`Rahul Finance server listening on http://0.0.0.0:${PORT}`);
   startBackgroundSignalMonitor();
+  startOtherEquitiesScanner();
 });
