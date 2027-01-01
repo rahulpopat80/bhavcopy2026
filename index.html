@@ -38,7 +38,7 @@
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
     <meta name="apple-mobile-web-app-title" content="RahulFinance">
     <!-- Stylesheet -->
-    <link rel="stylesheet" href="/style.css?v=20261231mh29">
+    <link rel="stylesheet" href="/style.css?v=20270101oe5">
     <!-- Import Map for @tanstack/table-core v9 ESM -->
     <script type="importmap">
     {
@@ -171,14 +171,6 @@
                         <i data-lucide="arrow-up-right" class="rf-icon"></i>
                         <span data-i18n="nav_samco">SAMCO Web</span>
                     </button>
-                    <button class="nav-btn" id="tab-all-in-one" data-workspace-title="Rahul All-in-One Trading Terminal">
-                        <i data-lucide="terminal" class="rf-icon"></i>
-                        <span>All-in-One Terminal</span>
-                    </button>
-                    <button class="nav-btn" id="tab-overview" data-workspace-title="Market Overview" data-i18n-workspace-title="ws_overview">
-                        <i data-lucide="layout-dashboard" class="rf-icon"></i>
-                        <span data-i18n="nav_overview">Market Overview</span>
-                    </button>
                     <button class="nav-btn" id="tab-candle-chart" data-workspace-title="Candle Chart Terminal" data-i18n-workspace-title="ws_candle_chart">
                         <i data-lucide="candlestick-chart" class="rf-icon"></i>
                         <span data-i18n="nav_candle_chart">Candle Chart</span>
@@ -222,10 +214,6 @@
                     <button class="nav-btn" id="tab-watchlist" data-workspace-title="Watchlist" data-i18n-workspace-title="ws_watchlist">
                         <i data-lucide="star" class="rf-icon"></i>
                         <span data-i18n="nav_watchlist">Watchlist</span>
-                    </button>
-                    <button class="nav-btn" id="tab-research" data-workspace-title="Stock Research" data-i18n-workspace-title="ws_research">
-                        <i data-lucide="file-spreadsheet" class="rf-icon"></i>
-                        <span data-i18n="nav_research">Stock Research</span>
                     </button>
                     <button class="nav-btn" id="tab-morning-picks" data-workspace-title="Morning Buy Picks" data-i18n-workspace-title="ws_morning_picks">
                         <i data-lucide="sunrise" class="rf-icon"></i>
@@ -841,8 +829,8 @@
                 <div id="other-equities-tab-content" class="mh-shell hidden" role="region" aria-label="Other Equities NSE F&amp;O Scanner">
                     <div class="mh-header-bar">
                         <div class="mh-header-left">
-                            <h2><i class="fa-solid fa-building-columns" aria-hidden="true"></i> OTHER EQUITIES <span class="mh-tag">ALL NSE F&amp;O</span></h2>
-                            <p>Auto-scans <strong>ALL NSE F&amp;O companies</strong> outside core 12 every <strong>5s</strong> using exact Master Command Hub Equity indicators (5/5, <strong>≥ 85%</strong>) · Target Points <strong>&gt; 30</strong> · Double-click row for Strike Chart (<strong>ESC</strong> returns here)</p>
+                            <h2><i class="fa-solid fa-building-columns" aria-hidden="true"></i> OTHER EQUITIES <span class="mh-tag">ALL NSE + BSE</span></h2>
+                            <p>Auto-scans <strong>ALL NSE + BSE companies</strong> (deduplicated by ISIN &amp; symbol, excl. core 12) every <strong>5s</strong> using exact Master Command Hub Equity indicators (5/5, <strong>≥ 85%</strong>) · Target Points <strong>&gt; 30</strong> · Double-click row for Strike Chart (<strong>ESC</strong> returns here)</p>
                         </div>
                         <div class="mh-header-actions">
                             <span id="oe-status-pill" class="mh-status-pill is-live">Ready</span>
@@ -908,7 +896,7 @@
                                 </thead>
                                 <tbody id="oe-table-tbody">
                                     <tr>
-                                        <td colspan="19" class="mh-empty-row">No active Other Equities suggestions yet. Scans NSE F&amp;O stocks outside core 12 (including <strong>POWERINDIA</strong>) with <strong>≥ 85%</strong> probability &amp; Target Points <strong>&gt; 15</strong>.</td>
+                                        <td colspan="19" class="mh-empty-row">No active Other Equities suggestions yet. Auto-scans <strong>ALL NSE + BSE equities</strong> (deduplicated, excl. core 12) every <strong>5s</strong> with <strong>≥ 85%</strong> probability &amp; Target Points <strong>&gt; 30</strong>.</td>
                                     </tr>
                                 </tbody>
                             </table>
@@ -1098,605 +1086,6 @@
                         <div id="demo-positions-grid" class="demo-positions-grid"></div>
                     </section>
                 </div>
-
-                <!-- Flagship Workspace: Rahul All-in-One Trading Terminal (4 Integrated Modules) -->
-                <section id="all-in-one-tab-content" class="aio-terminal-shell hidden" aria-label="Rahul All-in-One Trading Terminal">
-                    <!-- Dedicated 4-Tab Top Navigation Bar -->
-                    <header class="aio-top-bar">
-                        <div class="aio-brand-zone">
-                            <span class="aio-brand-title">Rahul All-in-One Trading Terminal</span>
-                        </div>
-                        <nav class="aio-tab-nav" role="tablist" aria-label="All-in-One Trading Modules">
-                            <button type="button" class="aio-tab-btn active" id="aio-tab-mcx" role="tab" aria-selected="true" data-aio-tab="mcx">
-                                Rahul MCX Intraday
-                            </button>
-                            <button type="button" class="aio-tab-btn" id="aio-tab-index" role="tab" aria-selected="false" data-aio-tab="index">
-                                Rahul Index Intraday CE-PE
-                            </button>
-                            <button type="button" class="aio-tab-btn" id="aio-tab-nse" role="tab" aria-selected="false" data-aio-tab="nse">
-                                Rahul NSE Stock Intraday
-                            </button>
-                            <button type="button" class="aio-tab-btn" id="aio-tab-log" role="tab" aria-selected="false" data-aio-tab="log">
-                                Master Signal Log <span class="aio-tab-count" id="aio-log-tab-count">0</span>
-                            </button>
-                        </nav>
-                        <div class="aio-header-actions">
-                            <span class="aio-tick-stream" id="aio-tick-stream-indicator" title="Live 350ms High-Frequency Price Engine">
-                                <span class="aio-tick-dot" aria-hidden="true"></span>
-                                <span>3 TICKS/SEC</span>
-                            </span>
-                            <button type="button" id="aio-sound-toggle" class="aio-ctrl-btn active" aria-pressed="true" title="Toggle Sound Alerts on New Signals &amp; Target Hits">
-                                <i class="fa-solid fa-volume-high" aria-hidden="true"></i>
-                                <span>Sound ON</span>
-                            </button>
-                        </div>
-                    </header>
-
-                    <!-- TAB 1: RAHUL MCX INTRADAY (GOLD MINI & SILVER MINI 5-MIN SCALPING) -->
-                    <div id="aio-panel-mcx" class="aio-module-panel" role="tabpanel" aria-labelledby="aio-tab-mcx">
-                        <div class="aio-module-toolbar">
-                            <div class="aio-instrument-seg" role="group" aria-label="MCX Instrument Selector">
-                                <button type="button" class="aio-seg-btn active" data-aio-mcx-sym="GOLDM">GOLD MINI (GOLDM)</button>
-                                <button type="button" class="aio-seg-btn" data-aio-mcx-sym="SILVERM">SILVER MINI (SILVERM)</button>
-                            </div>
-                            <div class="aio-toolbar-meta">
-                                <span id="aio-mcx-session-badge" class="aio-session-tag">STANDARD MCX SESSION</span>
-                                <span class="aio-meta-sep" aria-hidden="true">·</span>
-                                <span id="aio-mcx-spot-readout" class="aio-live-spot-readout">--</span>
-                            </div>
-                            <div class="aio-toolbar-right">
-                                <button type="button" class="aio-ctrl-btn" data-aio-restore-card="mcx">Signal Window</button>
-                                <button type="button" class="aio-ctrl-btn" id="aio-mcx-refresh-btn">Refresh 5m</button>
-                            </div>
-                        </div>
-
-                        <div class="aio-confluence-strip" id="aio-mcx-confluence-strip">
-                            <span class="aio-rule-label">5m AI Confluence:</span>
-                            <span class="aio-ind-metric" id="aio-mcx-m-vwap">VWAP: --</span>
-                            <span class="aio-ind-metric" id="aio-mcx-m-ema">EMA 9/21: --</span>
-                            <span class="aio-ind-metric" id="aio-mcx-m-st">SuperTrend (7,2): --</span>
-                            <span class="aio-ind-metric" id="aio-mcx-m-pivot">Pivot P: --</span>
-                            <span class="aio-ind-metric" id="aio-mcx-m-atr">ATR(14): --</span>
-                            <span class="aio-ind-metric" id="aio-mcx-m-ai">AI: --</span>
-                        </div>
-
-                        <div class="aio-chart-stage" id="aio-stage-mcx" data-testid="aio-stage-mcx">
-                            <div class="aio-chart-canvas" id="aio-chart-mcx" data-testid="aio-chart-mcx"></div>
-                            <svg class="aio-connector-svg" id="aio-svg-mcx" data-testid="aio-svg-mcx" aria-hidden="true"></svg>
-                            <div class="aio-candle-ohlc-hud hidden" id="aio-ohlc-hud-mcx" data-testid="aio-ohlc-hud-mcx" aria-live="polite"></div>
-                            <div class="aio-floating-card hidden" id="aio-card-mcx" data-testid="aio-card-mcx" role="region" aria-label="MCX Signal Suggestion Window"></div>
-                        </div>
-
-                        <div class="aio-pivots-strip" id="aio-mcx-pivots-strip"></div>
-                    </div>
-
-                    <!-- TAB 2: RAHUL INDEX INTRADAY CE-PE (SENSEX, NIFTY 50, BANK NIFTY) -->
-                    <div id="aio-panel-index" class="aio-module-panel hidden" role="tabpanel" aria-labelledby="aio-tab-index">
-                        <div class="aio-module-toolbar">
-                            <div class="aio-instrument-seg" role="group" aria-label="Index Instrument Selector">
-                                <button type="button" class="aio-seg-btn active" data-aio-idx-sym="SENSEX">SENSEX</button>
-                                <button type="button" class="aio-seg-btn" data-aio-idx-sym="NIFTY">NIFTY 50</button>
-                                <button type="button" class="aio-seg-btn" data-aio-idx-sym="BANKNIFTY">BANK NIFTY</button>
-                            </div>
-                            <div class="aio-toolbar-meta">
-                                <span id="aio-index-session-badge" class="aio-session-tag">INDEX SCALP SESSION</span>
-                                <span class="aio-meta-sep" aria-hidden="true">·</span>
-                                <span id="aio-index-cpr-type" class="aio-cpr-readout">CPR: --</span>
-                                <span class="aio-meta-sep" aria-hidden="true">·</span>
-                                <span id="aio-index-spot-readout" class="aio-live-spot-readout">--</span>
-                            </div>
-                            <div class="aio-toolbar-right">
-                                <button type="button" class="aio-ctrl-btn" data-aio-restore-card="index">Signal Window</button>
-                                <button type="button" class="aio-ctrl-btn" id="aio-index-refresh-btn">Refresh 5m</button>
-                            </div>
-                        </div>
-
-                        <div class="aio-confluence-strip" id="aio-index-confluence-strip">
-                            <span class="aio-rule-label">5m AI CE-PE Rules:</span>
-                            <span class="aio-ind-metric" id="aio-idx-m-cpr">TC / P / BC: --</span>
-                            <span class="aio-ind-metric" id="aio-idx-m-vwap">VWAP: --</span>
-                            <span class="aio-ind-metric" id="aio-idx-m-ema">EMA 9/21: --</span>
-                            <span class="aio-ind-metric" id="aio-idx-m-adx">ADX(14): --</span>
-                            <span class="aio-ind-metric" id="aio-idx-m-ai">AI: --</span>
-                            <span class="aio-ind-metric" id="aio-idx-m-atm">ATM Contract: --</span>
-                        </div>
-
-                        <div class="aio-chart-stage" id="aio-stage-index" data-testid="aio-stage-index">
-                            <div class="aio-chart-canvas" id="aio-chart-index" data-testid="aio-chart-index"></div>
-                            <svg class="aio-connector-svg" id="aio-svg-index" data-testid="aio-svg-index" aria-hidden="true"></svg>
-                            <div class="aio-candle-ohlc-hud hidden" id="aio-ohlc-hud-index" data-testid="aio-ohlc-hud-index" aria-live="polite"></div>
-                            <div class="aio-floating-card hidden" id="aio-card-index" data-testid="aio-card-index" role="region" aria-label="Index CE-PE Signal Suggestion Window"></div>
-                        </div>
-
-                        <div class="aio-pivots-strip" id="aio-index-pivots-strip"></div>
-                    </div>
-
-                    <!-- TAB 3: RAHUL NSE STOCK INTRADAY (FULL-WIDTH SCREENER LIST + FULLSCREEN CHART ON CLICK) -->
-                    <div id="aio-panel-nse" class="aio-module-panel hidden" role="tabpanel" aria-labelledby="aio-tab-nse">
-                        <div class="aio-module-toolbar">
-                            <div class="aio-nse-filter-bar">
-                                <input type="text" id="aio-nse-search" class="aio-search-input" placeholder="Search NSE stock (e.g. SBIN, RELIANCE, ETERNAL, TMPV)..." aria-label="Filter NSE Screener Stocks" />
-                                <button type="button" id="aio-nse-passed-toggle" class="aio-ctrl-btn" aria-pressed="false">Showing All (incl. Guardrail)</button>
-                            </div>
-                            <div class="aio-toolbar-meta">
-                                <span id="aio-nse-session-badge" class="aio-session-tag">ACTIVE NSE SESSION</span>
-                                <span class="aio-meta-sep" aria-hidden="true">·</span>
-                                <span class="aio-live-spot-readout">Click any stock row to open Fullscreen 5m Chart</span>
-                            </div>
-                            <div class="aio-toolbar-right">
-                                <button type="button" class="aio-ctrl-btn" id="aio-nse-refresh-btn">Rescan NSE</button>
-                            </div>
-                        </div>
-
-                        <div class="aio-confluence-strip" id="aio-nse-list-rule-strip">
-                            <span class="aio-rule-label">Pre-Screen &amp; 5m ORB:</span>
-                            <span class="aio-ind-metric">Vol &gt; 10L · ₹100–₹3,000 · ATR% &gt; 2.5% · Circuit &gt; 1.5% · ATM CE/PE</span>
-                        </div>
-
-                        <div class="aio-nse-screener-wrap aio-nse-screener-full" data-testid="aio-nse-screener-full">
-                            <div class="aio-screener-head">
-                                <span>NSE High-Volume &amp; Volatility Universe</span>
-                                <span id="aio-nse-count-label" class="aio-screener-count">0 stocks</span>
-                            </div>
-                            <div class="aio-screener-scroll">
-                                <table class="aio-screener-tbl aio-screener-tbl-full" id="aio-nse-screener-table">
-                                    <thead>
-                                        <tr>
-                                            <th>Stock</th>
-                                            <th>ATM Option Contract</th>
-                                            <th>Spot LTP</th>
-                                            <th>Volume</th>
-                                            <th>ATR%</th>
-                                            <th>RVOL</th>
-                                            <th>ATM Entry</th>
-                                            <th>Target 1 / 2</th>
-                                            <th>SL 1 / 2</th>
-                                            <th>Circuit / Status</th>
-                                            <th>Chart</th>
-                                        </tr>
-                                    </thead>
-                                    <tbody id="aio-nse-screener-tbody"></tbody>
-                                </table>
-                            </div>
-                        </div>
-
-                        <!-- Fullscreen Chart Modal (Opens when clicking any NSE Stock row; Closes back to List) -->
-                        <div id="aio-nse-chart-modal" class="aio-nse-fs-modal hidden" role="dialog" aria-modal="true" aria-label="NSE Stock Fullscreen Chart" data-testid="aio-nse-chart-modal">
-                            <div class="aio-nse-fs-header">
-                                <div class="aio-nse-fs-title-group">
-                                    <strong id="aio-nse-fs-symbol" class="aio-nse-fs-symbol">NSE STOCK</strong>
-                                    <span id="aio-nse-fs-session-badge" class="aio-session-tag">ACTIVE NSE SESSION</span>
-                                    <span class="aio-meta-sep" aria-hidden="true">·</span>
-                                    <span id="aio-nse-spot-readout" class="aio-live-spot-readout">--</span>
-                                </div>
-                                <div class="aio-nse-fs-actions">
-                                    <button type="button" class="aio-ctrl-btn" data-aio-restore-card="nse">Signal Window</button>
-                                    <button type="button" class="aio-ctrl-btn" id="aio-nse-fs-refresh-btn">Refresh 5m</button>
-                                    <button type="button" class="aio-nse-fs-close-btn" id="aio-nse-modal-close-btn" aria-label="Close Fullscreen Chart and Return to NSE List">
-                                        <i class="fa-solid fa-xmark" aria-hidden="true"></i>
-                                        <span>Close Chart</span>
-                                    </button>
-                                </div>
-                            </div>
-                            <div class="aio-confluence-strip" id="aio-nse-confluence-strip">
-                                <span class="aio-rule-label">5m AI ORB &amp; VWAP:</span>
-                                <span class="aio-ind-metric" id="aio-nse-m-rvol">RVOL: --</span>
-                                <span class="aio-ind-metric" id="aio-nse-m-orb">15m ORB: --</span>
-                                <span class="aio-ind-metric" id="aio-nse-m-vwap">VWAP: --</span>
-                                <span class="aio-ind-metric" id="aio-nse-m-ai">AI: --</span>
-                            </div>
-                            <div class="aio-chart-stage aio-nse-fs-stage" id="aio-stage-nse" data-testid="aio-stage-nse">
-                                <div class="aio-chart-canvas" id="aio-chart-nse" data-testid="aio-chart-nse"></div>
-                                <svg class="aio-connector-svg" id="aio-svg-nse" data-testid="aio-svg-nse" aria-hidden="true"></svg>
-                                <div class="aio-candle-ohlc-hud hidden" id="aio-ohlc-hud-nse" data-testid="aio-ohlc-hud-nse" aria-live="polite"></div>
-                                <div class="aio-floating-card hidden" id="aio-card-nse" data-testid="aio-card-nse" role="region" aria-label="NSE Stock Signal Suggestion Window"></div>
-                            </div>
-                            <div class="aio-pivots-strip" id="aio-nse-pivots-strip"></div>
-                        </div>
-                    </div>
-
-                    <!-- TAB 4: MASTER SIGNAL LOG (LIVE TRACKER — EXACT 13 COLUMNS) -->
-                    <div id="aio-panel-log" class="aio-module-panel hidden" role="tabpanel" aria-labelledby="aio-tab-log">
-                        <div class="aio-log-toolbar">
-                            <div class="aio-log-filters" role="group" aria-label="Filter Master Signal Log">
-                                <button type="button" class="aio-filter-btn active" data-aio-filter="ALL">ALL <span id="aio-cnt-all">0</span></button>
-                                <button type="button" class="aio-filter-btn" data-aio-filter="PINNED">PINNED <span id="aio-cnt-pinned">0</span></button>
-                                <button type="button" class="aio-filter-btn" data-aio-filter="MCX">MCX <span id="aio-cnt-mcx">0</span></button>
-                                <button type="button" class="aio-filter-btn" data-aio-filter="INDEX">INDEX CE-PE <span id="aio-cnt-index">0</span></button>
-                                <button type="button" class="aio-filter-btn" data-aio-filter="NSE">NSE STOCKS <span id="aio-cnt-nse">0</span></button>
-                            </div>
-                            <div class="aio-log-summary" id="aio-log-summary-strip">
-                                <span>Win Rate: <strong id="aio-sum-winrate" class="aio-txt-green">--</strong></span>
-                                <span class="aio-meta-sep" aria-hidden="true">·</span>
-                                <span>Running: <strong id="aio-sum-running">0</strong></span>
-                                <span class="aio-meta-sep" aria-hidden="true">·</span>
-                                <span>Targets Hit: <strong id="aio-sum-tgt" class="aio-txt-green">0</strong></span>
-                                <span class="aio-meta-sep" aria-hidden="true">·</span>
-                                <span>SL Hit: <strong id="aio-sum-sl" class="aio-txt-red">0</strong></span>
-                            </div>
-                            <div class="aio-toolbar-right">
-                                <button type="button" id="aio-export-csv-btn" class="aio-ctrl-btn aio-btn-export">
-                                    <i class="fa-solid fa-file-csv" aria-hidden="true"></i>
-                                    <span>Export CSV</span>
-                                </button>
-                            </div>
-                        </div>
-
-                        <div class="aio-master-table-wrap">
-                            <table class="aio-master-tbl" id="aio-master-log-table">
-                                <thead>
-                                    <tr>
-                                        <th class="aio-col-pin" title="Lock row at top of Master Signal Log">Lock</th>
-                                        <th class="aio-col-seen"><button type="button" id="aio-toggle-all-seen-btn" class="notif-th-seen-btn" title="Click to toggle all Master Log entries Seen / Unseen" aria-label="Toggle all Master Log entries Seen or Unseen"><i class="fa-solid fa-eye" aria-hidden="true"></i></button></th>
-                                        <th>તારીખ<br><span>Date</span></th>
-                                        <th>સમય<br><span>Time</span></th>
-                                        <th>સ્ક્રીપ્ટનું નામ<br><span>Script</span></th>
-                                        <th class="mh-th-narration">NARRATION<br><span>Copy</span></th>
-                                        <th>પોઇન્ટ ટાર્ગેટેડ<br><span>Points</span></th>
-                                        <th>એન્ટ્રી<br><span>Entry</span></th>
-                                        <th>લાઇવ ભાવ<br><span>Live LTP (ATM)</span></th>
-                                        <th>Tgt Points<br><span>(Pts)</span></th>
-                                        <th>ટાર્ગેટ-1<br><span>Tgt 1</span></th>
-                                        <th>ટાર્ગેટ-2<br><span>Tgt 2</span></th>
-                                        <th>સ્ટોપ લોસ-1<br><span>SL 1</span></th>
-                                        <th>સ્ટોપ લોસ-2<br><span>SL 2</span></th>
-                                        <th>રીઝલ્ટ<br><span>Result</span></th>
-                                        <th>શક્યતા<br><span>Possibility %</span></th>
-                                    </tr>
-                                </thead>
-                                <tbody id="aio-master-log-tbody">
-                                    <tr><td colspan="16" class="aio-empty-row">Scanning 5-minute MCX, Index CE-PE &amp; NSE setups for 100% confluence...</td></tr>
-                                </tbody>
-                            </table>
-                        </div>
-                    </div>
-                </section>
-
-                <!-- Workspace 0: Market Overview -->
-                <div id="overview-tab-content" class="hidden">
-                    <div class="ov-hero-bar">
-                        <div>
-                            <h2 class="ov-hero-title">Live Market Terminal</h2>
-                            <p class="ov-hero-sub">Real-time Indian benchmarks, COMEX/MCX Gold &amp; Silver parity, global indices, breadth &amp; live 1s Option Tips.</p>
-                        </div>
-                        <div class="ov-quick-actions">
-                            <button type="button" id="ov-go-chart-btn" class="btn btn-primary"><i data-lucide="candlestick-chart" class="rf-icon"></i> Open Chart Terminal</button>
-                            <button type="button" id="ov-go-tips-btn" class="btn btn-secondary"><i data-lucide="zap" class="rf-icon"></i> 1s Option Tips</button>
-                            <button type="button" id="ov-go-portfolio-btn" class="btn btn-secondary"><i data-lucide="briefcase" class="rf-icon"></i> Portfolio</button>
-                            <button type="button" id="ov-go-samco-btn" class="btn btn-secondary"><i data-lucide="arrow-up-right" class="rf-icon"></i> SAMCO Web</button>
-                        </div>
-                    </div>
-
-                    <!-- Overview Lower Analytical Grid -->
-                    <div class="ov-panels-grid">
-                        <div class="card ov-panel-card">
-                            <div class="ov-panel-head">
-                                <h3>Market Mood Index (Tickertape)</h3>
-                                <span id="ov-mmi-sub" class="ov-panel-meta">Loading...</span>
-                            </div>
-                            <div id="ov-mmi-echarts" class="ov-mmi-echarts"></div>
-                        </div>
-
-                        <div class="card ov-panel-card">
-                            <div class="ov-panel-head">
-                                <h3>Market Breadth &amp; Portfolio Snapshot</h3>
-                                <span class="ov-panel-meta">Updated <span id="ov-live-timestamp">--:--:--</span></span>
-                            </div>
-                            <div class="ov-breadth-block">
-                                <div class="ov-breadth-row">
-                                    <span class="ov-breadth-label">NSE Market A/D</span>
-                                    <div class="ov-breadth-nums"><span id="ov-nse-adv" class="profit-text">—</span> / <span id="ov-nse-dec" class="loss-text">—</span></div>
-                                </div>
-                                <div class="cp-ad-bar-track"><div class="cp-ad-bar-adv" id="ov-nse-breadth-bar" style="width:50%;"></div></div>
-                            </div>
-                            <div class="ov-breadth-block">
-                                <div class="ov-breadth-row">
-                                    <span class="ov-breadth-label">SENSEX 30 A/D</span>
-                                    <div class="ov-breadth-nums"><span id="ov-sensex-adv" class="profit-text">—</span> / <span id="ov-sensex-dec" class="loss-text">—</span></div>
-                                </div>
-                                <div class="cp-ad-bar-track"><div class="cp-ad-bar-adv" id="ov-sensex-breadth-bar" style="width:50%;"></div></div>
-                            </div>
-                            <div class="ov-port-summary">
-                                <div>
-                                    <span>Invested Capital</span>
-                                    <strong id="ov-port-invested">₹0.00</strong>
-                                </div>
-                                <div>
-                                    <span>Net Realized / Live P&amp;L</span>
-                                    <strong id="ov-port-pnl">₹0.00</strong>
-                                </div>
-                                <div>
-                                    <span>Open Positions</span>
-                                    <strong id="ov-port-count">0 Active</strong>
-                                </div>
-                            </div>
-                        </div>
-
-                        <div class="card ov-panel-card ov-tips-panel">
-                            <div class="ov-panel-head">
-                                <h3>Latest 1s Option &amp; Brokerage Tips</h3>
-                                <span class="ov-panel-meta">Double-click row for chart</span>
-                            </div>
-                            <div id="ov-top-tips-list" class="ov-tips-list">
-                                <div class="ov-empty-note">Fetching latest brokerage &amp; index signals...</div>
-                            </div>
-                        </div>
-                    </div>
-                </div>
-
-        <!-- Tab 1: Stock Research Content -->
-        <div id="research-tab-content" class="hidden">
-            <!-- Step 1 & 2: File Uploads -->
-            <main class="dashboard-grid">
-            <!-- Upload Card 1: Master Excel File -->
-            <div class="card upload-card" id="master-card">
-                <div class="card-header">
-                    <span class="step-badge">Step 1</span>
-                    <h2>Master Excel File</h2>
-                </div>
-                <p class="card-desc">Upload your Master Excel file containing company symbols. This file will be saved in browser storage.</p>
-                
-                <div class="drop-zone" id="master-dropzone">
-                    <div class="drop-zone-content">
-                        <i class="fa-regular fa-file-excel drop-icon"></i>
-                        <p class="drop-text">Drag &amp; drop Master file here or <span>Browse</span></p>
-                        <p class="file-limit">Max size: 25MB</p>
-                    </div>
-                    <input type="file" id="master-file" accept=".xlsx, .xls" class="file-input">
-                </div>
-
-                <div class="file-status hidden" id="master-status">
-                    <div class="file-info">
-                        <i class="fa-solid fa-circle-check success-icon" id="master-status-icon"></i>
-                        <div class="file-details">
-                            <span class="file-name" id="master-filename">Master.xlsx</span>
-                            <span class="file-size" id="master-filesize">2.4 MB</span>
-                            <span class="storage-badge" id="master-storage-status">Saved in Storage</span>
-                        </div>
-                    </div>
-                    <button class="remove-btn" id="master-remove" title="Remove Master File from storage"><i class="fa-solid fa-trash"></i></button>
-                </div>
-
-                <div class="data-preview hidden" id="master-preview-container">
-                    <h3>Master File Data (Preview - EQ Series)</h3>
-                    <div class="table-wrapper">
-                        <table id="master-table">
-                            <thead></thead>
-                            <tbody></tbody>
-                        </table>
-                    </div>
-                    <div class="row-count" id="master-row-count">Total Rows: 0</div>
-                </div>
-            </div>
-
-            <!-- Upload Card 2: Daily Bhavcopy CSV -->
-            <div class="card upload-card" id="csv-card">
-                <div class="card-header" style="display: flex; align-items: center; justify-content: space-between; width: 100%;">
-                    <div style="display: flex; align-items: center; gap: 0.5rem;">
-                        <span class="step-badge">Step 2</span>
-                        <h2>Daily Bhavcopy (CSV)</h2>
-                    </div>
-                    <button class="btn btn-secondary" id="btn-auto-fetch-trigger" style="padding: 0.35rem 0.65rem; font-size: 0.75rem; font-weight: 600; border-radius: 6px; border: 1px solid var(--accent-color); cursor: pointer; display: flex; align-items: center; gap: 0.3rem;">
-                        <i class="fa-solid fa-cloud-arrow-down"></i> Auto Fetch
-                    </button>
-                </div>
-                <p class="card-desc">Upload one or more daily Bhavcopy CSV files downloaded from BSE or NSE. Auto-fetches from NSE/Samco daily at 6:00 PM IST.</p>
-                
-                <div class="drop-zone" id="csv-dropzone">
-                    <div class="drop-zone-content">
-                        <i class="fa-solid fa-file-csv drop-icon"></i>
-                        <p class="drop-text">Drag &amp; drop CSV files here or <span>Browse</span></p>
-                        <p class="file-limit">Max size: 25MB per file</p>
-                    </div>
-                    <input type="file" id="csv-file" accept=".csv" class="file-input" multiple>
-                </div>
-
-                <div class="file-status hidden" id="csv-status">
-                    <div class="file-info">
-                        <i class="fa-solid fa-circle-check success-icon"></i>
-                        <div class="file-details">
-                            <span class="file-name" id="csv-filename">Bhavcopy.csv</span>
-                            <span class="file-size" id="csv-filesize">1.8 MB</span>
-                        </div>
-                    </div>
-                    <button class="remove-btn" id="csv-remove" title="Remove uploaded CSV files"><i class="fa-solid fa-trash"></i></button>
-                </div>
-
-                <div class="data-preview hidden" id="csv-preview-container">
-                    <h3>Bhavcopy File Data (Sample Preview - EQ Series)</h3>
-                    <div class="table-wrapper">
-                        <table id="csv-table">
-                            <thead></thead>
-                            <tbody></tbody>
-                        </table>
-                    </div>
-                    <div class="row-count" id="csv-row-count">Total Rows: 0</div>
-                </div>
-            </div>
-        </main>
-
-        <!-- Actions Section -->
-        <section class="actions-section">
-            <div class="card actions-card">
-                <h2>Data Processing &amp; Updates</h2>
-                <p>After uploading both files, click the button below to update the Master file with CLOSE prices and compute differences (DIFF = CLOSE - PREVCLOSE) dynamically.</p>
-                
-                <div class="actions-btn-group">
-                    <button class="btn btn-primary" id="process-btn" disabled>
-                        <i class="fa-solid fa-arrows-rotate"></i> Process Data
-                    </button>
-                    <button class="btn btn-success" id="download-btn" disabled>
-                        <i class="fa-solid fa-file-arrow-download"></i> Download Updated Master
-                    </button>
-                    <button class="btn btn-danger" id="clear-storage-btn" style="margin-left: auto;">
-                        <i class="fa-solid fa-circle-xmark"></i> Clear Local Storage
-                    </button>
-                </div>
-
-                <div class="process-log hidden" id="process-log-container">
-                    <h3>Processing Log Messages</h3>
-                    <div class="log-console" id="log-console"></div>
-                </div>
-            </div>
-        </section>
-
-        <!-- Interactive Research & Search Filters -->
-        <section class="research-section hidden" id="research-section">
-            <div class="card filters-card">
-                <div class="filters-header">
-                    <i class="fa-solid fa-sliders filter-icon"></i>
-                    <h2>Search Filters &amp; Advanced Research</h2>
-                </div>
-                <p class="card-desc">Filter processed stock list by symbol, closing price range, or net difference values.</p>
-
-                <div class="filters-grid">
-                    <div class="filter-group">
-                        <label for="search-company"><i class="fa-solid fa-search"></i> Company Symbol (SYMBOL)</label>
-                        <input type="text" id="search-company" placeholder="e.g. RELIANCE">
-                    </div>
-                    <div class="filter-group">
-                        <label><i class="fa-solid fa-indian-rupee-sign"></i> Latest Price Range</label>
-                        <div class="range-inputs">
-                            <input type="number" id="price-min" placeholder="Min Price">
-                            <span class="range-separator">to</span>
-                            <input type="number" id="price-max" placeholder="Max Price">
-                        </div>
-                    </div>
-                    <div class="filter-group" id="diff-filter-group">
-                        <label><i class="fa-solid fa-arrows-left-right"></i> Net Change (DIFF) Range</label>
-                        <div class="range-inputs">
-                            <input type="number" id="diff-min" step="0.01" placeholder="Min Change">
-                            <span class="range-separator">to</span>
-                            <input type="number" id="diff-max" step="0.01" placeholder="Max Change">
-                        </div>
-                    </div>
-                </div>
-                <div class="filter-actions">
-                    <button class="btn btn-secondary" id="reset-filters-btn">
-                        <i class="fa-solid fa-rotate-left"></i> Reset Filters
-                    </button>
-                </div>
-            </div>
-
-            <div class="results-grid">
-                <div class="card results-table-card">
-                    <div class="results-table-header">
-                        <h2>Updated Master File Data (All EQ Series Companies)</h2>
-                        <span class="results-badge" id="results-count">Found Stocks: 0 / 0</span>
-                    </div>
-                    <div class="table-wrapper results-table-wrapper">
-                        <table id="results-table">
-                            <thead></thead>
-                            <tbody></tbody>
-                        </table>
-                    </div>
-                    <div id="results-pagination-bar" class="hidden" style="display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:0.5rem; margin-top:0.65rem; padding-top:0.55rem; border-top:1px solid var(--card-border);">
-                        <span id="results-showing-info" style="font-size:0.78rem; color:var(--text-secondary);"></span>
-                        <div style="display:flex; gap:0.5rem;">
-                            <button type="button" class="btn btn-secondary" id="results-load-more-btn" style="font-size:0.78rem; padding:0.35rem 0.75rem;">Show More (+100)</button>
-                            <button type="button" class="btn btn-secondary" id="results-show-all-btn" style="font-size:0.78rem; padding:0.35rem 0.75rem;">Show All</button>
-                        </div>
-                    </div>
-                </div>
-
-                <div class="movement-column-wrapper">
-                    <div class="card segment-analyzer-card" id="segment-analyzer-card" style="display: none; margin-bottom: 1.25rem;">
-                        <div class="movement-header" style="margin-bottom: 0.5rem;">
-                            <i class="fa-solid fa-chart-pie movement-icon" style="color: var(--accent-color);"></i>
-                            <h2 style="font-size: 1.1rem;">સેગમેન્ટ પર્ફોર્મન્સ (Large, Mid &amp; Small Cap)</h2>
-                        </div>
-                        <p class="card-desc" style="margin-bottom: 1rem;">આજે ક્યો સેગમેન્ટ (લાર્જકેપ, મિડકેપ કે સ્મોલકેપ) બજારમાં વધુ મજબૂત છે તેનું રીઅલ-ટાઇમ વિશ્લેષણ.</p>
-                        
-                        <div style="display: flex; flex-direction: column; gap: 0.75rem;">
-                            <div class="segment-row" id="seg-large">
-                                <div style="display: flex; align-items: center; gap: 0.5rem;">
-                                    <span class="badge" style="color: #3b82f6; font-size: 0.72rem; font-weight: 700;">LARGE CAP</span>
-                                    <span style="font-weight: 600; font-size: 0.88rem;">NIFTY 100</span>
-                                </div>
-                                <div style="text-align: right;">
-                                    <div id="seg-large-val" style="font-weight: 700; font-size: 0.95rem;">—</div>
-                                    <div id="seg-large-chg" style="font-size: 0.78rem; font-weight: 600; color: var(--text-secondary);">-</div>
-                                </div>
-                            </div>
-                            <div class="segment-row" id="seg-mid">
-                                <div style="display: flex; align-items: center; gap: 0.5rem;">
-                                    <span class="badge" style="color: #a855f7; font-size: 0.72rem; font-weight: 700;">MID CAP</span>
-                                    <span style="font-weight: 600; font-size: 0.88rem;">NIFTY MID 100</span>
-                                </div>
-                                <div style="text-align: right;">
-                                    <div id="seg-mid-val" style="font-weight: 700; font-size: 0.95rem;">—</div>
-                                    <div id="seg-mid-chg" style="font-size: 0.78rem; font-weight: 600; color: var(--text-secondary);">-</div>
-                                </div>
-                            </div>
-                            <div class="segment-row" id="seg-small">
-                                <div style="display: flex; align-items: center; gap: 0.5rem;">
-                                    <span class="badge" style="color: #ec4899; font-size: 0.72rem; font-weight: 700;">SMALL CAP</span>
-                                    <span style="font-weight: 600; font-size: 0.88rem;">NIFTY SMALL 100</span>
-                                </div>
-                                <div style="text-align: right;">
-                                    <div id="seg-small-val" style="font-weight: 700; font-size: 0.95rem;">—</div>
-                                    <div id="seg-small-chg" style="font-size: 0.78rem; font-weight: 600; color: var(--text-secondary);">-</div>
-                                </div>
-                            </div>
-                        </div>
-
-                        <div id="segment-leader-container" style="margin-top: 1rem; padding: 0.65rem 0.85rem; background: rgba(16,185,129,0.08); border: 1px solid rgba(16,185,129,0.25); border-radius: 8px; display: flex; align-items: center; justify-content: space-between; font-size: 0.85rem;">
-                            <span style="color: var(--text-secondary); font-weight: 500;">સૌથી મજબૂત સેગમેન્ટ:</span>
-                            <span id="segment-leader-badge" style="font-weight: 700; color: #10b981; text-transform: uppercase;">—</span>
-                        </div>
-                    </div>
-
-                    <div class="card top-performer-card hidden" id="top-performer-card">
-                        <div class="performer-header">
-                            <i class="fa-solid fa-trophy gold-trophy"></i>
-                            <h2>30-Day Leader</h2>
-                        </div>
-                        <div class="performer-body">
-                            <div class="performer-symbol" id="performer-symbol">-</div>
-                            <div class="performer-stats">
-                                <div>Latest Price: <span id="performer-today-price">₹0.00</span></div>
-                                <div>Old Price (30d): <span id="performer-old-price">₹0.00</span></div>
-                                <div>Net Gain: <span id="performer-gain-val" style="color:var(--success-color); font-weight:bold;">+₹0.00</span></div>
-                                <div>Gain Percentage: <span id="performer-gain-pct" class="volatility-pct">+0.00%</span></div>
-                            </div>
-                        </div>
-                    </div>
-
-                    <div class="card movement-card">
-                        <div class="movement-header">
-                            <i class="fa-solid fa-chart-line movement-icon"></i>
-                            <h2 id="gainer-card-title">Top 50 Gainers (5 Days)</h2>
-                            <div class="gainer-toggle-group">
-                                <button class="toggle-btn" id="gainer-toggle-1">1-Day</button>
-                                <button class="toggle-btn" id="gainer-toggle-2">2-Day</button>
-                                <button class="toggle-btn" id="gainer-toggle-3">3-Day</button>
-                                <button class="toggle-btn active" id="gainer-toggle-5">5-Day</button>
-                                <button class="toggle-btn" id="gainer-toggle-30">30-Day</button>
-                                <button class="toggle-btn" id="gainer-toggle-common" style="border-color: var(--success-color); color: var(--success-color);"><i class="fa-solid fa-arrows-spin"></i> Common</button>
-                            </div>
-                        </div>
-                        <p class="card-desc" id="gainer-card-desc">Companies showing the highest net positive close-to-close change over the last 5 active trading days.</p>
-                        <div class="table-wrapper movement-table-wrapper">
-                            <table id="movement-table">
-                                <thead>
-                                    <tr>
-                                        <th>Symbol</th>
-                                        <th id="gainer-table-old-price-header">Price (5d)</th>
-                                        <th>Latest Price</th>
-                                        <th>Live Price</th>
-                                        <th>Net Gain (₹)</th>
-                                        <th>Gain (%)</th>
-                                        <th style="text-align:center;">Watchlist</th>
-                                    </tr>
-                                </thead>
-                                <tbody></tbody>
-                            </table>
-                        </div>
-                    </div>
-                </div>
-            </div>
-        </section>
-        </div>
 
         <!-- Tab 2: My Portfolio Content -->
         <div id="portfolio-tab-content" class="hidden">
@@ -4367,28 +3756,27 @@
     <script src="/rf-tradingview-charts.js?v=20261221a" defer></script>
     <script src="/ai-charts-engine.js?v=20270101hol1" defer></script>
     <script src="/ai-digital-engine.js?v=20270101hol1" defer></script>
-    <script src="/master-hub-engine.js?v=20270101oe1" defer></script>
+    <script src="/master-hub-engine.js?v=20270101oe5" defer></script>
     <script src="/rf-ai-charts.js?v=20270101oe1" defer></script>
     <script src="/aio-strategy-engine.js?v=20270101hol1" defer></script>
-    <script src="/rf-all-in-one.js?v=20261230mh26" defer></script>
-    <script src="/rf-notif-hub.js?v=20270101oe1" defer></script>
+    <script src="/rf-notif-hub.js?v=20270101oe6" defer></script>
     <script src="/rf-net-health.js?v=20261214a" defer></script>
     <script src="/rf-terminal-ui.js?v=20261231mh28" defer></script>
     <script type="module" src="/rf-tanstack-grid.js"></script>
-    <script src="/rf-auth-admin.js?v=20261222f" defer></script>
-    <script src="/rf-push.js?v=20261222h" defer></script>
+    <script src="/rf-auth-admin.js?v=20270101oe6" defer></script>
+    <script src="/rf-push.js?v=20270101oe6" defer></script>
     <script src="/demo-trading-engine.js?v=20261231demo5" defer></script>
     <script src="/rf-demo-trading.js?v=20261231demo5" defer></script>
     <script src="/strike-chart-engine.js?v=20261229mh17" defer></script>
     <script src="/rf-strike-chart.js?v=20270101oe1" defer></script>
     <script src="/intraday-scalping-engine.js?v=20261229mh5" defer></script>
-    <script src="/rf-master-hub.js?v=20270101oe1" defer></script>
+    <script src="/rf-master-hub.js?v=20270101oe5" defer></script>
     <script src="/rf-intraday-engine.js?v=20261230mh26" defer></script>
     <script src="/special-equity-engine.js?v=20261228seq4" defer></script>
     <script src="/rf-special-equity.js?v=20261230mh26" defer></script>
-    <script src="/other-equities-engine.js?v=20270101oe4" defer></script>
-    <script src="/rf-other-equities.js?v=20270101oe4" defer></script>
+    <script src="/other-equities-engine.js?v=20270101oe5" defer></script>
+    <script src="/rf-other-equities.js?v=20270101oe5" defer></script>
     <script src="/rf-sidebar-badges.js?v=20270101oe1" defer></script>
-    <script src="/app.js?v=20270101oe1" defer></script>
+    <script src="/app.js?v=20270101oe6" defer></script>
 </body>
 </html>

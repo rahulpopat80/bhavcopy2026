@@ -108,3 +108,48 @@ test('Other Equities allows continuous 09:30–15:00 IST (NO Lunch Block) while 
     const satMs = Date.UTC(2027, 0, 2, 11, 0, 0) - (5.5 * 3600 * 1000);
     assert.equal(OtherEq.evaluateOtherEquitySessionWindow(satMs).allowed, false);
 });
+
+test('mergeDeduplicatedNseBseUniverse adds unique BSE-listed stocks and removes all NSE/BSE duplicates', () => {
+    const foStocks = [
+        { symbol: 'POWERINDIA', name: 'Hitachi Energy India Ltd', yahoo: 'POWERINDIA.NS', oc: 'POWERINDIA', lotSize: 25 },
+        { symbol: 'HAL', name: 'Hindustan Aeronautics Ltd', yahoo: 'HAL.NS', oc: 'HAL', lotSize: 150 }
+    ];
+    const nseEqCsv = [
+        'SYMBOL,NAME OF COMPANY,SERIES,DATE OF LISTING,PAID UP VALUE,MARKET LOT,ISIN NUMBER,FACE VALUE',
+        'POWERINDIA,Hitachi Energy India Limited,EQ,30-MAR-2020,2,1,INE07Y701011,2',
+        'HAL,Hindustan Aeronautics Limited,EQ,28-MAR-2018,5,1,INE066F01020,5',
+        'RELIANCE,Reliance Industries Limited,EQ,29-NOV-1995,10,1,INE002A01018,10',
+        'SWIGGY,Swiggy Limited,EQ,13-NOV-2024,1,1,INE00H001014,1'
+    ].join('\n');
+    const bseScripList = [
+        // Duplicate by ISIN + Symbol (must be removed)
+        { scrip_id: 'POWERINDIA', SCRIP_CD: '543187', Scrip_Name: 'Hitachi Energy India Ltd', ISIN_NUMBER: 'INE07Y701011', GROUP: 'A', Status: 'Active', Segment: 'Equity', Mktcap: '50000' },
+        // Duplicate of core 12 stock RELIANCE (must be removed)
+        { scrip_id: 'RELIANCE', SCRIP_CD: '500325', Scrip_Name: 'Reliance Industries Ltd', ISIN_NUMBER: 'INE002A01018', GROUP: 'A', Status: 'Active', Segment: 'Equity', Mktcap: '1800000' },
+        // Duplicate of NSE cash stock by ISIN even if different symbol!
+        { scrip_id: 'SWIGGYBSE', SCRIP_CD: '544285', Scrip_Name: 'Swiggy Ltd', ISIN_NUMBER: 'INE00H001014', GROUP: 'A', Status: 'Active', Segment: 'Equity', Mktcap: '90000' },
+        // Genuine BSE-only Group B active equity (must be included!)
+        { scrip_id: 'ANDHRAPET', SCRIP_CD: '500012', Scrip_Name: 'Andhra Petrochemicals Ltd', ISIN_NUMBER: 'INE714B01016', GROUP: 'X', Status: 'Active', Segment: 'Equity', Mktcap: '265' },
+        // Genuine BSE-only Group B active equity (higher mktcap should sort first!)
+        { scrip_id: 'GHVINFRA', SCRIP_CD: '505504', Scrip_Name: 'GHV Infra Projects Ltd', ISIN_NUMBER: 'INE809Q01020', GROUP: 'B', Status: 'Active', Segment: 'Equity', Mktcap: '1200' },
+        // Duplicate within BSE itself by ISIN (second row must be dropped)
+        { scrip_id: 'GHVINFRA2', SCRIP_CD: '505505', Scrip_Name: 'GHV Infra Projects Ltd', ISIN_NUMBER: 'INE809Q01020', GROUP: 'B', Status: 'Active', Segment: 'Equity', Mktcap: '1200' },
+        // Inactive row (must be ignored)
+        { scrip_id: 'DEADCO', SCRIP_CD: '599999', Scrip_Name: 'Dead Company Ltd', ISIN_NUMBER: 'INE999Z01099', GROUP: 'Z', Status: 'Delisted', Segment: 'Equity', Mktcap: '0' }
+    ];
+
+    const merged = OtherEq.mergeDeduplicatedNseBseUniverse(foStocks, nseEqCsv, bseScripList);
+    assert.equal(merged.nseCount, 2);
+    assert.equal(merged.bseUniqueCount, 2);
+    // POWERINDIA, SWIGGYBSE, GHVINFRA2 are deduped (3); RELIANCE is excluded by core-12 gate first
+    assert.equal(merged.duplicatesRemovedCount, 3);
+    assert.equal(merged.totalCount, 4);
+
+    const bseSyms = Array.from(merged.bseStocks, x => x.symbol);
+    assert.deepEqual(bseSyms, ['GHVINFRA', 'ANDHRAPET']);
+    assert.equal(merged.bseStocks[0].exchange, 'BSE');
+    assert.equal(merged.bseStocks[0].yahoo, 'GHVINFRA.BO');
+    assert.equal(merged.bseStocks[1].exchange, 'BSE');
+    assert.equal(merged.bseStocks[1].yahoo, 'ANDHRAPET.BO');
+});
+

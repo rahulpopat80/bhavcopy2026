@@ -30,9 +30,12 @@ const MasterHubEngine = loadUmdModule('master-hub-engine.js');
 
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36';
 const FO_MKTLOTS_URL = 'https://nsearchives.nseindia.com/content/fo/fo_mktlots.csv';
+const NSE_EQUITY_L_URL = 'https://nsearchives.nseindia.com/content/equities/EQUITY_L.csv';
+const BSE_SCRIP_LIST_URL = 'https://api.bseindia.com/BseIndiaAPI/api/ListofScripData/w?Group=&Scripcode=&industry=&segment=Equity&status=Active';
 const UNIVERSE_TTL_MS = 6 * 60 * 60 * 1000; // 6 hours
 const SCAN_INTERVAL_MS = 5000;              // Auto-sweep every 5 seconds
-const CONCURRENCY = 25;                     // ~210 stocks in ~2.5-3.5 seconds!
+const CONCURRENCY = 25;                     // ~210 NSE F&O stocks in ~1.4-2.5s!
+const BSE_BATCH_PER_TICK = 25;              // Rolling slice of deduplicated BSE-only stocks each 5s tick
 const MIN_PROBABILITY = 85;
 const MIN_TARGET_POINTS = OtherEqEngine.MIN_TARGET_POINTS || 30;
 const FETCH_TIMEOUT_MS = 3500;
@@ -40,6 +43,12 @@ const OC_CACHE_TTL_MS = 10000;
 
 const scannerState = {
     universe: [...OtherEqEngine.OTHER_EQUITIES_UNIVERSE],
+    nseStocks: [...OtherEqEngine.OTHER_EQUITIES_UNIVERSE],
+    bseStocks: [],
+    nseCount: OtherEqEngine.OTHER_EQUITIES_UNIVERSE.length,
+    bseUniqueCount: 0,
+    duplicatesRemovedCount: 0,
+    bseCursor: 0,
     universeSource: 'fallback',
     universeUpdatedAt: 0,
     universeLoading: null,
@@ -48,6 +57,7 @@ const scannerState = {
     lastScanAt: 0,
     lastScanDurationMs: 0,
     scannedCount: 0,
+    bseBatchScanned: 0,
     alignedWaitingCount: 0,
     signals: new Map(), // key -> normalized signal object (current IST day)
     lastDateKey: '',
@@ -75,7 +85,7 @@ async function fetchTextTimeout(url, timeoutMs = FETCH_TIMEOUT_MS) {
     }
 }
 
-async function fetchJsonTimeout(url, timeoutMs = FETCH_TIMEOUT_MS) {
+async function fetchJsonTimeout(url, timeoutMs = FETCH_TIMEOUT_MS, extraHeaders = {}) {
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), timeoutMs);
     try {
@@ -83,7 +93,8 @@ async function fetchJsonTimeout(url, timeoutMs = FETCH_TIMEOUT_MS) {
             signal: ctrl.signal,
             headers: {
                 'User-Agent': UA,
-                'Accept': 'application/json'
+                'Accept': 'application/json, text/plain, */*',
+                ...extraHeaders
             }
         });
         if (!res.ok) return null;
@@ -103,15 +114,30 @@ async function refreshUniverse(force = false) {
     if (scannerState.universeLoading) return scannerState.universeLoading;
     scannerState.universeLoading = (async () => {
         try {
-            const csv = await fetchTextTimeout(FO_MKTLOTS_URL, 7000);
-            if (csv) {
-                const parsed = OtherEqEngine.parseFoMktLotsCsv(csv);
-                if (parsed.length >= 100) {
-                    scannerState.universe = parsed;
-                    scannerState.universeSource = 'nse-fo-mktlots-live';
-                    scannerState.universeUpdatedAt = Date.now();
-                    return scannerState.universe;
-                }
+            const [foCsv, nseEqCsv, bseJson] = await Promise.all([
+                fetchTextTimeout(FO_MKTLOTS_URL, 7000),
+                fetchTextTimeout(NSE_EQUITY_L_URL, 8000),
+                fetchJsonTimeout(BSE_SCRIP_LIST_URL, 10000, {
+                    'Referer': 'https://www.bseindia.com/',
+                    'Origin': 'https://www.bseindia.com'
+                })
+            ]);
+            const parsedFo = foCsv ? OtherEqEngine.parseFoMktLotsCsv(foCsv) : [];
+            const foBase = parsedFo.length >= 100 ? parsedFo : scannerState.nseStocks;
+            const bseList = Array.isArray(bseJson) ? bseJson : [];
+            const merged = OtherEqEngine.mergeDeduplicatedNseBseUniverse(foBase, nseEqCsv || '', bseList);
+            if (merged.nseCount >= 40) {
+                scannerState.nseStocks = merged.nseStocks;
+                scannerState.bseStocks = merged.bseStocks;
+                scannerState.universe = merged.allStocks;
+                scannerState.nseCount = merged.nseCount;
+                scannerState.bseUniqueCount = merged.bseUniqueCount;
+                scannerState.duplicatesRemovedCount = merged.duplicatesRemovedCount;
+                scannerState.universeSource = bseList.length > 0
+                    ? 'nse-fo+bse-deduped-live'
+                    : (parsedFo.length >= 100 ? 'nse-fo-mktlots-live' : 'fallback');
+                scannerState.universeUpdatedAt = Date.now();
+                return scannerState.universe;
             }
         } catch (err) {
             scannerState.lastError = String(err?.message || err);
@@ -250,6 +276,8 @@ async function evaluateOneStock(stock, nowMs, { requireSessionOpen = true } = {}
     const rawSig = {
         id: `oe_${stock.symbol}_${side}_${contract.strike}_${contract.expiryTag}_${ist.dateKey}`,
         symbol: stock.symbol,
+        exchange: stock.exchange || 'NSE',
+        isin: stock.isin || '',
         segment: 'OTHER_EQUITY',
         module: 'OTHER EQUITIES',
         moduleLabel: 'OTHER EQUITIES',
@@ -311,10 +339,25 @@ async function runFullScan({ force = false } = {}) {
     const t0 = Date.now();
     let scannedCount = 0;
     let alignedWaitingCount = 0;
+    let bseBatchScanned = 0;
     try {
-        const universe = scannerState.universe;
-        for (let i = 0; i < universe.length; i += CONCURRENCY) {
-            const batch = universe.slice(i, i + CONCURRENCY);
+        // Sweep ALL live non-core NSE F&O stocks every 5s + a rolling batch of deduplicated BSE-only stocks
+        const bsePool = scannerState.bseStocks;
+        let bseSlice = [];
+        if (bsePool.length > 0) {
+            const start = scannerState.bseCursor % bsePool.length;
+            const end = start + BSE_BATCH_PER_TICK;
+            if (end <= bsePool.length) {
+                bseSlice = bsePool.slice(start, end);
+            } else {
+                bseSlice = [...bsePool.slice(start), ...bsePool.slice(0, end - bsePool.length)];
+            }
+            scannerState.bseCursor = (start + bseSlice.length) % bsePool.length;
+            bseBatchScanned = bseSlice.length;
+        }
+        const sweepList = [...scannerState.nseStocks, ...bseSlice];
+        for (let i = 0; i < sweepList.length; i += CONCURRENCY) {
+            const batch = sweepList.slice(i, i + CONCURRENCY);
             const results = await Promise.all(
                 batch.map(st => evaluateOneStock(st, nowMs, { requireSessionOpen: true }).catch(() => ({ evaluated: false, signal: null, alignedWaiting: false })))
             );
@@ -322,7 +365,9 @@ async function runFullScan({ force = false } = {}) {
                 if (r.evaluated) scannedCount += 1;
                 if (r.alignedWaiting) alignedWaitingCount += 1;
                 if (r.signal) {
-                    const key = `${r.signal.symbol}|${r.signal.optionType}|${r.signal.expiryTag}|${r.signal.dateKey}`;
+                    // Deduplicate emitted signals across NSE & BSE by ISIN/symbol + side + expiry + date
+                    const uniqId = r.signal.isin || r.signal.symbol;
+                    const key = `${uniqId}|${r.signal.optionType}|${r.signal.expiryTag}|${r.signal.dateKey}`;
                     if (!scannerState.signals.has(key)) {
                         scannerState.signals.set(key, r.signal);
                     }
@@ -330,6 +375,7 @@ async function runFullScan({ force = false } = {}) {
             }
         }
         scannerState.scannedCount = scannedCount;
+        scannerState.bseBatchScanned = bseBatchScanned;
         scannerState.alignedWaitingCount = alignedWaitingCount;
         scannerState.lastScanAt = Date.now();
         scannerState.lastScanDurationMs = scannerState.lastScanAt - t0;
@@ -348,6 +394,10 @@ function buildPayload(extra = {}) {
     return {
         ok: true,
         universeCount: scannerState.universe.length,
+        nseCount: scannerState.nseCount,
+        bseUniqueCount: scannerState.bseUniqueCount,
+        duplicatesRemovedCount: scannerState.duplicatesRemovedCount,
+        bseBatchScanned: scannerState.bseBatchScanned,
         universeSource: scannerState.universeSource,
         scannedCount: scannerState.scannedCount,
         alignedWaitingCount: scannerState.alignedWaitingCount,

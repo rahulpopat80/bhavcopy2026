@@ -600,3 +600,66 @@ test('confirmed TGT_2_HIT permanently freezes liveLtp, pnl, and changePct at hit
     assert.equal(deduped[0].ltpFrozen, true);
 });
 
+test('corrupt outlier frozen TGT_2_HIT (BHARTIARTL CE 1980 ₹564.72) unlocks and heals to true live OC ₹34.10', () => {
+    const corruptRaw = {
+        id: 'bh_corrupt_564',
+        symbol: 'BHARTIARTL',
+        segment: 'EQUITY',
+        optionType: 'CE',
+        expiryTag: '25JAN2027',
+        strike: '1980',
+        lotSize: 475,
+        entry: 32.10,
+        liveLtp: 564.72,
+        frozenLtp: 564.72,
+        ltpFrozen: true,
+        target1: 81.80,
+        target2: 94.69,
+        sl: 27.00,
+        status: 'TGT_2_HIT',
+        resultText: 'TGT 2 HIT',
+        chancePct: 88,
+        isLiveOcLtp: true,
+        optOutcomeConfirmed: true
+    };
+    assert.equal(Engine.isCorruptFrozenPrice(corruptRaw), true);
+    assert.equal(Engine.isCorruptFrozenPrice(corruptRaw, 34.10), true);
+
+    const norm = Engine.normalizeMasterSignal(corruptRaw);
+    assert.equal(norm.optOutcomeConfirmed, false);
+    assert.equal(norm.ltpFrozen, false);
+    assert.equal(norm.frozenLtp, 0);
+    assert.equal(norm.isLiveOcLtp, false);
+    assert.equal(Engine.isLtpFrozen(norm), false);
+
+    const healed = Engine.reconcileMasterStatus(corruptRaw, 34.10, { fromLiveOc: true });
+    assert.equal(healed.liveLtp, 34.10);
+    assert.equal(healed.status, 'OPEN');
+    assert.equal(healed.resultText, 'OPEN');
+    assert.equal(healed.ltpFrozen, false);
+    assert.equal(healed.frozenLtp, 0);
+    assert.equal(healed.optOutcomeConfirmed, false);
+    assert.equal(healed.isLiveOcLtp, true);
+    assert.equal(healed.pnl, 950);
+
+    // Genuine TGT_2_HIT near target2 must NOT be flagged corrupt and must stay permanently frozen
+    const genuine = {
+        entry: 95.00,
+        target1: 120.00,
+        target2: 142.50,
+        sl: 80.00,
+        status: 'TGT_2_HIT',
+        optOutcomeConfirmed: true,
+        ltpFrozen: true,
+        frozenLtp: 142.50,
+        liveLtp: 142.50
+    };
+    assert.equal(Engine.isCorruptFrozenPrice(genuine), false);
+    assert.equal(Engine.isCorruptFrozenPrice(genuine, 72.10), false);
+    const kept = Engine.reconcileMasterStatus(genuine, 72.10, { fromLiveOc: true });
+    assert.equal(kept.liveLtp, 142.50);
+    assert.equal(kept.status, 'TGT_2_HIT');
+    assert.equal(kept.ltpFrozen, true);
+});
+
+

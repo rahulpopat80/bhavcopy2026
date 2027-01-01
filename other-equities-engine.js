@@ -195,6 +195,130 @@
         return { allowed: false, code: 'AFTER_CLOSE', label: 'Closed (After 03:00 PM IST)', istTime, minutesOfDay };
     }
 
+    function normalizeCompanyName(raw) {
+        return String(raw || '')
+            .toUpperCase()
+            .replace(/-\$|\$/g, '')
+            .replace(/\b(LIMITED|LTD|PRIVATE|PVT|INDIA|HOLDINGS|HOLDING|CORP|CORPORATION|INDUSTRIES|INDS|ENTERPRISES|INC|PLC|CO|COMPANY)\b\.?/g, ' ')
+            .replace(/[^A-Z0-9]+/g, ' ')
+            .trim()
+            .replace(/\s+/g, ' ');
+    }
+
+    function parseNseEquityCsv(csvText) {
+        const symbols = new Set();
+        const isins = new Set();
+        const names = new Set();
+        if (!csvText || typeof csvText !== 'string') return { symbols, isins, names };
+        const lines = csvText.split(/\r?\n/);
+        for (let i = 1; i < lines.length; i++) {
+            const line = lines[i].trim();
+            if (!line) continue;
+            const cols = line.split(',').map(c => c.trim());
+            const sym = normalizeSymbol(cols[0]);
+            const rawName = cols[1] || '';
+            const isin = String(cols[6] || '').trim().toUpperCase();
+            if (sym) symbols.add(sym);
+            if (/^IN[EF][A-Z0-9]{9}$/.test(isin)) isins.add(isin);
+            const normName = normalizeCompanyName(rawName);
+            if (normName && normName.length >= 4) names.add(normName);
+        }
+        return { symbols, isins, names };
+    }
+
+    function mergeDeduplicatedNseBseUniverse(foStocks, nseEqCsv, bseScripList) {
+        const nseIdx = parseNseEquityCsv(nseEqCsv);
+        const nseStocks = [];
+        const seenSyms = new Set(nseIdx.symbols);
+        const seenIsins = new Set(nseIdx.isins);
+        const seenNames = new Set(nseIdx.names);
+        const addedNseSyms = new Set();
+
+        const baseFo = Array.isArray(foStocks) ? foStocks : [];
+        for (const st of baseFo) {
+            const sym = normalizeSymbol(st && st.symbol);
+            if (!sym || !isOtherEquitySymbol(sym) || addedNseSyms.has(sym)) continue;
+            addedNseSyms.add(sym);
+            seenSyms.add(sym);
+            const nName = normalizeCompanyName(st.name);
+            if (nName && nName.length >= 4) seenNames.add(nName);
+            nseStocks.push({
+                ...st,
+                symbol: sym,
+                exchange: 'NSE',
+                yahoo: st.yahoo || `${sym}.NS`,
+                oc: st.oc || sym
+            });
+        }
+
+        // Also seed core 12 names/symbols so BSE can never re-introduce a core Special Equity stock
+        for (const coreSym of CORE_SPECIAL_EQUITY_SYMBOLS) {
+            seenSyms.add(coreSym);
+        }
+
+        const bseStocks = [];
+        let duplicatesRemovedCount = 0;
+        const rawBse = Array.isArray(bseScripList) ? bseScripList : [];
+        for (const row of rawBse) {
+            if (!row || typeof row !== 'object') continue;
+            const status = String(row.Status || row.status || 'Active').trim().toUpperCase();
+            if (status && status !== 'ACTIVE') continue;
+            const seg = String(row.Segment || row.segment || 'Equity').trim().toUpperCase();
+            if (seg && seg !== 'EQUITY') continue;
+            const sym = normalizeSymbol(row.scrip_id || row.symbol);
+            if (!sym || !isOtherEquitySymbol(sym)) continue;
+
+            const isin = String(row.ISIN_NUMBER || row.isin || '').trim().toUpperCase();
+            const rawName = String(row.Scrip_Name || row.Issuer_Name || row.name || sym).trim();
+            const normName = normalizeCompanyName(rawName);
+            const validIsin = /^IN[EF][A-Z0-9]{9}$/.test(isin);
+
+            // Strict 3-layer deduplication: ISIN (primary) -> Symbol -> Normalized Company Name
+            if ((validIsin && seenIsins.has(isin)) || seenSyms.has(sym) || (normName && normName.length >= 6 && seenNames.has(normName))) {
+                duplicatesRemovedCount += 1;
+                continue;
+            }
+            if (validIsin) seenIsins.add(isin);
+            seenSyms.add(sym);
+            if (normName && normName.length >= 6) seenNames.add(normName);
+
+            const mktcap = Number(row.Mktcap) || 0;
+            const group = String(row.GROUP || row.group || '').trim().toUpperCase();
+            bseStocks.push({
+                symbol: sym,
+                name: rawName,
+                isin: validIsin ? isin : '',
+                scripCode: String(row.SCRIP_CD || '').trim(),
+                group,
+                mktcap,
+                exchange: 'BSE',
+                yahoo: `${sym}.BO`,
+                oc: sym,
+                defaultLot: 1,
+                lotSize: 1,
+                strikeStep: 50
+            });
+        }
+
+        // Prioritize BSE Group A/B and higher market cap stocks for faster rolling sweep coverage
+        bseStocks.sort((a, b) => {
+            const rankGrp = (g) => (g === 'A' ? 0 : (g === 'B' ? 1 : 2));
+            const gd = rankGrp(a.group) - rankGrp(b.group);
+            if (gd !== 0) return gd;
+            return (b.mktcap || 0) - (a.mktcap || 0);
+        });
+
+        return {
+            nseCount: nseStocks.length,
+            bseUniqueCount: bseStocks.length,
+            duplicatesRemovedCount,
+            totalCount: nseStocks.length + bseStocks.length,
+            nseStocks,
+            bseStocks,
+            allStocks: [...nseStocks, ...bseStocks]
+        };
+    }
+
     function tagOtherEquitySignal(sig) {
         if (!sig || typeof sig !== 'object') return null;
         const sym = normalizeSymbol(sig.symbol || sig.script);
@@ -214,10 +338,13 @@
         OTHER_EQUITIES_UNIVERSE,
         UNIVERSE_MAP,
         normalizeSymbol,
+        normalizeCompanyName,
         isCoreSpecialEquity,
         isOtherEquitySymbol,
         buildStockDescriptor,
         parseFoMktLotsCsv,
+        parseNseEquityCsv,
+        mergeDeduplicatedNseBseUniverse,
         passesOtherEquityTargetRule,
         evaluateOtherEquitySessionWindow,
         tagOtherEquitySignal

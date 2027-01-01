@@ -1002,8 +1002,8 @@
             adminReturnBtn.dataset.wired = '1';
             adminReturnBtn.addEventListener('click', () => {
                 leaveAdminUrlIfActive();
-                const overviewBtn = document.getElementById('tab-overview');
-                if (overviewBtn) overviewBtn.click();
+                const homeBtn = document.getElementById('tab-master-hub') || document.getElementById('tab-notification-msg');
+                if (homeBtn) homeBtn.click();
             });
         }
 
@@ -1126,8 +1126,8 @@
             adminBackTerminalBtn.dataset.wired = '1';
             adminBackTerminalBtn.addEventListener('click', () => {
                 leaveAdminUrlIfActive();
-                const overviewBtn = document.getElementById('tab-overview');
-                if (overviewBtn) overviewBtn.click();
+                const homeBtn = document.getElementById('tab-master-hub') || document.getElementById('tab-notification-msg');
+                if (homeBtn) homeBtn.click();
             });
         }
 
@@ -1162,8 +1162,8 @@
             if (window.location.pathname === '/admin') {
                 openAdminRoute(false);
             } else {
-                const overviewBtn = document.getElementById('tab-overview');
-                if (overviewBtn) overviewBtn.click();
+                const homeBtn = document.getElementById('tab-master-hub') || document.getElementById('tab-notification-msg');
+                if (homeBtn) homeBtn.click();
             }
         });
     }

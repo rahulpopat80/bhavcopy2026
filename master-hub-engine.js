@@ -396,13 +396,29 @@
         return st === 'TGT_2_HIT' || st === 'SL_HIT' || st === 'AUTO_SQ_OFF';
     }
 
+    function isCorruptFrozenPrice(sig, candidateLiveOcLtp = 0) {
+        if (!sig || typeof sig !== 'object') return false;
+        const entry = parseNum(sig.entry);
+        const t2 = parseNum(sig.target2 || sig.t2);
+        const px = parseNum(sig.frozenLtp || sig.settledLtp || sig.liveLtp || sig.ltp);
+        if (!(px > 0) || !(entry > 0)) return false;
+        // Extreme outlier relative to trade plan (e.g. BHARTIARTL 1980 CE: entry 32.10, T2 94.69, corrupt 564.72)
+        if (t2 > 0 && px > Math.max(t2 * 2.2, entry * 3.5)) return true;
+        // If a real live exact-strike Option Chain quote directly contradicts an inflated TGT_2_HIT frozen price
+        const oc = parseNum(candidateLiveOcLtp);
+        if (oc > 0 && t2 > 0 && px > t2 * 1.6 && oc < t2 * 0.9) return true;
+        return false;
+    }
+
     function isLtpFrozen(sig) {
         if (!sig) return false;
         const st = normalizeStatus(sig.status, sig.resultText);
         if (st !== 'TGT_2_HIT') return false;
         if (!sig.optOutcomeConfirmed) return false;
         const fpx = parseNum(sig.frozenLtp || sig.settledLtp || sig.liveLtp);
-        return fpx > 0;
+        if (!(fpx > 0)) return false;
+        if (isCorruptFrozenPrice(sig)) return false;
+        return true;
     }
 
     function isOtherEquitySignal(record) {
@@ -495,15 +511,16 @@
         if (!(entry > 0)) return null;
         const liveLtpRaw = parseNum(raw.liveLtp || raw.ltp || entry);
         const rawStatus = normalizeStatus(raw.status, raw.resultText || raw.result);
-        const optConfirmed = Boolean(raw.optOutcomeConfirmed);
-        const frozenRaw = parseNum(raw.frozenLtp || raw.settledLtp);
-        const isFrozen = rawStatus === 'TGT_2_HIT' && optConfirmed && (frozenRaw > 0 || liveLtpRaw > 0);
-        const frozenLtp = isFrozen ? round2(frozenRaw > 0 ? frozenRaw : liveLtpRaw) : 0;
-        const liveLtp = isFrozen ? frozenLtp : (liveLtpRaw > 0 ? round2(liveLtpRaw) : entry);
-        const lotSize = Math.max(1, Math.round(parseNum(raw.lotSize || raw.lot) || 1));
         const target1 = round2(parseNum(raw.target1 || raw.t1));
         const target2 = round2(parseNum(raw.target2 || raw.t2));
         const sl = round2(parseNum(raw.sl || raw.stopLoss));
+        const frozenRaw = parseNum(raw.frozenLtp || raw.settledLtp);
+        const corruptFrozen = rawStatus === 'TGT_2_HIT' && isCorruptFrozenPrice({ entry, target2, frozenLtp: frozenRaw || liveLtpRaw, liveLtp: liveLtpRaw });
+        const optConfirmed = corruptFrozen ? false : Boolean(raw.optOutcomeConfirmed);
+        const isFrozen = !corruptFrozen && rawStatus === 'TGT_2_HIT' && optConfirmed && (frozenRaw > 0 || liveLtpRaw > 0);
+        const frozenLtp = isFrozen ? round2(frozenRaw > 0 ? frozenRaw : liveLtpRaw) : 0;
+        const liveLtp = isFrozen ? frozenLtp : (liveLtpRaw > 0 ? round2(liveLtpRaw) : entry);
+        const lotSize = Math.max(1, Math.round(parseNum(raw.lotSize || raw.lot) || 1));
         const chancePct = round2(parseNum(raw.chancePct ?? raw.probability ?? raw.confidence ?? 0));
         const status = rawStatus;
         const tsRaw = Number(raw.timestampMs || raw.createdMs || raw.updatedAt || 0);
@@ -552,7 +569,7 @@
             resultText: statusToResultText(status, liveLtp, raw.resultText || raw.result),
             changePct: calc.changePct,
             chancePct,
-            isLiveOcLtp: Boolean(raw.isLiveOcLtp),
+            isLiveOcLtp: corruptFrozen ? false : Boolean(raw.isLiveOcLtp),
             optOutcomeConfirmed: optConfirmed,
             settledAtMs: Number(raw.settledAtMs || (status === 'TGT_2_HIT' || status === 'SL_HIT' || status === 'AUTO_SQ_OFF' ? timestampMs : 0)) || 0,
             newUntilMs: Number(raw.newUntilMs || 0) || 0
@@ -574,8 +591,8 @@
         let frozenLtp = parseNum(sig.frozenLtp || sig.settledLtp);
         const isLiveOcLtp = fromLiveOc ? true : Boolean(sig.isLiveOcLtp);
 
-        // Once Target-2 is genuinely hit & confirmed, FREEZE LTP permanently at the hit price!
-        if (status === 'TGT_2_HIT' && optOutcomeConfirmed) {
+        // Once Target-2 is genuinely hit & confirmed (and NOT a corrupt outlier), FREEZE LTP permanently at the hit price!
+        if (status === 'TGT_2_HIT' && optOutcomeConfirmed && !isCorruptFrozenPrice(sig, fromLiveOc ? ltp : 0)) {
             const lockedPx = round2(frozenLtp > 0 ? frozenLtp : (parseNum(sig.liveLtp) > 0 ? parseNum(sig.liveLtp) : (t2 > 0 ? t2 : ltp)));
             const nextExpiryTag = resolvedExpiryTag && resolvedExpiryTag !== '--' ? resolvedExpiryTag : sig.expiryTag;
             const nextExpiryIso = expiryTagToIso(nextExpiryTag) || sig.expiry || '';
@@ -599,6 +616,11 @@
                 changePct: calcLocked.changePct,
                 settledAtMs: settledAtMs || Date.now()
             };
+        }
+        // Break any corrupt outlier TGT_2_HIT freeze so real exact Option Chain quote heals it immediately!
+        if (status === 'TGT_2_HIT' && isCorruptFrozenPrice(sig, fromLiveOc ? ltp : 0)) {
+            optOutcomeConfirmed = false;
+            frozenLtp = 0;
         }
 
         if (status === 'AUTO_SQ_OFF') {
@@ -962,6 +984,7 @@
         normalizeStatus,
         statusToResultText,
         isContractOver,
+        isCorruptFrozenPrice,
         isLtpFrozen,
         isOtherEquitySignal,
         statusRank,

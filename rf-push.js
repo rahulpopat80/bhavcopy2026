@@ -201,13 +201,8 @@
 
     function handleDeepLinkData(data) {
         if (!data || typeof data !== 'object') return;
-        const tabId = String(data.tabId || '').toLowerCase();
-        const aioTabBtn = document.getElementById('tab-all-in-one');
-        if (aioTabBtn) aioTabBtn.click();
-        if (window.RahulAllInOneTerminal && typeof window.RahulAllInOneTerminal.switchTab === 'function') {
-            const validTab = ['mcx', 'index', 'nse', 'log'].includes(tabId) ? tabId : 'log';
-            window.RahulAllInOneTerminal.switchTab(validTab);
-        }
+        const tabBtn = document.getElementById('tab-master-hub') || document.getElementById('tab-notification-msg');
+        if (tabBtn) tabBtn.click();
     }
 
     function applyInitialDeepLinkFromUrl() {

@@ -8,6 +8,7 @@
     const PINNED_KEY = 'rf_notif_pinned_keys_v1';
     const LOCKED_RECORDS_KEY = 'rf_notif_locked_records_v1';
     const SEEN_KEY = 'rf_notif_seen_v1';
+    const MIDNIGHT_RESET_KEY = 'rf_notif_last_reset_date_v1';
     const LIFETIME_SCHEMA_VERSION = 2;
     const MAX_ACTIVE_ROWS = 400;
     const MAX_ARCHIVE_ROWS = 800;
@@ -88,7 +89,10 @@
         explicitUnseenIds: new Set(),
         explicitUnseenSeKeys: new Set(),
         seenTs: Object.create(null),
-        unseenTs: Object.create(null)
+        unseenTs: Object.create(null),
+        lastResetDateKey: '',
+        lastResetAtMs: 0,
+        midnightTimer: null
     };
 
     let __rfBeepAudioCtx = null;
@@ -264,6 +268,98 @@
         const mm = String(parts.minute || '00').padStart(2, '0');
         const ap = String(parts.dayPeriod || 'AM').toUpperCase();
         return { isoDate, dateLabel, time12: `${hh}:${mm} ${ap}`, ms: d.getTime() };
+    }
+
+    function getLastResetDateKey() {
+        if (state.lastResetDateKey) return state.lastResetDateKey;
+        try {
+            const v = localStorage.getItem(MIDNIGHT_RESET_KEY) || '';
+            if (v) state.lastResetDateKey = v;
+            return v;
+        } catch (_) {
+            return '';
+        }
+    }
+
+    function msUntilNextIstMidnight(nowMs = Date.now()) {
+        const IST_OFFSET_MS = 5.5 * 3600 * 1000;
+        const istNow = new Date(Number(nowMs) + IST_OFFSET_MS);
+        const nextIstMidnightUtcMs = Date.UTC(
+            istNow.getUTCFullYear(),
+            istNow.getUTCMonth(),
+            istNow.getUTCDate() + 1,
+            0, 0, 2, 0
+        ) - IST_OFFSET_MS;
+        return Math.max(5000, nextIstMidnightUtcMs - Number(nowMs));
+    }
+
+    function isBeforeMidnightReset(rec) {
+        const resetKey = getLastResetDateKey();
+        if (!resetKey || !rec || typeof rec !== 'object') return false;
+        const ts = Number(rec.createdMs || rec.timestampMs || rec.eventMs || 0);
+        if (ts > 0) {
+            const recDate = getIstNowParts(ts).isoDate;
+            if (recDate && recDate < resetKey) return true;
+        }
+        return false;
+    }
+
+    function clearAllNotifStateForMidnight(todayKey, nowMs = Date.now()) {
+        state.entries = [];
+        state.archive = [];
+        state.notifEvents = [];
+        state.selectedIds.clear();
+        state.selectedEventKeys.clear();
+        state.deletedIds.clear();
+        state.deletedSeKeys.clear();
+        state.pinnedIds.clear();
+        state.pinnedSeKeys.clear();
+        state.lockedRecordsMap.clear();
+        state.lockedTs = Object.create(null);
+        state.unlockedTs = Object.create(null);
+        state.seenIds.clear();
+        state.seenSeKeys.clear();
+        state.explicitUnseenIds.clear();
+        state.explicitUnseenSeKeys.clear();
+        state.seenTs = Object.create(null);
+        state.unseenTs = Object.create(null);
+        state.rowDomMap.clear();
+        state.eventRowDomMap.clear();
+        state.lastResetDateKey = todayKey;
+        state.lastResetAtMs = nowMs;
+        try { localStorage.setItem(MIDNIGHT_RESET_KEY, todayKey); } catch (_) {}
+    }
+
+    function runDailyMidnightReset({ force = false, nowMs = Date.now(), skipSave = false } = {}) {
+        const todayKey = getIstNowParts(nowMs).isoDate;
+        const lastKey = getLastResetDateKey();
+        // First time deploying this feature: seed today's IST date so it triggers cleanly at tonight's 12:00 AM IST
+        if (!force && !lastKey) {
+            state.lastResetDateKey = todayKey;
+            try { localStorage.setItem(MIDNIGHT_RESET_KEY, todayKey); } catch (_) {}
+            return false;
+        }
+        if (!force && lastKey >= todayKey) return false;
+        clearAllNotifStateForMidnight(todayKey, nowMs);
+        if (!skipSave) {
+            try { savePersisted(false); } catch (_) {}
+            try { renderTable(); } catch (_) {}
+            try { refreshCrossTabViewsAfterSeen(); } catch (_) {}
+        }
+        return true;
+    }
+
+    function scheduleNextMidnightReset() {
+        if (state.midnightTimer) {
+            clearTimeout(state.midnightTimer);
+            state.midnightTimer = null;
+        }
+        const delayMs = msUntilNextIstMidnight(Date.now());
+        state.midnightTimer = setTimeout(() => {
+            state.midnightTimer = null;
+            runDailyMidnightReset({ nowMs: Date.now() });
+            scheduleNextMidnightReset();
+        }, delayMs);
     }
 
     function formatAgeSuffix(createdMs, nowMs = Date.now()) {
@@ -1237,8 +1333,18 @@
         const t2 = Number(rec.target2) || 0;
         const sl = Number(rec.sl) || 0;
 
-        // Permanently freeze LTP once Target-2 is genuinely hit & confirmed
-        if (rec.status === 'TGT_2_HIT' && rec.optOutcomeConfirmed && (Number(rec.frozenLtp) > 0 || ltp > 0)) {
+        const isCorruptOutlier = (candOc = 0) => {
+            const mh = global.MasterHubEngine;
+            if (mh && typeof mh.isCorruptFrozenPrice === 'function') return mh.isCorruptFrozenPrice(rec, candOc);
+            const px = Number(rec.frozenLtp) > 0 ? Number(rec.frozenLtp) : ltp;
+            if (!(px > 0) || !(t2 > 0)) return false;
+            if (px > Math.max(t2 * 2.2, entry > 0 ? entry * 3.5 : 0)) return true;
+            if (candOc > 0 && px > t2 * 1.6 && candOc < t2 * 0.9) return true;
+            return false;
+        };
+
+        // Permanently freeze LTP once Target-2 is genuinely hit & confirmed (unless corrupt outlier!)
+        if (rec.status === 'TGT_2_HIT' && rec.optOutcomeConfirmed && (Number(rec.frozenLtp) > 0 || ltp > 0) && !isCorruptOutlier(fromLiveOptionFeed ? ltp : 0)) {
             const lockedPx = Number(rec.frozenLtp) > 0 ? Number(rec.frozenLtp) : ltp;
             rec.frozenLtp = lockedPx;
             rec.liveLtp = lockedPx;
@@ -1246,6 +1352,16 @@
             rec.resultText = statusDisplayText('TGT_2_HIT', lockedPx, rec.resultText);
             rec.chancePct = 100;
             return rec;
+        }
+        // Unlock corrupt outlier TGT_2_HIT so live Option Chain quote heals it immediately
+        if (rec.status === 'TGT_2_HIT' && isCorruptOutlier(fromLiveOptionFeed ? ltp : 0)) {
+            rec.optOutcomeConfirmed = false;
+            rec.ltpFrozen = false;
+            rec.frozenLtp = 0;
+            if (fromLiveOptionFeed && ltp > 0) {
+                rec.optPeakLtp = ltp;
+                rec.optTroughLtp = ltp;
+            }
         }
 
         if (fromLiveOptionFeed && ltp > 0) {
@@ -1731,8 +1847,20 @@
             }
         }
 
-        enforceContractOverTransitions();
-        purgeExpiredRecords(Date.now());
+        // Daily 12:00 AM IST auto-delete check on startup / reload
+        if (runDailyMidnightReset({ skipSave: true })) {
+            try {
+                safeSetStorageJson(STORE_KEY, { entries: [], archive: [] });
+                safeSetStorageJson(NOTIF_EVENTS_KEY, []);
+                safeSetStorageJson(DELETED_KEY, { ids: [], seKeys: [] });
+                safeSetStorageJson(PINNED_KEY, { ids: [], seKeys: [] });
+                safeSetStorageJson(LOCKED_RECORDS_KEY, {});
+                safeSetStorageJson(SEEN_KEY, { ids: [], seKeys: [] });
+            } catch (_) {}
+        } else {
+            enforceContractOverTransitions();
+            purgeExpiredRecords(Date.now());
+        }
 
         let loadedSchemaV = 0;
         try {
@@ -1814,6 +1942,8 @@
             unlockedTs: state.unlockedTs,
             deletedIds: Array.from(state.deletedIds).slice(-2000),
             deletedSeKeys: Array.from(state.deletedSeKeys).slice(-2000),
+            lastResetDateKey: getLastResetDateKey(),
+            lastResetAtMs: Number(state.lastResetAtMs) || 0,
             updatedAt: Date.now()
         };
     }
@@ -1821,6 +1951,16 @@
     function applyDurableSnapshot(snap) {
         if (!snap || typeof snap !== 'object') return false;
         let changed = false;
+
+        const remoteResetKey = typeof snap.lastResetDateKey === 'string' ? snap.lastResetDateKey.trim() : '';
+        if (remoteResetKey && remoteResetKey > getLastResetDateKey()) {
+            clearAllNotifStateForMidnight(remoteResetKey, Number(snap.lastResetAtMs) || Date.now());
+            return true;
+        }
+        // Ignore stale snapshots captured before the latest midnight IST reset
+        if (getLastResetDateKey() && remoteResetKey && remoteResetKey < getLastResetDateKey()) {
+            return false;
+        }
 
         if (Array.isArray(snap.deletedIds)) {
             snap.deletedIds.filter(Boolean).map(String).forEach(k => {
@@ -2549,7 +2689,8 @@
                 ledgerRawFingerprints.set(k, rawAid);
                 const list = JSON.parse(rawAid);
                 if (Array.isArray(list) && list.length > 0) {
-                    if (ingestAidLedgerArray(list, { skipRender: true })) {
+                    const freshList = list.filter(item => !isBeforeMidnightReset(item));
+                    if (freshList.length > 0 && ingestAidLedgerArray(freshList, { skipRender: true })) {
                         anyMutated = true;
                     }
                     if (__lastIngestAnyNew) {
@@ -2559,79 +2700,7 @@
             }
         } catch (_) {}
 
-        // 2. Sync All-in-One Terminal Master Signal Log (date-keyed object map rf_aio_locked_signals_v6_YYYY-MM-DD)
-        try {
-            const aioItems = [];
-            const seenAioKeys = new Set();
-            for (let i = 0; i < localStorage.length; i++) {
-                const k = localStorage.key(i);
-                if (!k) continue;
-                if (k.startsWith('rf_aio_locked_signals_v6_') || k === 'rf_aio_master_signal_log_v1' || k === 'rf_aio_signal_log_v1') {
-                    seenAioKeys.add(k);
-                    const rawAio = localStorage.getItem(k);
-                    if (!rawAio) continue;
-                    if (!force && ledgerRawFingerprints.get(k) === rawAio) continue;
-                    ledgerRawFingerprints.set(k, rawAio);
-                    const parsed = JSON.parse(rawAio);
-                    if (Array.isArray(parsed)) {
-                        aioItems.push(...parsed);
-                    } else if (parsed && typeof parsed === 'object') {
-                        aioItems.push(...Object.values(parsed));
-                    }
-                }
-            }
-            for (const item of aioItems.slice(0, 200)) {
-                if (!item || typeof item !== 'object') continue;
-                const entryNum = parsePriceNum(item.entry);
-                if (entryNum <= 0) continue;
-                upsertSignal({
-                    id: `aio_${item.id || ''}`,
-                    module: 'ALL-IN-ONE TERMINAL',
-                    symbol: item.symbolCode || item.symbol,
-                    symbolCode: item.symbolCode || item.symbol,
-                    contractLabel: item.scriptName || item.contractLabel,
-                    direction: item.actionLabel || item.direction,
-                    optionType: item.optType || item.optionType || item.actionLabel,
-                    expiryTag: item.expiryTag,
-                    strike: item.optStrike || item.strike,
-                    lotSize: item.lotSize,
-                    entry: entryNum,
-                    liveLtp: parsePriceNum(item.liveLtp) > 0 ? parsePriceNum(item.liveLtp) : entryNum,
-                    target1: parsePriceNum(item.tgt1 ?? item.target1),
-                    target2: parsePriceNum(item.tgt2 ?? item.target2),
-                    sl: parsePriceNum(item.sl ?? item.sl1),
-                    status: item.status,
-                    resultText: item.resultText || item.status,
-                    chancePct: item.possibilityPct ?? item.chancePct ?? 74,
-                    timestampMs: item.timestampMs || item.createdAtMs || (Number(item.signalTime) ? Number(item.signalTime) * 1000 : Date.now()),
-                    sigId: item.id
-                }, batchOpts);
-                if (__lastUpsertMutated) anyMutated = true;
-                if (__lastUpsertIsBrandNew) anyNew = true;
-            }
-            for (const fk of Array.from(ledgerRawFingerprints.keys())) {
-                if ((fk.startsWith('rf_aio_locked_signals_v6_') || fk === 'rf_aio_master_signal_log_v1' || fk === 'rf_aio_signal_log_v1') && !seenAioKeys.has(fk)) {
-                    ledgerRawFingerprints.delete(fk);
-                }
-            }
-        } catch (_) {}
-
-        // 3. Also pull live in-memory All-in-One signals if exposed (fingerprinted)
-        try {
-            const memSigs = global.RahulAllInOneTerminal?.getSignals?.();
-            if (Array.isArray(memSigs) && memSigs.length > 0) {
-                const memFp = memSigs.map(s => `${s?.id || ''}:${s?.status || ''}:${s?.entry || ''}:${s?.tgt1 || ''}:${s?.tgt2 || ''}:${s?.sl || s?.sl1 || ''}`).join('|');
-                if (force || ledgerRawFingerprints.get('__aio_mem__') !== memFp) {
-                    ledgerRawFingerprints.set('__aio_mem__', memFp);
-                    for (const item of memSigs) {
-                        if (!item) continue;
-                        upsertSignal({ ...item, module: 'ALL-IN-ONE TERMINAL' }, batchOpts);
-                        if (__lastUpsertMutated) anyMutated = true;
-                        if (__lastUpsertIsBrandNew) anyNew = true;
-                    }
-                }
-            }
-        } catch (_) {}
+        // 2 & 3. All-in-One Terminal removed — no longer scans rf_aio_* localStorage keys or memory
 
         if (anyMutated || force) {
             enforceContractOverTransitions();
@@ -2951,7 +3020,9 @@
         const mhEng = global.MasterHubEngine;
         const canPollRec = r => {
             if (!r) return false;
-            if (r.status === 'TGT_2_HIT' && r.optOutcomeConfirmed && (Number(r.frozenLtp) > 0 || Number(r.liveLtp) > 0)) return false;
+            const isGenuineFreeze = r.status === 'TGT_2_HIT' && r.optOutcomeConfirmed && (Number(r.frozenLtp) > 0 || Number(r.liveLtp) > 0)
+                && !(mhEng && typeof mhEng.isCorruptFrozenPrice === 'function' && mhEng.isCorruptFrozenPrice(r));
+            if (isGenuineFreeze) return false;
             if (!mhEng || typeof mhEng.isSegmentMarketOpen !== 'function') return true;
             if (typeof mhEng.isContractExpired === 'function' && mhEng.isContractExpired(r.expiryTag, now)) return false;
             if (!allowClosed) {
@@ -3047,8 +3118,10 @@
 
     function applyOptionBatchQuoteToRecord(rec) {
         if (!rec) return 0;
-        // Confirmed TGT_2_HIT LTP is permanently frozen at the hit price
-        if (rec.status === 'TGT_2_HIT' && rec.optOutcomeConfirmed && (Number(rec.frozenLtp) > 0 || Number(rec.liveLtp) > 0)) {
+        // Confirmed TGT_2_HIT LTP is permanently frozen at the hit price (unless corrupt outlier!)
+        const mhEngFreeze = global.MasterHubEngine;
+        if (rec.status === 'TGT_2_HIT' && rec.optOutcomeConfirmed && (Number(rec.frozenLtp) > 0 || Number(rec.liveLtp) > 0)
+            && !(mhEngFreeze && typeof mhEngFreeze.isCorruptFrozenPrice === 'function' && mhEngFreeze.isCorruptFrozenPrice(rec))) {
             return 0;
         }
         const key = getOptionBatchKey(rec);
@@ -3740,7 +3813,7 @@
                 global.openAioChartFullscreen(rec.symbol, rec);
                 return;
             }
-            const tabBtn = document.getElementById('tab-all-in-one');
+            const tabBtn = document.getElementById('tab-master-hub') || document.getElementById('tab-notification-msg');
             if (tabBtn) tabBtn.click();
             return;
         }
@@ -4528,12 +4601,18 @@
         if (!state.liveTimer) {
             state.liveTimer = setInterval(tickLivePricesFast, LIVE_TICK_MS);
         }
+        scheduleNextMidnightReset();
         if (!state.scanTimer) {
             state.scanTimer = setInterval(() => {
-                syncFromExistingLedgers(false);
                 if ((Date.now() - lastNotifPurgeAt) >= 30000) {
-                    if (purgeExpiredRecords(Date.now()) > 0) renderTable();
+                    if (runDailyMidnightReset({ nowMs: Date.now() })) {
+                        scheduleNextMidnightReset();
+                    } else if (purgeExpiredRecords(Date.now()) > 0) {
+                        renderTable();
+                    }
+                    lastNotifPurgeAt = Date.now();
                 }
+                syncFromExistingLedgers(false);
                 if ((Date.now() - ccbLastScanAt) >= 60000) {
                     scanCandleChartBasicSignals(false);
                 }
@@ -4684,7 +4763,9 @@
         getEntries: () => [...state.entries],
         getArchive: () => [...state.archive],
         getEvents: () => [...state.notifEvents],
-        getLifetimeStats: () => computeModuleStats()
+        getLifetimeStats: () => computeModuleStats(),
+        checkMidnightReset: runDailyMidnightReset,
+        getLastResetDateKey
     };
 
     if (document.readyState === 'loading') {

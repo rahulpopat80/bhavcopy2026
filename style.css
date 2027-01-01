@@ -16599,3 +16599,48 @@ body.light-mode .oe-add-sym-input:focus {
     box-shadow: 0 0 0 2px rgba(2, 132, 199, 0.18);
 }
 
+/* Distinct accent font color for SAMCO Web sidebar tab */
+#tab-samco-web,
+#tab-samco-web span,
+#tab-samco-web .rf-icon,
+#tab-samco-web i {
+    color: #fbbf24;
+    font-weight: 700;
+}
+
+#tab-samco-web:hover:not(.active),
+#tab-samco-web:hover:not(.active) span,
+#tab-samco-web:hover:not(.active) .rf-icon,
+#tab-samco-web:hover:not(.active) i {
+    color: #fde68a;
+}
+
+#tab-samco-web.active,
+#tab-samco-web.active span,
+#tab-samco-web.active .rf-icon,
+#tab-samco-web.active i {
+    color: #fef08a;
+}
+
+body.light-mode #tab-samco-web,
+body.light-mode #tab-samco-web span,
+body.light-mode #tab-samco-web .rf-icon,
+body.light-mode #tab-samco-web i {
+    color: #b45309;
+    font-weight: 700;
+}
+
+body.light-mode #tab-samco-web:hover:not(.active),
+body.light-mode #tab-samco-web:hover:not(.active) span,
+body.light-mode #tab-samco-web:hover:not(.active) .rf-icon,
+body.light-mode #tab-samco-web:hover:not(.active) i {
+    color: #92400e;
+}
+
+body.light-mode #tab-samco-web.active,
+body.light-mode #tab-samco-web.active span,
+body.light-mode #tab-samco-web.active .rf-icon,
+body.light-mode #tab-samco-web.active i {
+    color: #fef3c7;
+}
+

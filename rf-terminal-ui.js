@@ -262,6 +262,7 @@
     }
 
     async function refreshOverviewWidgets() {
+        if (!document.getElementById('overview-tab-content')) return;
         // 1. MMI Gauge via ECharts
         try {
             const res = await fetch('/api/mmi', { cache: 'no-store' });

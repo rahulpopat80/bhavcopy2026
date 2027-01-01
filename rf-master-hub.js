@@ -163,7 +163,8 @@
         specialMsgs: [],          // 0ms notification feed events for Master Hub
         tombstones: {},           // id / dedupKey -> deletedAtMs
         clearedBeforeMs: 0,       // global clear-all watermark
-        pinnedKeys: {},           // id / dedupKey -> true
+        pinnedKeys: {},           // id / dedupKey -> pinnedAtMs (or true legacy)
+        unpinnedKeys: {},         // id / dedupKey -> unpinnedAtMs (explicit user uncheck wins)
         riskConfig: {
             dailyMaxLoss: 5000,
             dailyProfitLock: 15000,
@@ -236,12 +237,15 @@
             if (parsed.pinnedKeys && typeof parsed.pinnedKeys === 'object') {
                 state.pinnedKeys = parsed.pinnedKeys;
             }
+            if (parsed.unpinnedKeys && typeof parsed.unpinnedKeys === 'object') {
+                state.unpinnedKeys = parsed.unpinnedKeys;
+            }
             if (Array.isArray(parsed.signals) && eng) {
                 const rawNorm = parsed.signals
                     .filter(s => !(typeof eng.isOtherEquitySignal === 'function' && eng.isOtherEquitySignal(s)))
                     .map(s => eng.normalizeMasterSignal(s))
                     .filter(s => s && !eng.isContractExpired(s.expiryTag) && eng.passesSegmentGate(s) && eng.hasMinTargetPoints(s) && !eng.isTombstoned(s, state.tombstones, state.clearedBeforeMs))
-                    .map(s => ({ ...s, pinned: Boolean(s.pinned || state.pinnedKeys[s.id] || state.pinnedKeys[s.dedupKey]) }));
+                    .map(s => ({ ...s, pinned: resolvePinnedFlag(s) }));
                 state.signals = eng.dedupeMasterSignals(rawNorm);
             }
             if (Array.isArray(parsed.specialMsgs)) {
@@ -289,9 +293,28 @@
             tombstones: state.tombstones,
             clearedBeforeMs: state.clearedBeforeMs,
             pinnedKeys: state.pinnedKeys,
+            unpinnedKeys: state.unpinnedKeys,
             signals: state.signals.slice(0, 250),
             specialMsgs: state.specialMsgs.slice(0, 180)
         };
+    }
+
+    function toKeyTs(val) {
+        if (val === true) return 1;
+        const n = Number(val);
+        return Number.isFinite(n) && n > 0 ? n : 0;
+    }
+
+    function resolvePinnedFlag(sig) {
+        if (!sig) return false;
+        const id = sig.id || '';
+        const dk = sig.dedupKey || '';
+        const pinTs = Math.max(id ? toKeyTs(state.pinnedKeys[id]) : 0, dk ? toKeyTs(state.pinnedKeys[dk]) : 0);
+        const unpinTs = Math.max(id ? toKeyTs(state.unpinnedKeys[id]) : 0, dk ? toKeyTs(state.unpinnedKeys[dk]) : 0);
+        if (unpinTs > 0 && unpinTs >= pinTs) return false;
+        if (pinTs > 0) return true;
+        // Only user-clicked pins (in pinnedKeys) keep a row pinned at top; never auto-pin from stale source flags
+        return false;
     }
 
     let cloudSaveTimer = null;
@@ -344,7 +367,7 @@
             if (!n || !eng.passesSegmentGate(n) || !eng.hasMinTargetPoints(n)) continue;
             if (eng.isContractExpired(n.expiryTag)) continue;
             if (eng.isTombstoned(n, state.tombstones, state.clearedBeforeMs)) continue;
-            const pinned = Boolean(state.pinnedKeys[n.id] || state.pinnedKeys[n.dedupKey] || n.pinned);
+            const pinned = resolvePinnedFlag(n);
             const prev = byId.get(n.id);
             if (!prev) {
                 byId.set(n.id, { ...n, pinned });
@@ -353,8 +376,10 @@
             const prevRank = eng.statusRank(prev.status);
             const nextRank = eng.statusRank(n.status);
             const sameStrikePair = eng.strikesMatch(prev.strike, n.strike);
-            const nextLiveOverPrevUnverified = sameStrikePair && Boolean(n.isLiveOcLtp) && !prev.isLiveOcLtp && !prev.optOutcomeConfirmed;
-            const prevLiveOverNextUnverified = sameStrikePair && Boolean(prev.isLiveOcLtp) && !n.isLiveOcLtp && !n.optOutcomeConfirmed;
+            const prevCorrupt = typeof eng.isCorruptFrozenPrice === 'function' && eng.isCorruptFrozenPrice(prev);
+            const nextCorrupt = typeof eng.isCorruptFrozenPrice === 'function' && eng.isCorruptFrozenPrice(n);
+            const nextLiveOverPrevUnverified = sameStrikePair && !nextCorrupt && ((Boolean(n.isLiveOcLtp) && !prev.isLiveOcLtp && !prev.optOutcomeConfirmed) || prevCorrupt);
+            const prevLiveOverNextUnverified = sameStrikePair && !prevCorrupt && ((Boolean(prev.isLiveOcLtp) && !n.isLiveOcLtp && !n.optOutcomeConfirmed) || nextCorrupt);
             const useNextAsPrimary = nextLiveOverPrevUnverified
                 ? true
                 : (prevLiveOverNextUnverified
@@ -410,7 +435,7 @@
                 status: finalStatus,
                 resultText: ltpFrozen ? 'TGT 2 HIT' : primary.resultText,
                 chancePct: Math.max(prev.chancePct || 0, n.chancePct || 0),
-                pinned: Boolean(prev.pinned || pinned),
+                pinned: resolvePinnedFlag(primary),
                 settledAtMs: sameEntryPlan
                     ? (finalStatus === 'OPEN' || finalStatus === 'TGT_1_HIT' ? 0 : Math.max(prev.settledAtMs || 0, n.settledAtMs || 0))
                     : (Number(primary.settledAtMs) || 0)
@@ -436,8 +461,19 @@
         }
         state.clearedBeforeMs = Math.max(state.clearedBeforeMs, Number(data.clearedBeforeMs) || 0);
 
-        if (isNewerMeta && data.pinnedKeys && typeof data.pinnedKeys === 'object') {
-            state.pinnedKeys = data.pinnedKeys;
+        if (data.unpinnedKeys && typeof data.unpinnedKeys === 'object') {
+            for (const [k, v] of Object.entries(data.unpinnedKeys)) {
+                const ts = toKeyTs(v);
+                if (ts > toKeyTs(state.unpinnedKeys[k])) state.unpinnedKeys[k] = ts;
+            }
+        }
+        if (data.pinnedKeys && typeof data.pinnedKeys === 'object') {
+            for (const [k, v] of Object.entries(data.pinnedKeys)) {
+                const ts = toKeyTs(v);
+                if (ts > toKeyTs(state.pinnedKeys[k]) && ts > toKeyTs(state.unpinnedKeys[k])) {
+                    state.pinnedKeys[k] = ts;
+                }
+            }
         }
         if (isNewerMeta && data.riskConfig) {
             state.riskConfig = eng.sanitizeRiskConfig(data.riskConfig);
@@ -480,6 +516,7 @@
                     tombstones: state.tombstones,
                     clearedBeforeMs: state.clearedBeforeMs,
                     pinnedKeys: state.pinnedKeys,
+                    unpinnedKeys: state.unpinnedKeys,
                     signals: state.signals,
                     specialMsgs: state.specialMsgs
                 }));
@@ -582,8 +619,10 @@
                 !(ex.entry > 0) || !(norm.entry > 0)
                 || Math.abs(ex.entry - norm.entry) <= 0.01
             );
-            const normLiveOverExUnverified = sameStrike && Boolean(norm.isLiveOcLtp) && !ex.isLiveOcLtp && !ex.optOutcomeConfirmed;
-            const exLiveOverNormUnverified = sameStrike && Boolean(ex.isLiveOcLtp) && !norm.isLiveOcLtp && !norm.optOutcomeConfirmed;
+            const exCorrupt = typeof eng.isCorruptFrozenPrice === 'function' && eng.isCorruptFrozenPrice(ex);
+            const normCorrupt = typeof eng.isCorruptFrozenPrice === 'function' && eng.isCorruptFrozenPrice(norm);
+            const normLiveOverExUnverified = sameStrike && !normCorrupt && ((Boolean(norm.isLiveOcLtp) && !ex.isLiveOcLtp && !ex.optOutcomeConfirmed) || exCorrupt);
+            const exLiveOverNormUnverified = sameStrike && !exCorrupt && ((Boolean(ex.isLiveOcLtp) && !norm.isLiveOcLtp && !norm.optOutcomeConfirmed) || normCorrupt);
             const useNormPrimary = normLiveOverExUnverified
                 ? true
                 : (exLiveOverNormUnverified
@@ -643,7 +682,7 @@
                 chancePct: Math.max(ex.chancePct, norm.chancePct),
                 isIntraday: Boolean(ex.isIntraday || norm.isIntraday),
                 tradeType: (ex.isIntraday || norm.isIntraday || String(ex.tradeType || '').toUpperCase() === 'INTRADAY' || String(norm.tradeType || '').toUpperCase() === 'INTRADAY') ? 'INTRADAY' : (ex.tradeType || norm.tradeType || ''),
-                pinned: Boolean(ex.pinned || state.pinnedKeys[ex.id] || state.pinnedKeys[ex.dedupKey]),
+                pinned: resolvePinnedFlag(ex),
                 settledAtMs: sameEntryPlan
                     ? (finalStatus === 'OPEN' || finalStatus === 'TGT_1_HIT' ? 0 : Math.max(ex.settledAtMs || 0, norm.settledAtMs || 0))
                     : (Number(primary.settledAtMs) || 0)
@@ -687,7 +726,7 @@
             norm.newUntilMs = Date.now() + NEW_FLASH_MS;
             state.newSignalTimestamps.set(norm.id, norm.newUntilMs);
         }
-        norm.pinned = Boolean(state.pinnedKeys[norm.id] || state.pinnedKeys[norm.dedupKey] || norm.pinned);
+        norm.pinned = resolvePinnedFlag(norm);
         state.signals.unshift(norm);
 
         if (isLiveArrival) {
@@ -733,8 +772,7 @@
             return false;
         });
         if (idx !== -1) {
-            const prev = state.specialMsgs[idx];
-            state.specialMsgs[idx] = { ...entry, pinned: Boolean(prev.pinned || entry.pinned) };
+            state.specialMsgs[idx] = { ...entry, pinned: resolvePinnedFlag(entry) };
         } else {
             state.specialMsgs.unshift(entry);
         }
@@ -1003,14 +1041,31 @@
     function togglePin(id) {
         const sig = state.signals.find(s => s.id === id);
         if (!sig) return;
+        const now = Date.now();
         sig.pinned = !sig.pinned;
         if (sig.pinned) {
-            state.pinnedKeys[sig.id] = true;
-            state.pinnedKeys[sig.dedupKey] = true;
+            state.pinnedKeys[sig.id] = now;
+            if (sig.dedupKey) state.pinnedKeys[sig.dedupKey] = now;
+            delete state.unpinnedKeys[sig.id];
+            if (sig.dedupKey) delete state.unpinnedKeys[sig.dedupKey];
         } else {
             delete state.pinnedKeys[sig.id];
-            delete state.pinnedKeys[sig.dedupKey];
+            if (sig.dedupKey) delete state.pinnedKeys[sig.dedupKey];
+            state.unpinnedKeys[sig.id] = now;
+            if (sig.dedupKey) state.unpinnedKeys[sig.dedupKey] = now;
         }
+        // Keep matching specialMsgs row in sync
+        for (const m of state.specialMsgs) {
+            if (m && (m.id === sig.id || (sig.dedupKey && m.dedupKey === sig.dedupKey))) {
+                m.pinned = sig.pinned;
+            }
+        }
+        // Propagate pin/unpin to RfNotifHub so fastSync never reverts the user's checkbox
+        try {
+            if (window.RfNotifHub && typeof window.RfNotifHub.setRecordPinned === 'function') {
+                window.RfNotifHub.setRecordPinned(sig, sig.pinned);
+            }
+        } catch (_) {}
         saveState({ pushImmediate: true });
         renderAll();
     }
@@ -1061,6 +1116,7 @@
         state.signals = [];
         state.specialMsgs = [];
         state.pinnedKeys = {};
+        state.unpinnedKeys = {};
         saveState({ pushImmediate: true });
         checkRiskTransitionAndAlert();
         renderAll();

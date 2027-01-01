@@ -79,10 +79,12 @@
         if (!norm) return null;
         return {
             ...norm,
+            exchange: String(raw.exchange || 'NSE').toUpperCase() === 'BSE' ? 'BSE' : 'NSE',
+            isin: String(raw.isin || '').trim().toUpperCase(),
             segment: 'OTHER_EQUITY',
             module: 'OTHER EQUITIES',
             moduleLabel: 'OTHER EQUITIES',
-            dedupKey: `OE|${sym}|${norm.optionType}|${norm.expiryTag || '--'}|${norm.dateKey || ''}`
+            dedupKey: `OE|${String(raw.isin || sym).trim().toUpperCase()}|${norm.optionType}|${norm.expiryTag || '--'}|${norm.dateKey || ''}`
         };
     }
 
@@ -324,11 +326,14 @@
                         if (saved && state.signals.length > before) added += 1;
                     }
                     const ist = mh ? mh.getIstParts(Date.now()) : { time12: '' };
-                    const uCnt = Number(data.universeCount) || 0;
+                    const nseCnt = Number(data.nseCount) || Number(data.universeCount) || 0;
+                    const bseCnt = Number(data.bseUniqueCount) || 0;
+                    const dupCnt = Number(data.duplicatesRemovedCount) || 0;
                     const durSec = data.scanDurationMs ? `${(data.scanDurationMs / 1000).toFixed(1)}s` : 'live';
                     const sessLabel = data.session && !data.session.allowed ? ` · ${data.session.label}` : '';
                     const waitTxt = Number(data.alignedWaitingCount) > 0 ? ` · ${data.alignedWaitingCount} queued` : '';
-                    state.lastScanText = `ALL ${uCnt} NSE F&O · ${durSec} · ${incoming.length} (>30 pts)${added ? ` +${added}` : ''}${waitTxt}${sessLabel} · ${ist.time12}`;
+                    const uTxt = bseCnt > 0 ? `NSE ${nseCnt} + BSE ${bseCnt} (${dupCnt} dupes removed)` : `ALL ${nseCnt} NSE F&O`;
+                    state.lastScanText = `${uTxt} · ${durSec} · ${incoming.length} (>30 pts)${added ? ` +${added}` : ''}${waitTxt}${sessLabel} · ${ist.time12}`;
                     return;
                 }
             }
@@ -396,7 +401,7 @@
     function updateStatusUi() {
         const el = document.getElementById('oe-status-pill');
         if (!el) return;
-        el.textContent = state.scanning ? 'SCANNING NSE…' : state.lastScanText;
+        el.textContent = state.scanning ? 'SCANNING NSE+BSE…' : state.lastScanText;
         el.classList.toggle('is-live', !state.scanning);
     }
 
@@ -434,7 +439,7 @@
         if (!rows.length) {
             const msg = state.activeView === 'contract_over'
                 ? 'No settled Other Equities trades yet. Confirmed <strong>TGT 2 HIT</strong> (with permanently frozen LTP), <strong>SL HIT</strong>, and <strong>AUTO SQ-OFF</strong> rows appear here.'
-                : 'No active Other Equities suggestions yet. Auto-scans <strong>ALL NSE F&amp;O equities</strong> (excl. core 12) every <strong>5s</strong> with Master Hub Equity indicators (5/5, <strong>≥ 85%</strong>) &amp; Target Points <strong>&gt; 30</strong>.';
+                : 'No active Other Equities suggestions yet. Auto-scans <strong>ALL NSE + BSE equities</strong> (deduplicated, excl. core 12) every <strong>5s</strong> with Master Hub Equity indicators (5/5, <strong>≥ 85%</strong>) &amp; Target Points <strong>&gt; 30</strong>.';
             tbody.innerHTML = `<tr><td colspan="19" class="mh-empty-row">${msg}</td></tr>`;
             return;
         }
@@ -473,7 +478,7 @@
                         <span class="mh-time-main">${esc(sig.timeStr || '--')}</span>
                         ${durText ? `<span class="mh-dur-badge">⏱ ${esc(durText)}</span>` : (agoText ? `<span class="mh-min-ago">${esc(agoText)}</span>` : '')}
                     </td>
-                    <td class="mh-tab-cell"><span class="mh-seg-badge is-other-eq">OTHER EQ</span></td>
+                    <td class="mh-tab-cell"><span class="mh-seg-badge is-other-eq">${esc(sig.exchange === 'BSE' ? 'BSE EQ' : 'NSE EQ')}</span></td>
                     <td class="mh-side-cell"><span class="mh-side-pill ${sideCls}">${shortSide}</span></td>
                     <td class="mh-sym-cell"><strong>${esc(sig.symbol)}</strong></td>
                     <td class="mh-num">${esc(sig.expiryTag || '--')}</td>
@@ -514,9 +519,9 @@
         document.getElementById('tab-other-equities')?.classList.add('active');
         document.getElementById('other-equities-tab-content')?.classList.remove('hidden');
         const wsTitle = document.getElementById('workspace-title');
-        if (wsTitle) wsTitle.textContent = 'Other Equities — NSE F&O Scanner';
+        if (wsTitle) wsTitle.textContent = 'Other Equities — NSE + BSE Scanner';
         const topTitle = document.getElementById('topbar-active-title');
-        if (topTitle) topTitle.textContent = 'Other Equities — NSE F&O Scanner';
+        if (topTitle) topTitle.textContent = 'Other Equities — NSE + BSE Scanner';
         window.RfTerminalUI?.updateActiveWorkspaceTitle?.();
         markAllSeen();
         renderTable();
