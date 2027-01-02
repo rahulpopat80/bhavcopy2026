@@ -20,17 +20,17 @@
         const light = isLightTheme();
         return {
             light,
-            bg: light ? '#ffffff' : '#090f1d',
-            surface: light ? '#f8fafc' : '#0d1526',
+            bg: light ? '#ffffff' : '#0B0F19',
+            surface: light ? '#f8fafc' : '#111827',
             text: light ? '#0f172a' : '#e2e8f0',
             textMuted: light ? '#64748b' : '#94a3b8',
-            grid: light ? 'rgba(15, 23, 42, 0.06)' : 'rgba(148, 163, 184, 0.08)',
-            border: light ? 'rgba(15, 23, 42, 0.12)' : 'rgba(148, 163, 184, 0.18)',
-            crosshair: light ? '#2563eb' : '#38bdf8',
-            up: '#16a34a',
-            upFill: '#22c55e',
-            down: '#dc2626',
-            downFill: '#ef4444'
+            grid: light ? 'rgba(15, 23, 42, 0.06)' : 'rgba(148, 163, 184, 0.06)',
+            border: light ? 'rgba(15, 23, 42, 0.12)' : '#1E293B',
+            crosshair: light ? '#2563eb' : '#06B6D4',
+            up: '#10B981',
+            upFill: '#10B981',
+            down: '#EF4444',
+            downFill: '#EF4444'
         };
     }
 

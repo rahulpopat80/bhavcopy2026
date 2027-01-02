@@ -2095,18 +2095,18 @@
                 width: w,
                 height: h,
                 layout: {
-                    background: { type: LWC.ColorType.Solid, color: light ? '#ffffff' : '#090f1d' },
+                    background: { type: LWC.ColorType.Solid, color: light ? '#ffffff' : '#0B0F19' },
                     textColor: light ? '#64748b' : '#94a3b8',
                     fontFamily: "'JetBrains Mono', 'Plus Jakarta Sans', monospace",
                     fontSize: 11,
                     panes: {
-                        separatorColor: light ? 'rgba(15,23,42,0.12)' : 'rgba(148,163,184,0.16)',
+                        separatorColor: light ? 'rgba(15,23,42,0.12)' : '#1E293B',
                         enableResize: true
                     }
                 },
                 grid: {
-                    vertLines: { color: light ? 'rgba(15,23,42,0.06)' : 'rgba(148,163,184,0.07)' },
-                    horzLines: { color: light ? 'rgba(15,23,42,0.06)' : 'rgba(148,163,184,0.07)' }
+                    vertLines: { color: light ? 'rgba(15,23,42,0.06)' : 'rgba(148,163,184,0.06)' },
+                    horzLines: { color: light ? 'rgba(15,23,42,0.06)' : 'rgba(148,163,184,0.06)' }
                 },
                 crosshair: {
                     mode: LWC.CrosshairMode.Normal,
@@ -2172,10 +2172,10 @@
             });
 
             const candleSeries = chart.addSeries(LWC.CandlestickSeries, {
-                upColor: '#22c55e',
-                downColor: '#ef4444',
-                wickUpColor: '#16a34a',
-                wickDownColor: '#dc2626',
+                upColor: '#10B981',
+                downColor: '#EF4444',
+                wickUpColor: '#10B981',
+                wickDownColor: '#EF4444',
                 borderVisible: false,
                 priceFormat: { type: 'price', precision: decimals, minMove }
             }, 0);

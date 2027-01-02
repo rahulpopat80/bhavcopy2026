@@ -15,6 +15,7 @@ import optionTipsHandler from './api/option-tips.js';
 import bhavcopyHandler from './api/bhavcopy.js';
 import nseLeadersHandler from './api/nse-leaders.js';
 import otherEquitiesScanHandler, { startOtherEquitiesScanner } from './api/other-equities-scan.js';
+import marketNewsHandler from './api/market-news.js';
 import samcoProxyHandler, { validateTargetUrl as validateSamcoUrl } from './api/samco-proxy.js';
 import waProxyHandler, { validateWaTargetUrl as validateWaUrl } from './api/wa-proxy.js';
 import { extractPrefixedCookies } from './api/proxy-utils.js';
@@ -179,6 +180,17 @@ app.get('/api/other-equities-scan', async (req, res) => {
     await otherEquitiesScanHandler(req, res);
   } catch (err) {
     console.error('Error in /api/other-equities-scan:', err);
+    if (!res.headersSent) {
+      res.status(500).json({ ok: false, error: 'Internal server error' });
+    }
+  }
+});
+
+app.get('/api/market-news', async (req, res) => {
+  try {
+    await marketNewsHandler(req, res);
+  } catch (err) {
+    console.error('Error in /api/market-news:', err);
     if (!res.headersSent) {
       res.status(500).json({ ok: false, error: 'Internal server error' });
     }

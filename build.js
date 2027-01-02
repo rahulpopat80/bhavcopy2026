@@ -31,6 +31,7 @@ const staticFiles = [
   'other-equities-engine.js',
   'rf-other-equities.js',
   'rf-sidebar-badges.js',
+  'rf-news-ticker.js',
   'style.css',
   'sw.js',
   'firebase-messaging-sw.js',

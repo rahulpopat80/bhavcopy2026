@@ -38,7 +38,7 @@
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
     <meta name="apple-mobile-web-app-title" content="RahulFinance">
     <!-- Stylesheet -->
-    <link rel="stylesheet" href="/style.css?v=20270102cpmmi1">
+    <link rel="stylesheet" href="/style.css?v=20270102std1">
     <!-- Import Map for @tanstack/table-core v9 ESM -->
     <script type="importmap">
     {
@@ -272,6 +272,37 @@
 
         <!-- Main Workspace Shell -->
         <div class="app-main-shell">
+            <!-- Live Market-Moving News Ticker Bar (Very Top, Large Broadcast Font) -->
+            <section id="rf-news-ticker-bar" class="rf-news-ticker-bar no-print" aria-label="Live Market-Moving News Ticker">
+                <div class="rf-nt-left">
+                    <span class="rf-nt-live-badge" aria-live="polite">
+                        <span class="rf-nt-live-dot" aria-hidden="true"></span>
+                        <span>LIVE NEWS</span>
+                    </span>
+                </div>
+                <div class="rf-nt-viewport" role="region" aria-label="Scrolling Gujarati market news">
+                    <div id="rf-news-track" class="rf-nt-track">
+                        <div class="rf-nt-status">તાજા બજાર સમાચાર અને AI સેન્ટિમેન્ટ લોડ થઈ રહ્યા છે...</div>
+                    </div>
+                </div>
+                <div class="rf-nt-right">
+                    <div id="rf-news-scope-wrap" class="rf-nt-scope-wrap" role="group" aria-label="News filter">
+                        <button type="button" class="rf-nt-scope-btn active" data-news-scope="all">બધા</button>
+                        <button type="button" class="rf-nt-scope-btn" data-news-scope="india">ભારત</button>
+                        <button type="button" class="rf-nt-scope-btn" data-news-scope="global">વૈશ્વિક</button>
+                    </div>
+                    <div class="rf-nt-ctrl-row">
+                        <span id="rf-news-updated-time" class="rf-nt-updated" title="Last AI analysis time (IST)">--:--</span>
+                        <button type="button" id="rf-news-pause-btn" class="rf-nt-icon-btn" aria-pressed="false" aria-label="Pause scrolling news" title="Pause scrolling">
+                            <i class="fa-solid fa-pause" aria-hidden="true"></i>
+                        </button>
+                        <button type="button" id="rf-news-refresh-btn" class="rf-nt-icon-btn" aria-label="Refresh live news" title="Refresh live news">
+                            <i class="fa-solid fa-rotate" aria-hidden="true"></i>
+                        </button>
+                    </div>
+                </div>
+            </section>
+
             <!-- 3-Zone Top Utility Bar -->
             <header class="app-topbar no-print">
                 <div class="topbar-left">
@@ -381,19 +412,6 @@
                             </select>
                         </div>
                     </div>
-                    <div class="index-card live-chart-trigger" data-chart-symbol="GOLD_INR" title="Double-click to open GOLD (₹/10g) Chart">
-                        <div class="index-head-row">
-                            <span class="index-label index-gold">GOLD /10g (₹)</span>
-                            <span class="index-state" id="gold-state">—</span>
-                        </div>
-                        <span class="index-val" id="gold-val">—</span>
-                        <span class="index-chg" id="gold-chg">-</span>
-                        <div class="index-expiry-row">
-                            <select class="index-expiry-select" id="gold-expiry-select" data-expiry-key="gold" aria-label="GOLD MCX Expiry">
-                                <option value="">Active Expiry</option>
-                            </select>
-                        </div>
-                    </div>
                     <div class="index-card live-chart-trigger" data-chart-symbol="GOLDM_INR" title="Double-click to open GOLD MINI (₹/10g) Chart">
                         <div class="index-head-row">
                             <span class="index-label index-gold">GOLD MINI /10g (₹)</span>
@@ -403,19 +421,6 @@
                         <span class="index-chg" id="gold-mini-chg">-</span>
                         <div class="index-expiry-row">
                             <select class="index-expiry-select" id="goldMini-expiry-select" data-expiry-key="goldMini" aria-label="GOLD MINI MCX Expiry">
-                                <option value="">Active Expiry</option>
-                            </select>
-                        </div>
-                    </div>
-                    <div class="index-card live-chart-trigger" data-chart-symbol="SILVER_INR" title="Double-click to open SILVER (₹/kg) Chart">
-                        <div class="index-head-row">
-                            <span class="index-label index-silver">SILVER /kg (₹)</span>
-                            <span class="index-state" id="silver-state">—</span>
-                        </div>
-                        <span class="index-val" id="silver-val">—</span>
-                        <span class="index-chg" id="silver-chg">-</span>
-                        <div class="index-expiry-row">
-                            <select class="index-expiry-select" id="silver-expiry-select" data-expiry-key="silver" aria-label="SILVER MCX Expiry">
                                 <option value="">Active Expiry</option>
                             </select>
                         </div>
@@ -639,6 +644,9 @@
                                 <span class="mh-live-dot" aria-hidden="true"></span>
                                 <span>Sub-Second LTP · Cross-Device Sync</span>
                                 <span id="notif-table-count" class="mh-count-pill">0 Signals</span>
+                                <button type="button" id="notif-table-fullscreen-btn" class="mh-fs-btn" title="Maximize / Full Screen (ESC to exit)" aria-pressed="false">
+                                    <i class="fa-solid fa-expand" aria-hidden="true"></i> <span>Maximize</span>
+                                </button>
                             </div>
                         </div>
                         <div class="mh-table-wrap">
@@ -794,13 +802,16 @@
                     </div>
 
                     <!-- Unified 16-Column Signals Table -->
-                    <section class="mh-table-card" aria-label="Master Live Signals Unified Table">
+                    <section id="mh-table-card" class="mh-table-card" aria-label="Master Live Signals Unified Table">
                         <div class="mh-table-head">
                             <h3><i class="fa-solid fa-bolt" aria-hidden="true"></i> Unified Live Signals &amp; Notification Feed</h3>
                             <div class="mh-table-meta">
                                 <span class="mh-live-dot" aria-hidden="true"></span>
                                 <span>Sub-Second LTP · Cross-Device Sync</span>
                                 <span id="mh-table-count" class="mh-count-pill">0 Signals</span>
+                                <button type="button" id="mh-table-fullscreen-btn" class="mh-fs-btn" title="Maximize / Full Screen (ESC to exit)" aria-pressed="false">
+                                    <i class="fa-solid fa-expand" aria-hidden="true"></i> <span>Maximize</span>
+                                </button>
                             </div>
                         </div>
                         <div class="mh-table-wrap">
@@ -3441,11 +3452,11 @@
     </div>
 
     <script src="/rf-i18n.js" defer></script>
-    <script src="/rf-tradingview-charts.js?v=20261221a" defer></script>
+    <script src="/rf-tradingview-charts.js?v=20270102std1" defer></script>
     <script src="/ai-charts-engine.js?v=20270101hol1" defer></script>
     <script src="/ai-digital-engine.js?v=20270101hol1" defer></script>
     <script src="/master-hub-engine.js?v=20270101oe5" defer></script>
-    <script src="/rf-ai-charts.js?v=20270101uni1" defer></script>
+    <script src="/rf-ai-charts.js?v=20270102std1" defer></script>
     <script src="/aio-strategy-engine.js?v=20270101hol1" defer></script>
     <script src="/rf-notif-hub.js?v=20270101uni1" defer></script>
     <script src="/rf-net-health.js?v=20261214a" defer></script>
@@ -3458,7 +3469,7 @@
     <script src="/strike-chart-engine.js?v=20261229mh17" defer></script>
     <script src="/rf-strike-chart.js?v=20270101oe1" defer></script>
     <script src="/intraday-scalping-engine.js?v=20261229mh5" defer></script>
-    <script src="/rf-master-hub.js?v=20270101ldr3" defer></script>
+    <script src="/rf-master-hub.js?v=20270102std1" defer></script>
     <script src="/rf-intraday-engine.js?v=20261230mh26" defer></script>
     <script src="/special-equity-engine.js?v=20261228seq4" defer></script>
     <script src="/rf-special-equity.js?v=20261230mh26" defer></script>
@@ -3520,6 +3531,7 @@
     <script src="/rf-other-equities.js?v=20270101uni2" defer></script>
     <script src="/rf-leaders.js?v=20270101ldr3" defer></script>
     <script src="/rf-sidebar-badges.js?v=20270101oe1" defer></script>
+    <script src="/rf-news-ticker.js?v=20270102std1" defer></script>
     <script src="/app.js?v=20270102cpmmi1" defer></script>
 </body>
 </html>

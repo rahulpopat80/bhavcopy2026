@@ -1519,10 +1519,35 @@
         document.addEventListener('click', ev => {
             const navBtn = ev.target.closest('.nav-btn');
             if (navBtn && navBtn.id && navBtn.id !== 'tab-master-hub') {
+                exitUnifiedFeedFullscreen();
                 document.getElementById('master-hub-tab-content')?.classList.add('hidden');
                 document.getElementById('tab-master-hub')?.classList.remove('active');
             }
         });
+
+        // Unified Live Signals & Notification Feed Fullscreen / Maximize (both Master Hub & NOTIFICATION MSG)
+        const mhFsBtn = document.getElementById('mh-table-fullscreen-btn');
+        if (mhFsBtn && !mhFsBtn.dataset.boundFs) {
+            mhFsBtn.dataset.boundFs = '1';
+            mhFsBtn.addEventListener('click', () => {
+                toggleUnifiedFeedFullscreen('mh-table-card', 'mh-table-fullscreen-btn');
+            });
+        }
+        const notifFsBtn = document.getElementById('notif-table-fullscreen-btn');
+        if (notifFsBtn && !notifFsBtn.dataset.boundFs) {
+            notifFsBtn.dataset.boundFs = '1';
+            notifFsBtn.addEventListener('click', () => {
+                toggleUnifiedFeedFullscreen('notification-msg-table-wrap', 'notif-table-fullscreen-btn');
+            });
+        }
+        if (!window.__rfUnifiedFeedEscBound) {
+            window.__rfUnifiedFeedEscBound = true;
+            document.addEventListener('keydown', ev => {
+                if (ev.key === 'Escape' && document.body.classList.contains('unified-feed-fullscreen-mode')) {
+                    exitUnifiedFeedFullscreen();
+                }
+            });
+        }
         // Refresh sidebar unseen badge when Master Hub state updates
         window.addEventListener('rf:badges-refresh', () => {});
 
@@ -1673,6 +1698,47 @@
         }
     }
 
+    let activeFeedFsCardId = null;
+
+    function syncFeedFsButton(btn, isFs) {
+        if (!btn) return;
+        btn.setAttribute('aria-pressed', String(Boolean(isFs)));
+        btn.classList.toggle('is-active', Boolean(isFs));
+        btn.textContent = '';
+        const icon = document.createElement('i');
+        icon.className = isFs ? 'fa-solid fa-compress' : 'fa-solid fa-expand';
+        icon.setAttribute('aria-hidden', 'true');
+        const label = document.createElement('span');
+        label.textContent = isFs ? 'Exit Full Screen' : 'Maximize';
+        btn.appendChild(icon);
+        btn.appendChild(document.createTextNode(' '));
+        btn.appendChild(label);
+    }
+
+    function exitUnifiedFeedFullscreen() {
+        activeFeedFsCardId = null;
+        document.body.classList.remove('unified-feed-fullscreen-mode');
+        document.querySelectorAll('.mh-table-card.is-feed-fullscreen').forEach(el => {
+            el.classList.remove('is-feed-fullscreen');
+        });
+        syncFeedFsButton(document.getElementById('mh-table-fullscreen-btn'), false);
+        syncFeedFsButton(document.getElementById('notif-table-fullscreen-btn'), false);
+    }
+
+    function toggleUnifiedFeedFullscreen(cardId, btnId) {
+        const card = document.getElementById(cardId);
+        const btn = document.getElementById(btnId);
+        if (!card) return;
+        const willOpen = activeFeedFsCardId !== cardId;
+        exitUnifiedFeedFullscreen();
+        if (willOpen) {
+            activeFeedFsCardId = cardId;
+            card.classList.add('is-feed-fullscreen');
+            document.body.classList.add('unified-feed-fullscreen-mode');
+            syncFeedFsButton(btn, true);
+        }
+    }
+
     window.RfMasterHub = {
         openTab: openMasterHubTab,
         upsertSignal: upsertMasterSignal,
@@ -1687,6 +1753,8 @@
         clearAllSignals,
         purgeExpiredSignals,
         reconcileExactOptionLtps,
+        toggleFeedFullscreen: toggleUnifiedFeedFullscreen,
+        exitFeedFullscreen: exitUnifiedFeedFullscreen,
         getSignals: () => [...state.signals],
         getSpecialMsgs: () => [...state.specialMsgs],
         audio: RfMasterAudio
