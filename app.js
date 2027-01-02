@@ -408,14 +408,31 @@ function startDashboardAfterLogin() {
         }, 500);
     }
 
-    // 2x/sec (500ms) live updater for કોલ પુટ (Call Put) Option Chain & Tickertape Market Mood Index
+    // Live updater for કોલ પુટ (Call Put) 4 strike-sum cards & Tickertape Market Mood Index
+    // Runs 2x/s (500ms) inside Call Put tab, and every 6s in background so top ribbon stays live on all tabs
     if (!callPutTimer) {
+        let cpBgLastAt = 0;
+        if (typeof fetchCallPutAndMmiData === 'function') {
+            setTimeout(() => fetchCallPutAndMmiData(false), 350);
+            cpBgLastAt = Date.now();
+        }
         callPutTimer = setInterval(() => {
-            if (!isTabActive('tab-call-put')) return;
-            if (typeof fetchCallPutAndMmiData === 'function') {
+            if (typeof fetchCallPutAndMmiData !== 'function') return;
+            const onCp = isTabActive('tab-call-put');
+            const now = Date.now();
+            if (onCp || (now - cpBgLastAt) >= 6000) {
+                cpBgLastAt = now;
                 fetchCallPutAndMmiData(false);
             }
         }, 500);
+    }
+
+    if (!window.__rfRibbonCpClickBound) {
+        window.__rfRibbonCpClickBound = true;
+        document.addEventListener('click', ev => {
+            const card = ev.target && ev.target.closest ? ev.target.closest('[data-open-call-put="1"]') : null;
+            if (card) document.getElementById('tab-call-put')?.click();
+        });
     }
 
     // 2x/sec (500ms) live updater for OPTION TIPS (Options CE/PE + Gold/Silver + All NSE + 12 Brokerages)
@@ -8653,6 +8670,43 @@ function renderMmiPanel(mmi) {
         svgBox.classList.remove('hidden');
         if (echartsBox) echartsBox.classList.add('hidden');
     }
+
+    // Mirror compact live MMI summary into top index ribbon card (#ribbon-mmi-card)
+    const rVal = document.getElementById('ribbon-mmi-val');
+    const rZone = document.getElementById('ribbon-mmi-zone');
+    const rChg = document.getElementById('ribbon-mmi-chg');
+    const rMarker = document.getElementById('ribbon-mmi-marker');
+    const rPrev = document.getElementById('ribbon-mmi-prev');
+    const rWeek = document.getElementById('ribbon-mmi-week');
+    const rMonth = document.getElementById('ribbon-mmi-month');
+    const rYear = document.getElementById('ribbon-mmi-year');
+    if (rVal) {
+        rVal.textContent = val.toFixed(2);
+        rVal.style.color = activeColor;
+    }
+    if (rZone) {
+        rZone.textContent = activeZone.name;
+        rZone.style.color = activeColor;
+        rZone.style.borderColor = `${activeColor}66`;
+        rZone.style.background = `${activeColor}22`;
+    }
+    if (rChg) {
+        if (mmi.changeFromPrevDay !== null && mmi.changeFromPrevDay !== undefined) {
+            const sign = mmi.changeFromPrevDay >= 0 ? '+' : '';
+            rChg.textContent = `${sign}${Number(mmi.changeFromPrevDay).toFixed(2)} vs Prev`;
+            rChg.style.color = mmi.changeFromPrevDay >= 0 ? 'var(--success-color)' : 'var(--danger-color)';
+        } else {
+            rChg.textContent = '--';
+        }
+    }
+    if (rMarker) {
+        rMarker.style.left = `${Math.max(2, Math.min(98, val)).toFixed(1)}%`;
+        rMarker.style.borderColor = activeColor;
+    }
+    if (rPrev) rPrev.textContent = mmi.prevDay !== null ? Number(mmi.prevDay).toFixed(1) : '--';
+    if (rWeek) rWeek.textContent = mmi.lastWeek !== null ? Number(mmi.lastWeek).toFixed(1) : '--';
+    if (rMonth) rMonth.textContent = mmi.lastMonth !== null ? Number(mmi.lastMonth).toFixed(1) : '--';
+    if (rYear) rYear.textContent = mmi.lastYear !== null ? Number(mmi.lastYear).toFixed(1) : '--';
 }
 
 function renderOptionChainPanel(oc) {
@@ -8735,19 +8789,28 @@ function renderOptionChainPanel(oc) {
     setText('cp-atm-ce-vol', `${formatCpExact(s.callAtmVol)} (${formatCpCompact(s.callAtmVol)})`);
     setText('cp-atm-pe-vol', `${formatCpExact(s.putAtmVol)} (${formatCpCompact(s.putAtmVol)})`);
 
-    setText('cp-call-itm-vol', `${formatCpExact(s.callItm5Vol)} (${formatCpCompact(s.callItm5Vol)})`);
+    const setCompactVol = (id, rawVal) => {
+        const el = document.getElementById(id);
+        if (!el) return;
+        const compact = formatCpCompact(rawVal);
+        const exact = formatCpExact(rawVal);
+        el.textContent = compact;
+        el.title = `${exact} (${compact})`;
+    };
+
+    setCompactVol('cp-call-itm-vol', s.callItm5Vol);
     setText('cp-call-itm-range', s.itmRange || '--');
     setText('cp-call-itm-oi', formatCpCompact(s.callItm5Oi));
 
-    setText('cp-call-otm-vol', `${formatCpExact(s.callOtm5Vol)} (${formatCpCompact(s.callOtm5Vol)})`);
+    setCompactVol('cp-call-otm-vol', s.callOtm5Vol);
     setText('cp-call-otm-range', s.otmRange || '--');
     setText('cp-call-otm-oi', formatCpCompact(s.callOtm5Oi));
 
-    setText('cp-put-itm-vol', `${formatCpExact(s.putItm5Vol)} (${formatCpCompact(s.putItm5Vol)})`);
+    setCompactVol('cp-put-itm-vol', s.putItm5Vol);
     setText('cp-put-itm-range', s.otmRange || '--');
     setText('cp-put-itm-oi', formatCpCompact(s.putItm5Oi));
 
-    setText('cp-put-otm-vol', `${formatCpExact(s.putOtm5Vol)} (${formatCpCompact(s.putOtm5Vol)})`);
+    setCompactVol('cp-put-otm-vol', s.putOtm5Vol);
     setText('cp-put-otm-range', s.itmRange || '--');
     setText('cp-put-otm-oi', formatCpCompact(s.putOtm5Oi));
 

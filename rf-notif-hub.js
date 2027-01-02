@@ -4412,6 +4412,27 @@
         // Disconnected: All-in-One Terminal removed
     };
 
+    function markAllEntriesSeen() {
+        ensurePersistedLoaded();
+        const unseenList = [];
+        for (const r of state.entries) {
+            if (r && isRecordUnseen(r)) unseenList.push(r);
+        }
+        for (const r of state.archive) {
+            if (r && isRecordUnseen(r)) unseenList.push(r);
+        }
+        for (const ev of state.notifEvents) {
+            if (ev && isRecordUnseen(ev)) unseenList.push(ev);
+        }
+        if (unseenList.length > 0) {
+            setRecordSeenBulk(unseenList, true, { skipRender: false });
+        }
+        try {
+            global.dispatchEvent(new CustomEvent('rf:badges-refresh'));
+        } catch (_) {}
+        return unseenList.length;
+    }
+
     function openNotificationMsgAllTab() {
         ensurePersistedLoaded();
         document.querySelectorAll('.nav-btn').forEach(b => b.classList.remove('active'));
@@ -4429,6 +4450,7 @@
             });
         }
         bindUiEvents();
+        markAllEntriesSeen();
         renderTable();
         if ((Date.now() - closedReconcileLastAt) >= 60000) {
             pollLiveOptionLtps(true, true);
@@ -4453,6 +4475,7 @@
         onAuthSessionChanged,
         upsertSignal,
         renderTable,
+        markAllEntriesSeen,
         syncFromExistingLedgers,
         triggerAllModuleScans,
         scanCandleChartBasicSignals,
