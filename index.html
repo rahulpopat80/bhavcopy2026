@@ -38,7 +38,7 @@
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
     <meta name="apple-mobile-web-app-title" content="RahulFinance">
     <!-- Stylesheet -->
-    <link rel="stylesheet" href="/style.css?v=20270101ldr3">
+    <link rel="stylesheet" href="/style.css?v=20270102cpmmi1">
     <!-- Import Map for @tanstack/table-core v9 ESM -->
     <script type="importmap">
     {
@@ -491,6 +491,59 @@
                             <select class="index-expiry-select" id="hangseng-expiry-select" data-expiry-key="hangseng" aria-label="HANG SENG Expiry">
                                 <option value="">Active Expiry</option>
                             </select>
+                        </div>
+                    </div>
+                    <!-- Moved from Call Put (MMI): 4 CE/PE ITM & OTM 5-Level Sum Windows -->
+                    <div class="index-card ribbon-cp-card cp-vol-call-itm" data-open-call-put="1" title="Open Call Put (MMI) tab">
+                        <div class="index-head-row">
+                            <span class="index-label ribbon-cp-lbl">CALL (CE) – ITM 5</span>
+                        </div>
+                        <div class="ribbon-cp-val-row">
+                            <span id="cp-call-itm-vol" class="index-val ribbon-cp-val">--</span>
+                            <span class="cp-side-tag cp-tag-itm ribbon-cp-tag">ATM નીચે</span>
+                        </div>
+                        <div class="ribbon-cp-sub">
+                            <span class="ribbon-cp-range"><em id="cp-call-itm-range">--</em></span>
+                            <span class="ribbon-cp-oi">OI <strong id="cp-call-itm-oi">--</strong></span>
+                        </div>
+                    </div>
+                    <div class="index-card ribbon-cp-card cp-vol-call-otm" data-open-call-put="1" title="Open Call Put (MMI) tab">
+                        <div class="index-head-row">
+                            <span class="index-label ribbon-cp-lbl">CALL (CE) – OTM 5</span>
+                        </div>
+                        <div class="ribbon-cp-val-row">
+                            <span id="cp-call-otm-vol" class="index-val ribbon-cp-val">--</span>
+                            <span class="cp-side-tag cp-tag-otm ribbon-cp-tag">ATM ઉપર</span>
+                        </div>
+                        <div class="ribbon-cp-sub">
+                            <span class="ribbon-cp-range"><em id="cp-call-otm-range">--</em></span>
+                            <span class="ribbon-cp-oi">OI <strong id="cp-call-otm-oi">--</strong></span>
+                        </div>
+                    </div>
+                    <div class="index-card ribbon-cp-card cp-vol-put-itm" data-open-call-put="1" title="Open Call Put (MMI) tab">
+                        <div class="index-head-row">
+                            <span class="index-label ribbon-cp-lbl">PUT (PE) – ITM 5</span>
+                        </div>
+                        <div class="ribbon-cp-val-row">
+                            <span id="cp-put-itm-vol" class="index-val ribbon-cp-val">--</span>
+                            <span class="cp-side-tag cp-tag-itm ribbon-cp-tag">ATM ઉપર</span>
+                        </div>
+                        <div class="ribbon-cp-sub">
+                            <span class="ribbon-cp-range"><em id="cp-put-itm-range">--</em></span>
+                            <span class="ribbon-cp-oi">OI <strong id="cp-put-itm-oi">--</strong></span>
+                        </div>
+                    </div>
+                    <div class="index-card ribbon-cp-card cp-vol-put-otm" data-open-call-put="1" title="Open Call Put (MMI) tab">
+                        <div class="index-head-row">
+                            <span class="index-label ribbon-cp-lbl">PUT (PE) – OTM 5</span>
+                        </div>
+                        <div class="ribbon-cp-val-row">
+                            <span id="cp-put-otm-vol" class="index-val ribbon-cp-val">--</span>
+                            <span class="cp-side-tag cp-tag-otm ribbon-cp-tag">ATM નીચે</span>
+                        </div>
+                        <div class="ribbon-cp-sub">
+                            <span class="ribbon-cp-range"><em id="cp-put-otm-range">--</em></span>
+                            <span class="ribbon-cp-oi">OI <strong id="cp-put-otm-oi">--</strong></span>
                         </div>
                     </div>
                 </div>
@@ -1457,28 +1510,7 @@
                     </div>
                 </div>
 
-                <div class="cp-summary-grid">
-                    <div class="cp-vol-card cp-vol-call-itm">
-                        <div class="cp-vol-title"><span>CALL (CE) – ITM 5 સ્તર સરવાળો</span><span class="cp-side-tag cp-tag-itm">ATM થી નીચે</span></div>
-                        <div id="cp-call-itm-vol" class="cp-vol-value">--</div>
-                        <div class="cp-vol-sub"><span>Strikes: <strong id="cp-call-itm-range">--</strong></span><span>OI: <strong id="cp-call-itm-oi">--</strong></span></div>
-                    </div>
-                    <div class="cp-vol-card cp-vol-call-otm">
-                        <div class="cp-vol-title"><span>CALL (CE) – OTM 5 સ્તર સરવાળો</span><span class="cp-side-tag cp-tag-otm">ATM થી ઉપર</span></div>
-                        <div id="cp-call-otm-vol" class="cp-vol-value">--</div>
-                        <div class="cp-vol-sub"><span>Strikes: <strong id="cp-call-otm-range">--</strong></span><span>OI: <strong id="cp-call-otm-oi">--</strong></span></div>
-                    </div>
-                    <div class="cp-vol-card cp-vol-put-itm">
-                        <div class="cp-vol-title"><span>PUT (PE) – ITM 5 સ્તર સરવાળો</span><span class="cp-side-tag cp-tag-itm">ATM થી ઉપર</span></div>
-                        <div id="cp-put-itm-vol" class="cp-vol-value">--</div>
-                        <div class="cp-vol-sub"><span>Strikes: <strong id="cp-put-itm-range">--</strong></span><span>OI: <strong id="cp-put-itm-oi">--</strong></span></div>
-                    </div>
-                    <div class="cp-vol-card cp-vol-put-otm">
-                        <div class="cp-vol-title"><span>PUT (PE) – OTM 5 સ્તર સરવાળો</span><span class="cp-side-tag cp-tag-otm">ATM થી નીચે</span></div>
-                        <div id="cp-put-otm-vol" class="cp-vol-value">--</div>
-                        <div class="cp-vol-sub"><span>Strikes: <strong id="cp-put-otm-range">--</strong></span><span>OI: <strong id="cp-put-otm-oi">--</strong></span></div>
-                    </div>
-                </div>
+                <!-- 4 CE/PE ITM & OTM 5-Level Summary cards moved to top Market Ribbon beside HANG SENG -->
 
                 <div class="table-wrapper" style="margin-top: 1.25rem;">
                     <table id="call-put-table" style="min-width: 780px;">
@@ -2621,7 +2653,7 @@
                             <i class="fa-solid fa-arrow-up-right-dots"></i> SAMCO Web (web.samco.in)
                             <span id="samco-mode-badge" class="samco-mode-pill">Server Proxy: ON</span>
                         </h2>
-                        <p class="samco-subtitle"><strong>Full Screen Fit</strong> &bull; <strong>Minimize</strong> દબાવી લોગીન ચાલુ રાખી અમારું સોફ્ટવેર વાપરી શકો છો.</p>
+                        <p class="samco-subtitle"><strong>Normal Mode</strong> &bull; <strong>Maximize</strong> દબાવી ફુલસ્ક્રીનમાં ખોલી શકો છો &bull; <strong>Minimize</strong> દબાવી લોગીન ચાલુ રાખી સોફ્ટવેર વાપરી શકો છો.</p>
                     </div>
                     <div class="samco-actions">
                         <button type="button" id="samco-minimize-btn" class="btn samco-minimize-btn"><i class="fa-solid fa-window-minimize"></i> Minimize (સોફ્ટવેર વાપરો)</button>
@@ -2630,7 +2662,7 @@
                         <button type="button" id="samco-home-btn" class="btn btn-secondary samco-btn"><i class="fa-solid fa-right-to-bracket"></i> Web Login / Home</button>
                         <button type="button" id="samco-reload-btn" class="btn btn-secondary samco-btn"><i class="fa-solid fa-rotate"></i> Reload</button>
                         <button type="button" id="samco-proxy-btn" class="btn btn-secondary samco-btn"><i class="fa-solid fa-shield-halved"></i> Server Proxy: ON</button>
-                        <button type="button" id="samco-expand-btn" class="btn btn-secondary samco-btn"><i class="fa-solid fa-compress"></i> Exit Full Screen</button>
+                        <button type="button" id="samco-expand-btn" class="btn btn-secondary samco-btn"><i class="fa-solid fa-expand"></i> Maximize</button>
                         <a id="samco-new-tab-link" href="/api/samco-proxy?url=https%3A%2F%2Fweb.samco.in%2F" target="_blank" rel="noopener noreferrer" class="samco-ext-link"><i class="fa-solid fa-arrow-up-right-from-square"></i> New Tab</a>
                     </div>
                 </div>
@@ -3488,6 +3520,6 @@
     <script src="/rf-other-equities.js?v=20270101uni2" defer></script>
     <script src="/rf-leaders.js?v=20270101ldr3" defer></script>
     <script src="/rf-sidebar-badges.js?v=20270101oe1" defer></script>
-    <script src="/app.js?v=20270101ldr3" defer></script>
+    <script src="/app.js?v=20270102cpmmi1" defer></script>
 </body>
 </html>

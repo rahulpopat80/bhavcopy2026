@@ -18119,3 +18119,227 @@ body.light-mode .rf-ldr-chart-status {
     .rf-ldr-chart-main { height: 300px; }
     .rf-ldr-subpane-canvas { height: 105px; }
 }
+
+/* =========================================================================
+   2x8 Balanced Market Ribbon (12 Index Cards + 4 Call/Put 5-Level Cards)
+   Row 1: NIFTY 50 .. GOLD ($ USD) [8 cards]
+   Row 2: SILVER ($ USD), USD/INR, NASDAQ, HANG SENG + 4 Call/Put cards [8 cards]
+   ========================================================================= */
+.market-ribbon {
+    padding: 0.44rem 0.78rem !important;
+}
+.market-ribbon .header-indices-widget {
+    display: grid !important;
+    grid-template-columns: repeat(8, minmax(140px, 1fr)) !important;
+    grid-auto-flow: row !important;
+    grid-template-rows: auto auto !important;
+    gap: 0.4rem !important;
+    overflow-x: auto !important;
+    overflow-y: hidden !important;
+    align-items: stretch !important;
+    padding-bottom: 0.14rem;
+    scrollbar-width: thin;
+}
+@media (min-width: 1320px) {
+    .market-ribbon .header-indices-widget {
+        grid-template-columns: repeat(8, minmax(0, 1fr)) !important;
+        overflow-x: visible !important;
+        padding-bottom: 0;
+    }
+}
+
+.market-ribbon .header-indices-widget .index-card {
+    flex: none !important;
+    min-width: 0 !important;
+    width: auto !important;
+    height: 100%;
+    display: flex !important;
+    flex-direction: column;
+    justify-content: space-between;
+    gap: 0.12rem;
+    padding: 0.34rem 0.48rem !important;
+    border-radius: 8px !important;
+    box-sizing: border-box;
+    overflow: hidden;
+}
+.market-ribbon .header-indices-widget .index-head-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.22rem;
+    min-width: 0;
+}
+.market-ribbon .header-indices-widget .index-label {
+    font-size: 0.56rem !important;
+    letter-spacing: 0.01em;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    min-width: 0;
+    line-height: 1.15;
+}
+.market-ribbon .header-indices-widget .index-state {
+    font-size: 0.45rem !important;
+    padding: 0.07rem 0.18rem !important;
+    line-height: 1.1;
+    flex-shrink: 0;
+    white-space: nowrap;
+}
+.market-ribbon .header-indices-widget .index-val {
+    font-size: 0.88rem !important;
+    line-height: 1.12 !important;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    font-family: 'JetBrains Mono', ui-monospace, monospace;
+    font-variant-numeric: tabular-nums;
+}
+.market-ribbon .header-indices-widget .index-chg {
+    font-size: 0.58rem !important;
+    line-height: 1.1 !important;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    font-family: 'JetBrains Mono', ui-monospace, monospace;
+    font-variant-numeric: tabular-nums;
+}
+.market-ribbon .header-indices-widget .index-expiry-row {
+    margin-top: 0.08rem;
+}
+.market-ribbon .header-indices-widget .index-expiry-select {
+    font-size: 0.6rem !important;
+    padding: 0.12rem 0.24rem !important;
+    height: auto !important;
+    line-height: 1.15;
+    width: 100%;
+    border-radius: 5px;
+}
+
+/* 4 Call/Put 5-Level Summary Cards placed beside HANG SENG */
+.market-ribbon .header-indices-widget .ribbon-cp-card {
+    cursor: pointer;
+    position: relative;
+    transition: border-color 0.18s ease, box-shadow 0.18s ease, transform 0.15s ease;
+    border-top: 2px solid #06B6D4 !important;
+}
+.market-ribbon .header-indices-widget .ribbon-cp-card:hover {
+    transform: translateY(-1px);
+    box-shadow: 0 6px 14px rgba(6, 182, 212, 0.16);
+}
+.market-ribbon .header-indices-widget .ribbon-cp-card.cp-vol-call-itm {
+    border-top-color: #10B981 !important;
+}
+.market-ribbon .header-indices-widget .ribbon-cp-card.cp-vol-call-otm {
+    border-top-color: #06B6D4 !important;
+}
+.market-ribbon .header-indices-widget .ribbon-cp-card.cp-vol-put-itm {
+    border-top-color: #EF4444 !important;
+}
+.market-ribbon .header-indices-widget .ribbon-cp-card.cp-vol-put-otm {
+    border-top-color: #F59E0B !important;
+}
+.market-ribbon .header-indices-widget .ribbon-cp-lbl {
+    font-size: 0.56rem !important;
+    font-weight: 800 !important;
+    letter-spacing: 0.01em;
+}
+.market-ribbon .header-indices-widget .ribbon-cp-val-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.25rem;
+    min-width: 0;
+}
+.market-ribbon .header-indices-widget .ribbon-cp-tag {
+    font-size: 0.46rem !important;
+    padding: 0.08rem 0.24rem !important;
+    border-radius: 4px;
+    line-height: 1.1;
+    white-space: nowrap;
+    flex-shrink: 0;
+}
+.market-ribbon .header-indices-widget .ribbon-cp-val {
+    font-size: 0.88rem !important;
+    font-weight: 800;
+    margin-top: 0;
+}
+.market-ribbon .header-indices-widget .cp-vol-call-itm .ribbon-cp-val { color: #34D399; }
+.market-ribbon .header-indices-widget .cp-vol-call-otm .ribbon-cp-val { color: #22D3EE; }
+.market-ribbon .header-indices-widget .cp-vol-put-itm .ribbon-cp-val { color: #F87171; }
+.market-ribbon .header-indices-widget .cp-vol-put-otm .ribbon-cp-val { color: #FBBF24; }
+.market-ribbon .header-indices-widget .ribbon-cp-sub {
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 0.06rem;
+    font-size: 0.54rem;
+    line-height: 1.15;
+    color: #94A3B8;
+    font-family: 'JetBrains Mono', ui-monospace, monospace;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+    overflow: hidden;
+    border-top: 1px solid rgba(148, 163, 184, 0.14);
+    padding-top: 0.14rem;
+    margin-top: 0.04rem;
+}
+.market-ribbon .header-indices-widget .ribbon-cp-range,
+.market-ribbon .header-indices-widget .ribbon-cp-oi {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+.market-ribbon .header-indices-widget .ribbon-cp-sub em {
+    font-style: normal;
+    color: #CBD5E1;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+.market-ribbon .header-indices-widget .ribbon-cp-sub strong {
+    color: #F1F5F9;
+    font-weight: 700;
+}
+
+/* Light Mode Overrides for Ribbon Call/Put Cards */
+html[data-theme="light"] .market-ribbon .header-indices-widget .cp-vol-call-itm .ribbon-cp-val,
+body.light-mode .market-ribbon .header-indices-widget .cp-vol-call-itm .ribbon-cp-val { color: #059669; }
+html[data-theme="light"] .market-ribbon .header-indices-widget .cp-vol-call-otm .ribbon-cp-val,
+body.light-mode .market-ribbon .header-indices-widget .cp-vol-call-otm .ribbon-cp-val { color: #0891B2; }
+html[data-theme="light"] .market-ribbon .header-indices-widget .cp-vol-put-itm .ribbon-cp-val,
+body.light-mode .market-ribbon .header-indices-widget .cp-vol-put-itm .ribbon-cp-val { color: #DC2626; }
+html[data-theme="light"] .market-ribbon .header-indices-widget .cp-vol-put-otm .ribbon-cp-val,
+body.light-mode .market-ribbon .header-indices-widget .cp-vol-put-otm .ribbon-cp-val { color: #D97706; }
+
+html[data-theme="light"] .market-ribbon .header-indices-widget .ribbon-cp-sub,
+body.light-mode .market-ribbon .header-indices-widget .ribbon-cp-sub {
+    color: #64748B;
+    border-top-color: #E2E8F0;
+}
+html[data-theme="light"] .market-ribbon .header-indices-widget .ribbon-cp-sub em,
+body.light-mode .market-ribbon .header-indices-widget .ribbon-cp-sub em {
+    color: #475569;
+}
+html[data-theme="light"] .market-ribbon .header-indices-widget .ribbon-cp-sub strong,
+body.light-mode .market-ribbon .header-indices-widget .ribbon-cp-sub strong {
+    color: #0F172A;
+}
+html[data-theme="light"] .market-ribbon .header-indices-widget .ribbon-cp-card,
+body.light-mode .market-ribbon .header-indices-widget .ribbon-cp-card {
+    background: #FFFFFF !important;
+    box-shadow: 0 1px 3px rgba(15, 23, 42, 0.06);
+}
+
+/* SAMCO Web Normal Mode sizing inside workspace under 2-row ribbon */
+body:not(.samco-fullscreen-mode) #samco-iframe-wrap {
+    height: calc(100vh - 340px);
+    min-height: 480px;
+}
+body.samco-fullscreen-mode #samco-iframe-wrap,
+body.samco-fullscreen-mode #samco-iframe-wrap.samco-frame-expanded {
+    height: 100%;
+    min-height: 0;
+    flex: 1 1 auto;
+}
+

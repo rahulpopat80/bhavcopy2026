@@ -408,11 +408,25 @@ function startDashboardAfterLogin() {
         }, 500);
     }
 
-    // 2x/sec (500ms) live updater for કોલ પુટ (Call Put) Option Chain & Tickertape Market Mood Index
+    // Live updater for કોલ પુટ (Call Put) Option Chain & ribbon 4-card ITM/OTM sums
     if (!callPutTimer) {
-        callPutTimer = setInterval(() => {
-            if (!isTabActive('tab-call-put')) return;
+        let lastBgCallPutAt = 0;
+        setTimeout(() => {
             if (typeof fetchCallPutAndMmiData === 'function') {
+                lastBgCallPutAt = Date.now();
+                fetchCallPutAndMmiData(false);
+            }
+        }, 350);
+        callPutTimer = setInterval(() => {
+            if (typeof fetchCallPutAndMmiData !== 'function') return;
+            if (isTabActive('tab-call-put')) {
+                lastBgCallPutAt = Date.now();
+                fetchCallPutAndMmiData(false);
+                return;
+            }
+            // Keep the 4 ribbon Call/Put summary cards fresh on all tabs (every 6s)
+            if (Date.now() - lastBgCallPutAt >= 6000) {
+                lastBgCallPutAt = Date.now();
                 fetchCallPutAndMmiData(false);
             }
         }, 500);
@@ -8735,19 +8749,28 @@ function renderOptionChainPanel(oc) {
     setText('cp-atm-ce-vol', `${formatCpExact(s.callAtmVol)} (${formatCpCompact(s.callAtmVol)})`);
     setText('cp-atm-pe-vol', `${formatCpExact(s.putAtmVol)} (${formatCpCompact(s.putAtmVol)})`);
 
-    setText('cp-call-itm-vol', `${formatCpExact(s.callItm5Vol)} (${formatCpCompact(s.callItm5Vol)})`);
+    const setCompactVol = (id, rawVal) => {
+        const el = document.getElementById(id);
+        if (!el) return;
+        const compact = formatCpCompact(rawVal);
+        const exact = formatCpExact(rawVal);
+        el.textContent = compact;
+        el.title = `${exact} (${compact})`;
+    };
+
+    setCompactVol('cp-call-itm-vol', s.callItm5Vol);
     setText('cp-call-itm-range', s.itmRange || '--');
     setText('cp-call-itm-oi', formatCpCompact(s.callItm5Oi));
 
-    setText('cp-call-otm-vol', `${formatCpExact(s.callOtm5Vol)} (${formatCpCompact(s.callOtm5Vol)})`);
+    setCompactVol('cp-call-otm-vol', s.callOtm5Vol);
     setText('cp-call-otm-range', s.otmRange || '--');
     setText('cp-call-otm-oi', formatCpCompact(s.callOtm5Oi));
 
-    setText('cp-put-itm-vol', `${formatCpExact(s.putItm5Vol)} (${formatCpCompact(s.putItm5Vol)})`);
+    setCompactVol('cp-put-itm-vol', s.putItm5Vol);
     setText('cp-put-itm-range', s.otmRange || '--');
     setText('cp-put-itm-oi', formatCpCompact(s.putItm5Oi));
 
-    setText('cp-put-otm-vol', `${formatCpExact(s.putOtm5Vol)} (${formatCpCompact(s.putOtm5Vol)})`);
+    setCompactVol('cp-put-otm-vol', s.putOtm5Vol);
     setText('cp-put-otm-range', s.itmRange || '--');
     setText('cp-put-otm-oi', formatCpCompact(s.putOtm5Oi));
 
@@ -13345,16 +13368,20 @@ window.initSamcoWebTab = function() {
 
     const syncFullscreenUi = (isFull) => {
         document.body.classList.toggle('samco-fullscreen-mode', isFull);
+        if (wrap) wrap.classList.toggle('samco-frame-expanded', isFull);
         if (expandBtn) {
             expandBtn.innerHTML = isFull
                 ? '<i class="fa-solid fa-compress"></i> Exit Full Screen'
-                : '<i class="fa-solid fa-expand"></i> Full Screen';
+                : '<i class="fa-solid fa-expand"></i> Maximize';
         }
     };
 
-    // Enter Full Screen Fit immediately when SAMCO Web tab is opened
+    // Open in Normal Mode by default when clicking SAMCO Web tab.
+    // Enter Full Screen ONLY when the user clicks Maximize (toolbar or minimized dock).
+    const openFullOnce = !!window.__rfSamcoOpenFullscreenOnce;
+    window.__rfSamcoOpenFullscreenOnce = false;
     window.__rfSamcoDockDismissed = false;
-    syncFullscreenUi(true);
+    syncFullscreenUi(openFullOnce);
     if (dock) dock.classList.add('hidden');
     syncProxyUi();
     if (useProxy && typeof fetch === 'function') {
@@ -13409,6 +13436,7 @@ window.initSamcoWebTab = function() {
         if (dockMaxBtn) {
             dockMaxBtn.addEventListener('click', () => {
                 window.__rfSamcoDockDismissed = false;
+                window.__rfSamcoOpenFullscreenOnce = true;
                 const tabSamco = document.getElementById('tab-samco-web');
                 if (tabSamco) tabSamco.click();
             });
@@ -13448,7 +13476,6 @@ window.initSamcoWebTab = function() {
             expandBtn.addEventListener('click', () => {
                 const nextFull = !document.body.classList.contains('samco-fullscreen-mode');
                 syncFullscreenUi(nextFull);
-                wrap.classList.toggle('samco-frame-expanded', nextFull);
             });
         }
         document.addEventListener('keydown', (e) => {
@@ -13458,6 +13485,17 @@ window.initSamcoWebTab = function() {
         });
     }
 };
+
+// Delegated click handler: clicking any top-ribbon Call/Put 5-level card opens Call Put (MMI) tab
+if (!document.body.dataset.ribbonCpClickWired) {
+    document.body.dataset.ribbonCpClickWired = '1';
+    document.addEventListener('click', (e) => {
+        const trigger = e.target && e.target.closest ? e.target.closest('[data-open-call-put="1"]') : null;
+        if (!trigger) return;
+        const tabCallPut = document.getElementById('tab-call-put');
+        if (tabCallPut) tabCallPut.click();
+    });
+}
 
 // ==========================================
 // WHATSAPP WEB EMBEDDED PORTAL TAB (https://web.whatsapp.com/) + FULLSCREEN + MINIMIZE
