@@ -317,6 +317,7 @@
         if (!wrap) return;
 
         const startDrag = (kind, el) => (ev) => {
+            if (ev.target && ev.target.closest('button, input, select')) return;
             if (ev.button !== undefined && ev.button !== 0 && ev.pointerType === 'mouse') return;
             ev.preventDefault();
             ev.stopPropagation();
@@ -769,7 +770,7 @@
                 </div>
                 ${exitDt ? `<div class="mh-sc-sugg-meta-sub">Completed: <strong>${esc(exitDt)}</strong>${durTxt ? ` <span class="mh-sc-sugg-dur">⏱ ${esc(durTxt)}</span>` : ''}</div>` : ''}
                 <div class="mh-sc-sugg-grid is-four">
-                    <div class="mh-sc-tile is-entry-tile"><span>ENTRY</span><strong class="is-entry-val">${esc(trade.entry.priceText)}</strong></div>
+                    <div class="mh-sc-tile is-entry-tile rf-entry-has-btns"><span>ENTRY</span><strong class="is-entry-val">${esc(trade.entry.priceText)}</strong>${window.SamcoOrderBridge ? window.SamcoOrderBridge.renderTradeButtons({ symbol: sig.symbol, exchange: sig.exchange || sig.segment || sig.tab, strike: strikeTxt, optionType: shortSide, expiry: expTxt, entry: entryDisplay, sl: sig.sl, target1: sig.target1, target2: sig.target2, liveLtp: exitRefPx, lotSize: sig.lotSize, source: 'Strike Chart' }) : ''}</div>
                     <div class="mh-sc-tile is-t1-tile"><span>TARGET-1</span><strong class="is-t1-val">${esc(t1Txt)}</strong></div>
                     <div class="mh-sc-tile is-t2-tile"><span>TARGET-2</span><strong class="is-t2-val">${esc(t2Txt)}</strong></div>
                     <div class="mh-sc-tile is-sl-tile"><span>SL</span><strong class="is-sl-val">${esc(slTxt)}</strong></div>

@@ -38,7 +38,7 @@
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
     <meta name="apple-mobile-web-app-title" content="RahulFinance">
     <!-- Stylesheet -->
-    <link rel="stylesheet" href="/style.css?v=20270102otmoi1">
+    <link rel="stylesheet" href="/style.css?v=20270102qo1">
     <!-- Import Map for @tanstack/table-core v9 ESM -->
     <script type="importmap">
     {
@@ -2681,6 +2681,105 @@
                     <i class="fa-solid fa-circle-info" style="color:#38bdf8;"></i>
                     <span><strong>Banned/Blocked PC ઉપાય:</strong> ડિફોલ્ટ <strong>Server Proxy Mode (/api/samco-proxy)</strong> દ્વારા તમારા કોમ્પ્યુટર/ઓફિસ નેટવર્ક પર <code>web.samco.in</code> બ્લોક હોય તો પણ લોગીન અને ટ્રેડિંગ ચાલુ રહે છે.</span>
                 </div>
+                <div class="samco-qo-panel is-side-buy" id="samco-qo-panel" aria-label="SAMCO Quick-Order Execution Form">
+                    <div class="samco-qo-head">
+                        <div class="samco-qo-head-left">
+                            <span class="samco-qo-title"><i class="fa-solid fa-bolt" aria-hidden="true"></i> SAMCO Quick-Order</span>
+                            <span id="samco-qo-source-badge" class="samco-qo-src-badge hidden"></span>
+                            <div class="samco-qo-side-toggle" role="group" aria-label="Transaction Type">
+                                <button type="button" id="samco-qo-side-buy" class="samco-qo-side-btn is-buy active">BUY</button>
+                                <button type="button" id="samco-qo-side-sell" class="samco-qo-side-btn is-sell">SELL</button>
+                            </div>
+                        </div>
+                        <button type="button" id="samco-qo-toggle-btn" class="samco-qo-toggle-btn"><i class="fa-solid fa-chevron-up" aria-hidden="true"></i> Hide</button>
+                    </div>
+                    <div class="samco-qo-body" id="samco-qo-body">
+                        <div class="samco-qo-grid">
+                            <label class="samco-qo-field">
+                                <span>Exchange</span>
+                                <select id="samco-qo-exchange">
+                                    <option value="NFO">NFO</option>
+                                    <option value="MCX">MCX</option>
+                                    <option value="BFO">BFO</option>
+                                    <option value="NSE">NSE</option>
+                                    <option value="BSE">BSE</option>
+                                </select>
+                            </label>
+                            <label class="samco-qo-field is-symbol">
+                                <span>SAMCO Trading Symbol</span>
+                                <div class="samco-qo-sym-wrap">
+                                    <input type="text" id="samco-qo-symbol" placeholder="e.g. NIFTY27JAN25200CE" autocomplete="off" spellcheck="false">
+                                    <button type="button" id="samco-qo-copy-btn" class="samco-qo-copy-btn" title="Copy Trading Symbol" aria-label="Copy SAMCO Trading Symbol"><i class="fa-regular fa-copy" aria-hidden="true"></i></button>
+                                </div>
+                            </label>
+                            <label class="samco-qo-field">
+                                <span>Script</span>
+                                <input type="text" id="samco-qo-base" placeholder="NIFTY" autocomplete="off">
+                            </label>
+                            <label class="samco-qo-field is-narrow">
+                                <span>Strike</span>
+                                <input type="text" id="samco-qo-strike" placeholder="25200" inputmode="decimal">
+                            </label>
+                            <label class="samco-qo-field is-narrow">
+                                <span>Type</span>
+                                <select id="samco-qo-opttype">
+                                    <option value="CE">CE</option>
+                                    <option value="PE">PE</option>
+                                    <option value="FUT">FUT</option>
+                                    <option value="EQ">EQ</option>
+                                </select>
+                            </label>
+                            <label class="samco-qo-field">
+                                <span>Expiry</span>
+                                <input type="text" id="samco-qo-expiry" placeholder="25JAN2027" autocomplete="off">
+                            </label>
+                            <label class="samco-qo-field is-narrow">
+                                <span>Order Type</span>
+                                <select id="samco-qo-order-type">
+                                    <option value="LIMIT">LIMIT</option>
+                                    <option value="MARKET">MARKET</option>
+                                    <option value="SL">SL</option>
+                                    <option value="SL-M">SL-M</option>
+                                </select>
+                            </label>
+                            <label class="samco-qo-field is-narrow">
+                                <span>Product</span>
+                                <select id="samco-qo-product">
+                                    <option value="NRML">NRML</option>
+                                    <option value="MIS">MIS</option>
+                                    <option value="CNC">CNC</option>
+                                </select>
+                            </label>
+                            <label class="samco-qo-field is-narrow">
+                                <span>Entry Price (₹)</span>
+                                <input type="number" id="samco-qo-price" step="0.05" min="0" placeholder="0.00">
+                            </label>
+                            <label class="samco-qo-field is-narrow">
+                                <span>Stop-Loss (₹)</span>
+                                <input type="number" id="samco-qo-sl" step="0.05" min="0" placeholder="0.00">
+                            </label>
+                            <label class="samco-qo-field is-lots-focus">
+                                <span>Number of Lots</span>
+                                <input type="number" id="samco-qo-lots" min="1" step="1" value="1" inputmode="numeric" aria-label="Number of Lots">
+                            </label>
+                            <label class="samco-qo-field is-narrow">
+                                <span>Lot Size</span>
+                                <input type="number" id="samco-qo-lotsize" min="1" step="1" value="1" inputmode="numeric">
+                            </label>
+                            <div class="samco-qo-qty-box" aria-live="polite">
+                                <span>Total Qty <small>(Lots × Size)</small></span>
+                                <strong id="samco-qo-total-qty">1</strong>
+                                <em id="samco-qo-est-value">--</em>
+                            </div>
+                            <div class="samco-qo-action-wrap">
+                                <button type="button" id="samco-qo-place-btn" class="samco-qo-place-btn is-buy">
+                                    <i class="fa-solid fa-bolt" aria-hidden="true"></i> Place BUY · ORDER
+                                </button>
+                            </div>
+                        </div>
+                        <div id="samco-qo-status" class="samco-qo-status hidden" role="status" aria-live="polite"></div>
+                    </div>
+                </div>
                 <div class="samco-iframe-wrap" id="samco-iframe-wrap">
                     <iframe id="samco-web-iframe" data-src="https://web.samco.in/" title="SAMCO Web Trading Portal" allow="clipboard-read; clipboard-write; fullscreen" referrerpolicy="no-referrer-when-downgrade"></iframe>
                 </div>
@@ -3454,11 +3553,12 @@
     <script src="/rf-i18n.js" defer></script>
     <script src="/rf-tradingview-charts.js?v=20270102std1" defer></script>
     <script src="/ai-charts-engine.js?v=20270101hol1" defer></script>
+    <script src="/rf-samco-order-bridge.js?v=20270102qo1" defer></script>
     <script src="/ai-digital-engine.js?v=20270102planfix1" defer></script>
     <script src="/master-hub-engine.js?v=20270102planfix1" defer></script>
-    <script src="/rf-ai-charts.js?v=20270102std1" defer></script>
+    <script src="/rf-ai-charts.js?v=20270102qo1" defer></script>
     <script src="/aio-strategy-engine.js?v=20270101hol1" defer></script>
-    <script src="/rf-notif-hub.js?v=20270102planfix1" defer></script>
+    <script src="/rf-notif-hub.js?v=20270102qo1" defer></script>
     <script src="/rf-net-health.js?v=20261214a" defer></script>
     <script src="/rf-terminal-ui.js?v=20261231mh28" defer></script>
     <script type="module" src="/rf-tanstack-grid.js"></script>
@@ -3467,12 +3567,12 @@
     <script src="/demo-trading-engine.js?v=20261231demo5" defer></script>
     <script src="/rf-demo-trading.js?v=20270101ldr3" defer></script>
     <script src="/strike-chart-engine.js?v=20261229mh17" defer></script>
-    <script src="/rf-strike-chart.js?v=20270101oe1" defer></script>
+    <script src="/rf-strike-chart.js?v=20270102qo1" defer></script>
     <script src="/intraday-scalping-engine.js?v=20270102planfix1" defer></script>
-    <script src="/rf-master-hub.js?v=20270102planfix1" defer></script>
+    <script src="/rf-master-hub.js?v=20270102qo1" defer></script>
     <script src="/rf-intraday-engine.js?v=20261230mh26" defer></script>
     <script src="/special-equity-engine.js?v=20270102planfix1" defer></script>
-    <script src="/rf-special-equity.js?v=20261230mh26" defer></script>
+    <script src="/rf-special-equity.js?v=20270102qo1" defer></script>
     <script src="/other-equities-engine.js?v=20270101oe5" defer></script>
     <!-- NSE Leader Interactive Chart Modal -->
     <div id="rf-leader-chart-modal" class="rf-ldr-modal hidden" role="dialog" aria-modal="true" aria-label="Leader Stock Chart">
@@ -3528,7 +3628,7 @@
         </div>
     </div>
 
-    <script src="/rf-other-equities.js?v=20270101uni2" defer></script>
+    <script src="/rf-other-equities.js?v=20270102qo1" defer></script>
     <script src="/rf-leaders.js?v=20270101ldr3" defer></script>
     <script src="/rf-sidebar-badges.js?v=20270101oe1" defer></script>
     <script src="/rf-news-ticker.js?v=20270102std1" defer></script>

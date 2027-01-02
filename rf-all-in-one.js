@@ -1269,7 +1269,7 @@
                     <strong class="rf-ai-opt-contract" id="aio-card-contract-${tabKey}">${escapeHtml(contractLabel)}</strong>
                 </div>
                 <div class="rf-ai-win-sec is-entry-sec rf-ai-win-pair-flex">
-                    <div class="rf-ai-win-row is-entry"><span>ATM Entry:</span><strong>${pfx}${fmtRounded(liveSig.entry)}</strong></div>
+                    <div class="rf-ai-win-row is-entry"><span>ATM Entry:</span><strong class="rf-entry-inline">${pfx}${fmtRounded(liveSig.entry)}${window.SamcoOrderBridge ? window.SamcoOrderBridge.renderTradeButtons({ symbol: liveSig.symbolCode || liveSig.symbol || contractLabel, exchange: liveSig.module === 'MCX' ? 'MCX' : (String(liveSig.symbolCode || '').includes('SENSEX') ? 'BFO' : 'NFO'), strike: liveSig.strike || liveSig.atmStrike || '', optionType: liveSig.optType || (isCallSide ? 'CE' : 'PE'), expiry: liveSig.expiryTag || liveSig.expiry || expToken || '', entry: liveSig.entry, sl: liveSig.sl1 || liveSig.sl, target1: liveSig.tgt1, target2: liveSig.tgt2, liveLtp: liveSig.liveLtp, lotSize: liveSig.lotSize, source: liveSig.module || 'All-In-One' }) : ''}</strong></div>
                     <div class="rf-ai-win-row is-pts"><span>Points Targeted:</span><strong>${escapeHtml(ptsText)}</strong></div>
                 </div>
                 <div class="rf-ai-win-sec is-ltp-sec">
@@ -2061,7 +2061,7 @@
                         </div>
                     </td>
                     <td>${fmtNum(sig.pointsTargeted, d)} pts</td>
-                    <td>₹${fmtNum(sig.entry, d)}</td>
+                    <td class="mh-entry-cell"><span class="rf-entry-val">₹${fmtNum(sig.entry, d)}</span>${window.SamcoOrderBridge ? window.SamcoOrderBridge.renderTradeButtons({ symbol: sig.symbolCode || sig.symbol || sig.scriptName, exchange: sig.module === 'MCX' ? 'MCX' : (String(sig.symbolCode || '').includes('SENSEX') ? 'BFO' : 'NFO'), strike: sig.strike || sig.atmStrike || '', optionType: sig.optType || (isCall ? 'CE' : 'PE'), expiry: sig.expiryTag || sig.expiry || '', entry: sig.entry, sl: sig.sl1 || sig.sl, target1: sig.tgt1, target2: sig.tgt2, liveLtp: sig.liveLtp, lotSize: sig.lotSize, source: sig.module || 'All-In-One' }) : ''}</td>
                     <td><span class="aio-ltp-tick${marketOpen ? '' : ' is-closed'}" data-aio-ltp-cell="${escapeHtml(sig.id)}">₹${fmtNum(sig.liveLtp, d)}</span>${marketOpen ? '' : '<span class="aio-closed-pill">CLOSED</span>'}</td>
                     <td class="${tgtPtsCls}" style="font-weight:700; white-space:nowrap;">${escapeHtml(tgtPtsTxt)}</td>
                     <td class="aio-txt-green">₹${fmtNum(sig.tgt1, d)}</td>

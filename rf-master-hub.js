@@ -1442,7 +1442,7 @@
                     <td class="mh-chk-cell">
                         <input type="checkbox" class="mh-pin-chk" data-mh-pin="${esc(sig.id)}" ${sig.pinned ? 'checked' : ''} aria-label="Pin ${esc(sig.symbol)} ${esc(sig.strike)} ${shortSide}">
                     </td>
-                    <td class="mh-num">₹${fmtNum(sig.entry, 2)}</td>
+                    <td class="mh-num mh-entry-cell"><span class="rf-entry-val">₹${fmtNum(sig.entry, 2)}</span>${window.SamcoOrderBridge ? window.SamcoOrderBridge.renderTradeButtons({ symbol: sig.symbol, exchange: sig.exchange || sig.segment || sig.tab, strike: sig.strike, optionType: shortSide, expiry: sig.expiryTag || sig.expiry || '', entry: sig.entry, sl: sig.sl, target1: sig.target1, target2: sig.target2, liveLtp: sig.liveLtp, lotSize: sig.lotSize, source: sig.segment || 'Master Hub' }) : ''}</td>
                     <td class="mh-num${eng && typeof eng.isLtpFrozen === 'function' && eng.isLtpFrozen(sig) ? ' mh-ltp-frozen' : ''}" data-f="ltp"${eng && typeof eng.isLtpFrozen === 'function' && eng.isLtpFrozen(sig) ? ' title="LTP permanently frozen at Target-2 hit price"' : ''}>₹${fmtNum(sig.liveLtp, 2)}${eng && typeof eng.isLtpFrozen === 'function' && eng.isLtpFrozen(sig) ? ' 🔒' : ''}</td>
                     <td class="mh-num mh-td-pnl ${pnlCls}" data-f="pnl">${fmtSignedInr(sig.pnl)}</td>
                     <td class="mh-num is-t1">₹${fmtNum(sig.target1, 2)}</td>

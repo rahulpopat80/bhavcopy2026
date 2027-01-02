@@ -3908,7 +3908,7 @@
                 <td class="mh-narration-cell">${buildNarrationCellInner(rec)}</td>
                 <td class="mh-num">${escapeHtml(String(rec.lotSize || '--'))}</td>
                 <td class="mh-chk-cell"><input type="checkbox" class="mh-pin-chk" ${isPin ? 'checked' : ''} aria-label="Pin ${escapeHtml(rec.symbolBase)}"></td>
-                <td class="mh-num" data-role="entry">₹${fmtNum(rec.entry, 2)}</td>
+                <td class="mh-num mh-entry-cell" data-role="entry"><span class="rf-entry-val" data-role="entry-val">₹${fmtNum(rec.entry, 2)}</span>${window.SamcoOrderBridge ? window.SamcoOrderBridge.renderTradeButtons({ symbol: rec.symbolBase, exchange: rec.exchange || rec.segment || rec.tab || mod.label, strike: rec.strike, optionType: shortSide, expiry: rec.expiryTag || rec.expiry || '', entry: rec.entry, sl: rec.sl, target1: rec.target1, target2: rec.target2, liveLtp: rec.liveLtp, lotSize: rec.lotSize, source: mod.short || mod.label || 'Notifications' }) : ''}</td>
                 <td class="mh-num" data-role="ltp">₹${fmtNum(rec.liveLtp, 2)}</td>
                 <td class="mh-num mh-td-pnl ${pnl > 0 ? 'is-pos' : (pnl < 0 ? 'is-neg' : '')}" data-role="pnl">${escapeHtml(fmtInr(pnl, 0))}</td>
                 <td class="mh-num is-t1" data-role="t1">₹${fmtNum(rec.target1, 2)}</td>
@@ -3929,7 +3929,7 @@
                 contractSig,
                 pinChk: tr.querySelector('.mh-pin-chk'),
                 seenBtn: tr.querySelector('.notif-seen-btn'),
-                entryEl: tr.querySelector('[data-role="entry"]'),
+                entryEl: tr.querySelector('[data-role="entry-val"]') || tr.querySelector('[data-role="entry"]'),
                 ltpEl: tr.querySelector('[data-role="ltp"]'),
                 t1El: tr.querySelector('[data-role="t1"]'),
                 t2El: tr.querySelector('[data-role="t2"]'),

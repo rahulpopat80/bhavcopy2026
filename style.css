@@ -19351,3 +19351,424 @@ body.light-mode #option-tips-table.mh-tbl tbody td,
         font-size: 0.78rem !important;
     }
 }
+
+/* =========================================================================
+   Unified Entry Signal BUY / SELL Buttons & SAMCO Quick-Order Panel
+   ========================================================================= */
+.mh-entry-cell {
+    white-space: nowrap !important;
+}
+.rf-entry-val {
+    display: inline-block;
+    vertical-align: middle;
+}
+.rf-entry-inline {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.3rem;
+    flex-wrap: nowrap;
+}
+.rf-entry-has-btns {
+    display: flex !important;
+    flex-direction: column;
+    align-items: center;
+    gap: 0.18rem;
+}
+.rf-entry-trade-btns {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.22rem;
+    margin-left: 0.32rem;
+    vertical-align: middle;
+}
+.rf-entry-has-btns .rf-entry-trade-btns {
+    margin-left: 0;
+    margin-top: 0.08rem;
+}
+.rf-qo-btn {
+    appearance: none;
+    border: 0;
+    border-radius: 4px;
+    padding: 0.16rem 0.36rem;
+    font-family: Arial, Helvetica, sans-serif !important;
+    font-size: 0.62rem !important;
+    font-weight: 800 !important;
+    letter-spacing: 0.03em;
+    line-height: 1.1;
+    color: #FFFFFF !important;
+    cursor: pointer;
+    text-transform: uppercase;
+    transition: transform 0.12s ease, filter 0.12s ease, box-shadow 0.12s ease;
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.35);
+    flex-shrink: 0;
+}
+.rf-qo-btn.is-buy {
+    background: #10B981 !important;
+}
+.rf-qo-btn.is-sell {
+    background: #EF4444 !important;
+}
+.rf-qo-btn:hover {
+    filter: brightness(1.1);
+    transform: translateY(-1px);
+}
+.rf-qo-btn:active {
+    transform: translateY(0);
+    filter: brightness(0.95);
+}
+.rf-qo-btn:focus-visible {
+    outline: 2px solid #F8FAFC;
+    outline-offset: 1px;
+}
+
+/* SAMCO Quick-Order Execution Panel */
+.samco-qo-panel {
+    margin: 0.45rem 0 0.55rem;
+    border-radius: 10px;
+    background: linear-gradient(180deg, #0D1526 0%, #0A101E 100%);
+    border: 1px solid #1E293B;
+    box-shadow: 0 6px 18px rgba(0, 0, 0, 0.28);
+    overflow: hidden;
+    font-family: Arial, Helvetica, sans-serif;
+}
+.samco-qo-panel.is-side-buy {
+    border-top: 2px solid #10B981;
+}
+.samco-qo-panel.is-side-sell {
+    border-top: 2px solid #EF4444;
+}
+.samco-qo-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.6rem;
+    padding: 0.45rem 0.72rem;
+    background: rgba(15, 23, 42, 0.9);
+    border-bottom: 1px solid rgba(51, 65, 85, 0.65);
+    flex-wrap: wrap;
+}
+.samco-qo-head-left {
+    display: flex;
+    align-items: center;
+    gap: 0.55rem;
+    flex-wrap: wrap;
+}
+.samco-qo-title {
+    font-size: 0.84rem;
+    font-weight: 800;
+    color: #F8FAFC;
+    letter-spacing: 0.02em;
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+}
+.samco-qo-title i {
+    color: #F59E0B;
+}
+.samco-qo-src-badge {
+    font-size: 0.66rem;
+    font-weight: 700;
+    padding: 0.16rem 0.45rem;
+    border-radius: 4px;
+    background: rgba(56, 189, 248, 0.15);
+    border: 1px solid rgba(56, 189, 248, 0.4);
+    color: #7DD3FC;
+    text-transform: uppercase;
+    letter-spacing: 0.03em;
+}
+.samco-qo-side-toggle {
+    display: inline-flex;
+    border-radius: 6px;
+    overflow: hidden;
+    border: 1px solid #334155;
+    background: #070B14;
+}
+.samco-qo-side-btn {
+    border: 0;
+    padding: 0.24rem 0.7rem;
+    font-size: 0.72rem;
+    font-weight: 800;
+    letter-spacing: 0.04em;
+    background: transparent;
+    color: #94A3B8;
+    cursor: pointer;
+    transition: background-color 0.14s ease, color 0.14s ease;
+}
+.samco-qo-side-btn.is-buy.active {
+    background: #10B981;
+    color: #FFFFFF;
+}
+.samco-qo-side-btn.is-sell.active {
+    background: #EF4444;
+    color: #FFFFFF;
+}
+.samco-qo-toggle-btn {
+    border: 1px solid #334155;
+    background: rgba(30, 41, 59, 0.7);
+    color: #CBD5E1;
+    border-radius: 6px;
+    padding: 0.22rem 0.55rem;
+    font-size: 0.7rem;
+    font-weight: 700;
+    cursor: pointer;
+}
+.samco-qo-toggle-btn:hover {
+    background: #334155;
+    color: #FFFFFF;
+}
+.samco-qo-body {
+    padding: 0.58rem 0.72rem 0.62rem;
+}
+.samco-qo-grid {
+    display: grid;
+    grid-template-columns: 76px minmax(175px, 1.5fr) 105px 86px 68px 104px 86px 76px 92px 92px 96px 80px minmax(112px, 0.9fr) minmax(170px, 1.3fr);
+    gap: 0.45rem;
+    align-items: end;
+}
+.samco-qo-field {
+    display: flex;
+    flex-direction: column;
+    gap: 0.2rem;
+    min-width: 0;
+}
+.samco-qo-field > span {
+    font-size: 0.64rem;
+    font-weight: 700;
+    color: #94A3B8;
+    text-transform: uppercase;
+    letter-spacing: 0.03em;
+    white-space: nowrap;
+}
+.samco-qo-field input,
+.samco-qo-field select {
+    width: 100%;
+    height: 32px;
+    padding: 0 0.45rem;
+    border-radius: 6px;
+    border: 1px solid #334155;
+    background: #0F172A;
+    color: #F8FAFC;
+    font-size: 0.8rem;
+    font-weight: 700;
+    box-sizing: border-box;
+    outline: none;
+    transition: border-color 0.14s ease, box-shadow 0.14s ease;
+}
+.samco-qo-field input:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+}
+.samco-qo-field input:focus,
+.samco-qo-field select:focus {
+    border-color: #38BDF8;
+    box-shadow: 0 0 0 2px rgba(56, 189, 248, 0.24);
+}
+.samco-qo-field.is-lots-focus > span {
+    color: #FCD34D;
+}
+.samco-qo-field.is-lots-focus input {
+    border-color: #F59E0B;
+    background: rgba(245, 158, 11, 0.1);
+    color: #FFFFFF;
+}
+.samco-qo-field.is-lots-focus input:focus {
+    border-color: #FBBF24;
+    box-shadow: 0 0 0 3px rgba(245, 158, 11, 0.35);
+}
+.samco-qo-sym-wrap {
+    display: flex;
+    align-items: center;
+    gap: 0.25rem;
+}
+.samco-qo-copy-btn {
+    height: 32px;
+    width: 30px;
+    flex-shrink: 0;
+    border-radius: 6px;
+    border: 1px solid #334155;
+    background: #1E293B;
+    color: #CBD5E1;
+    cursor: pointer;
+}
+.samco-qo-copy-btn:hover {
+    color: #FFFFFF;
+    border-color: #38BDF8;
+}
+.samco-qo-qty-box {
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    min-height: 46px;
+    padding: 0.22rem 0.5rem;
+    border-radius: 6px;
+    background: rgba(16, 185, 129, 0.1);
+    border: 1px solid rgba(16, 185, 129, 0.35);
+    line-height: 1.15;
+}
+.samco-qo-qty-box > span {
+    font-size: 0.6rem;
+    font-weight: 700;
+    color: #94A3B8;
+    text-transform: uppercase;
+}
+.samco-qo-qty-box > span small {
+    font-size: 0.56rem;
+    text-transform: none;
+    opacity: 0.85;
+}
+.samco-qo-qty-box > strong {
+    font-size: 0.94rem;
+    font-weight: 800;
+    color: #34D399;
+    font-variant-numeric: tabular-nums;
+}
+.samco-qo-qty-box > em {
+    font-style: normal;
+    font-size: 0.66rem;
+    color: #CBD5E1;
+    font-variant-numeric: tabular-nums;
+}
+.samco-qo-place-btn {
+    width: 100%;
+    height: 36px;
+    padding: 0 0.7rem;
+    border: 0;
+    border-radius: 7px;
+    font-size: 0.78rem;
+    font-weight: 800;
+    letter-spacing: 0.02em;
+    color: #FFFFFF;
+    cursor: pointer;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    transition: transform 0.12s ease, filter 0.12s ease;
+    box-shadow: 0 3px 10px rgba(0, 0, 0, 0.3);
+}
+.samco-qo-place-btn.is-buy {
+    background: linear-gradient(135deg, #10B981, #059669);
+}
+.samco-qo-place-btn.is-sell {
+    background: linear-gradient(135deg, #EF4444, #DC2626);
+}
+.samco-qo-place-btn:hover:not(:disabled) {
+    filter: brightness(1.08);
+    transform: translateY(-1px);
+}
+.samco-qo-place-btn:disabled {
+    opacity: 0.6;
+    cursor: wait;
+}
+.samco-qo-status {
+    margin-top: 0.45rem;
+    padding: 0.38rem 0.62rem;
+    border-radius: 6px;
+    font-size: 0.76rem;
+    font-weight: 700;
+    line-height: 1.35;
+}
+.samco-qo-status.is-info {
+    background: rgba(56, 189, 248, 0.12);
+    border: 1px solid rgba(56, 189, 248, 0.35);
+    color: #7DD3FC;
+}
+.samco-qo-status.is-success {
+    background: rgba(16, 185, 129, 0.14);
+    border: 1px solid rgba(16, 185, 129, 0.45);
+    color: #6EE7B7;
+}
+.samco-qo-status.is-warn {
+    background: rgba(245, 158, 11, 0.14);
+    border: 1px solid rgba(245, 158, 11, 0.45);
+    color: #FCD34D;
+}
+.samco-qo-status.is-error {
+    background: rgba(239, 68, 68, 0.14);
+    border: 1px solid rgba(239, 68, 68, 0.45);
+    color: #FCA5A5;
+}
+
+/* Light Mode support for SAMCO Quick-Order Panel */
+body.light-mode .samco-qo-panel {
+    background: #F8FAFC;
+    border-color: #CBD5E1;
+    box-shadow: 0 4px 12px rgba(15, 23, 42, 0.08);
+}
+body.light-mode .samco-qo-head {
+    background: #EFF6FF;
+    border-bottom-color: #CBD5E1;
+}
+body.light-mode .samco-qo-title {
+    color: #0F172A;
+}
+body.light-mode .samco-qo-field > span {
+    color: #475569;
+}
+body.light-mode .samco-qo-field input,
+body.light-mode .samco-qo-field select {
+    background: #FFFFFF;
+    color: #0F172A;
+    border-color: #CBD5E1;
+}
+body.light-mode .samco-qo-field.is-lots-focus > span {
+    color: #B45309;
+}
+body.light-mode .samco-qo-field.is-lots-focus input {
+    background: #FFFBEB;
+    color: #0F172A;
+    border-color: #F59E0B;
+}
+body.light-mode .samco-qo-copy-btn,
+body.light-mode .samco-qo-toggle-btn {
+    background: #FFFFFF;
+    color: #334155;
+    border-color: #CBD5E1;
+}
+body.light-mode .samco-qo-qty-box {
+    background: #ECFDF5;
+    border-color: #6EE7B7;
+}
+body.light-mode .samco-qo-qty-box > strong {
+    color: #047857;
+}
+body.light-mode .samco-qo-qty-box > em {
+    color: #334155;
+}
+body.light-mode .samco-qo-status.is-warn {
+    background: #FFFBEB;
+    color: #92400E;
+    border-color: #FCD34D;
+}
+body.light-mode .samco-qo-status.is-success {
+    background: #ECFDF5;
+    color: #065F46;
+    border-color: #6EE7B7;
+}
+body.light-mode .samco-qo-status.is-error {
+    background: #FEF2F2;
+    color: #991B1B;
+    border-color: #FCA5A5;
+}
+
+@media (max-width: 1450px) {
+    .samco-qo-grid {
+        grid-template-columns: repeat(auto-fit, minmax(110px, 1fr));
+    }
+    .samco-qo-field.is-symbol {
+        grid-column: span 2;
+    }
+    .samco-qo-action-wrap {
+        grid-column: span 2;
+    }
+}
+@media (max-width: 640px) {
+    .samco-qo-grid {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+    .samco-qo-field.is-symbol,
+    .samco-qo-qty-box,
+    .samco-qo-action-wrap {
+        grid-column: span 2;
+    }
+}
+

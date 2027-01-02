@@ -571,7 +571,7 @@
                     </div>
 
                     <div class="seq-levels-row">
-                        <div><span>ENTRY</span><strong>${lv?.entry > 0 ? `₹${fmtNum(lv.entry, 2)}` : '--'}</strong></div>
+                        <div class="rf-entry-has-btns"><span>ENTRY</span><strong>${lv?.entry > 0 ? `₹${fmtNum(lv.entry, 2)}` : '--'}</strong>${(lv?.entry > 0 && window.SamcoOrderBridge) ? window.SamcoOrderBridge.renderTradeButtons({ symbol: stock.symbol, exchange: 'NFO', strike: c?.strike, optionType: c?.optionType || (usePe ? 'PE' : 'CE'), expiry: c?.expiryTag || '', entry: lv.entry, sl: lv.sl, target1: lv.target1, target2: lv.target2, liveLtp: c?.ltp || lv.entry, lotSize: c?.lotSize || stock.defaultLot, source: 'Special Equities' }) : ''}</div>
                         <div class="is-t1"><span>TARGET-1</span><strong>${lv?.target1 > 0 ? `₹${fmtNum(lv.target1, 2)}` : '--'}</strong></div>
                         <div class="is-t2"><span>TARGET-2</span><strong>${lv?.target2 > 0 ? `₹${fmtNum(lv.target2, 2)}` : '--'}</strong></div>
                         <div class="is-sl"><span>SL</span><strong>${lv?.sl > 0 ? `₹${fmtNum(lv.sl, 2)}` : '--'}</strong></div>
@@ -622,7 +622,7 @@
                     <td class="seq-chk-cell">
                         <input type="checkbox" class="seq-pin-chk" data-seq-pin="${esc(sig.id)}" ${sig.pinned ? 'checked' : ''} aria-label="Pin ${esc(sig.symbol)} ${esc(sig.strike)} ${esc(sig.optionType)} to top">
                     </td>
-                    <td class="seq-num">₹${fmtNum(sig.entry, 2)}</td>
+                    <td class="seq-num mh-entry-cell"><span class="rf-entry-val">₹${fmtNum(sig.entry, 2)}</span>${window.SamcoOrderBridge ? window.SamcoOrderBridge.renderTradeButtons({ symbol: sig.symbol, exchange: 'NFO', strike: sig.strike, optionType: sig.optionType === 'PE' ? 'PE' : 'CE', expiry: sig.expiryTag || '', entry: sig.entry, sl: sig.sl, target1: sig.target1, target2: sig.target2, liveLtp: sig.liveLtp, lotSize: sig.lotSize, source: 'Special Equities' }) : ''}</td>
                     <td class="seq-num seq-ltp-cell" data-f="ltp">₹${fmtNum(sig.liveLtp, 2)}</td>
                     <td class="seq-num ${pnlCls}" data-f="pnl">${fmtSignedInr(sig.pnl)}</td>
                     <td class="seq-num is-t1">₹${fmtNum(sig.target1, 2)}</td>

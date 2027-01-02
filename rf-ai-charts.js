@@ -3051,7 +3051,7 @@
             </div>
             ${optBarHtml}
             <div class="rf-ai-win-sec is-entry-sec rf-ai-win-pair-flex">
-                <div class="rf-ai-win-row is-entry"><span>${escapeHtml(tr('aic_sig_entry_price'))}:</span><strong>${pfx}${fmtWinRounded(entry)}</strong></div>
+                <div class="rf-ai-win-row is-entry"><span>${escapeHtml(tr('aic_sig_entry_price'))}:</span><strong class="rf-entry-inline">${pfx}${fmtWinRounded(entry)}${window.SamcoOrderBridge ? window.SamcoOrderBridge.renderTradeButtons({ symbol: fallbackSym, exchange: pane.exchange || (/(GOLD|SILVER|CRUDE|NATURAL|COPPER|ZINC)/i.test(fallbackSym) ? 'MCX' : (fallbackSym.includes('SENSEX') ? 'BFO' : 'NFO')), strike: plan?.atmStrike || plan?.strike || '', optionType: plan?.optType || (isBuy ? 'CE' : 'PE'), expiry: plan?.expiryTag || plan?.expiry || '', entry, sl: s1, target1: t1, target2: t2, liveLtp: plan?.liveAtmPrice || entry, lotSize: plan?.lotSize || 0, source: isDigital ? 'AI Digital' : 'AI Charts' }) : ''}</strong></div>
                 <div class="rf-ai-win-row is-pts"><span>${escapeHtml(tr('aic_sig_pts_targeted'))}:</span><strong>${escapeHtml(ptsText)}</strong></div>
             </div>
             <div class="rf-ai-win-sec rf-ai-win-tgt-sl-grid">
@@ -5603,7 +5603,7 @@
                 <td class="mh-chk-cell">
                     <input type="checkbox" class="mh-pin-chk" data-aid-lock-key="${escapeHtml(rawAidKey)}" ${isLocked ? 'checked' : ''} title="${isLocked ? 'Locked at top (uncheck to unlock)' : 'Check to pin on top'}" aria-label="Pin ${escapeHtml(displaySym)} to top">
                 </td>
-                <td class="mh-num">${escapeHtml(fmtAidMoney(eNum))}</td>
+                <td class="mh-num mh-entry-cell"><span class="rf-entry-val">${escapeHtml(fmtAidMoney(eNum))}</span>${window.SamcoOrderBridge ? window.SamcoOrderBridge.renderTradeButtons({ symbol: scriptCode || displaySym, exchange: item.exchange || (/(GOLD|SILVER|CRUDE|NATURAL|COPPER|ZINC)/i.test(scriptCode) ? 'MCX' : (String(scriptCode).includes('SENSEX') ? 'BFO' : 'NFO')), strike: rowStrike > 0 ? rowStrike : '', optionType: rowOptType, expiry: expText !== '--' ? expText : '', entry: eNum, sl: slNum, target1: t1Num, target2: t2Num, liveLtp: liveNumVal, lotSize: lotNum, source: srcBadgeText || 'AI Digital' }) : ''}</td>
                 <td class="mh-num aid-ltp-cell" title="${escapeHtml(ltpTitle)}"><span class="aid-ltp-val">${escapeHtml(String(ltpRes.text || '--').startsWith('₹') ? ltpRes.text : (Number(ltpRes.ltp) > 0 ? fmtAidMoney(ltpRes.ltp) : (ltpRes.text || '--')))}</span></td>
                 <td class="mh-num mh-td-pnl ${pnlCls}">${escapeHtml(pnlText)}</td>
                 <td class="mh-num is-t1">${escapeHtml(fmtAidMoney(t1Num))}</td>
