@@ -19129,5 +19129,177 @@ body.light-mode .cc-level-box {
     border-color: #E2E8F0 !important;
 }
 
+/* =========================================================================
+   UNIVERSAL ENTRY TABLES — CRYSTAL-CLEAR ARIAL TYPOGRAPHY (ALL MODULES)
+   Applies across Master Command Hub, NOTIFICATION MSG (main + events + tips),
+   Other Equities, AI DIGITAL LIST, OPTION TIPS, Stock Research (Leader),
+   Option Chain, Demo Trading, and Admin tables.
+   ========================================================================= */
+.mh-tbl,
+.mh-tbl.notif-main-tbl,
+.mh-tbl.notif-events-tbl,
+#option-tips-table.mh-tbl,
+.rf-ldr-tbl,
+.data-table,
+.oc-table,
+.aic-oc-table,
+.notif-tips-tbl,
+.cc-ind-info-table,
+#main-app table {
+    font-family: Arial, 'Helvetica Neue', Helvetica, sans-serif !important;
+    font-variant-numeric: tabular-nums !important;
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+}
 
+/* Table Headers — Bold, Crisp Arial */
+:root .mh-tbl thead th,
+:root:not([data-theme="light"]) .mh-tbl thead th,
+:root:not([data-theme="light"]) .mh-tbl.notif-main-tbl thead th,
+:root:not([data-theme="light"]) .mh-tbl.notif-events-tbl thead th,
+:root:not([data-theme="light"]) #option-tips-table.mh-tbl thead th,
+html[data-theme="light"] #option-tips-table.mh-tbl thead th,
+body.light-mode #option-tips-table.mh-tbl thead th,
+.mh-tbl thead th,
+.mh-tbl.notif-main-tbl thead th,
+.mh-tbl.notif-events-tbl thead th,
+#option-tips-table.mh-tbl thead th,
+.rf-ldr-tbl thead th,
+.data-table thead th,
+.oc-table thead th,
+.aic-oc-table thead th,
+.notif-tips-tbl thead th,
+.cc-ind-info-table thead th,
+#main-app table thead th {
+    font-family: Arial, 'Helvetica Neue', Helvetica, sans-serif !important;
+    font-size: 0.67rem !important;
+    font-weight: 700 !important;
+    letter-spacing: 0.015em !important;
+    padding-top: 0.5rem !important;
+    padding-bottom: 0.5rem !important;
+    padding-left: 0.2rem !important;
+    padding-right: 0.2rem !important;
+}
 
+/* Table Body & Footer Cells — High-Legibility Arial from a Distance */
+:root .mh-tbl tbody td,
+:root:not([data-theme="light"]) #option-tips-table.mh-tbl tbody td,
+html[data-theme="light"] #option-tips-table.mh-tbl tbody td,
+body.light-mode #option-tips-table.mh-tbl tbody td,
+.mh-tbl tbody td,
+.mh-tbl.notif-main-tbl tbody td,
+.mh-tbl.notif-events-tbl tbody td,
+#option-tips-table.mh-tbl tbody td,
+.mh-tbl tfoot td,
+.rf-ldr-tbl tbody td,
+.data-table tbody td,
+.oc-table tbody td,
+.aic-oc-table tbody td,
+.notif-tips-tbl tbody td,
+.cc-ind-info-table tbody td,
+#main-app table tbody td {
+    font-family: Arial, 'Helvetica Neue', Helvetica, sans-serif !important;
+    font-size: 0.81rem !important;
+    font-weight: 600 !important;
+    line-height: 1.28 !important;
+    letter-spacing: 0.005em !important;
+    padding-top: 0.48rem !important;
+    padding-bottom: 0.48rem !important;
+    padding-left: 0.2rem !important;
+    padding-right: 0.2rem !important;
+    font-variant-numeric: tabular-nums !important;
+}
+
+/* Override embedded monospace spans inside entry table cells */
+.mh-tbl tbody td.mh-narration-cell,
+.mh-tbl.notif-main-tbl tbody td.mh-narration-cell,
+.mh-tbl.notif-events-tbl tbody td.mh-narration-cell,
+#option-tips-table.mh-tbl tbody td.mh-narration-cell,
+.mh-tbl tbody td.aid-ltp-cell,
+.mh-tbl tbody td.aid-ltp-cell .aid-ltp-val,
+.mh-tbl tbody td .mh-time-main,
+.mh-tbl tbody td .mh-time-ago,
+.mh-tbl tbody td .mh-seg-badge,
+.mh-tbl tbody td .mh-dir-pill,
+.mh-tbl tbody td .mh-res-pill,
+.mh-tbl tbody td .mh-result-pill,
+.mh-tbl tbody td strong,
+.mh-tbl tbody td span,
+.rf-ldr-tbl tbody td strong,
+.rf-ldr-tbl tbody td span,
+.data-table tbody td strong,
+.data-table tbody td span,
+.oc-table tbody td strong,
+.oc-table tbody td span,
+.aic-oc-table tbody td strong,
+.aic-oc-table tbody td span,
+.notif-tips-tbl tbody td strong,
+.notif-tips-tbl tbody td span {
+    font-family: Arial, 'Helvetica Neue', Helvetica, sans-serif !important;
+    font-variant-numeric: tabular-nums !important;
+}
+
+.mh-tbl tbody td.mh-narration-cell,
+.mh-tbl.notif-main-tbl tbody td.mh-narration-cell,
+.mh-tbl.notif-events-tbl tbody td.mh-narration-cell,
+#option-tips-table.mh-tbl tbody td.mh-narration-cell {
+    font-size: 0.80rem !important;
+    font-weight: 700 !important;
+    letter-spacing: 0.01em !important;
+}
+
+.mh-tbl tbody td.aid-ltp-cell,
+.mh-tbl tbody td.aid-ltp-cell .aid-ltp-val {
+    font-size: 0.81rem !important;
+    font-weight: 600 !important;
+}
+
+.mh-tbl tbody td.mh-td-pnl,
+#option-tips-table.mh-tbl tbody td.mh-td-pnl {
+    font-size: 0.82rem !important;
+    font-weight: 700 !important;
+}
+
+.mh-tbl tbody td .mh-time-ago,
+.mh-tbl tbody td small {
+    font-size: 0.69rem !important;
+    font-weight: 500 !important;
+    letter-spacing: 0.005em !important;
+}
+
+.mh-tbl tbody td .mh-seg-badge,
+.mh-tbl tbody td .mh-dir-pill,
+.mh-tbl tbody td .mh-res-pill,
+.mh-tbl tbody td .mh-result-pill {
+    font-size: 0.69rem !important;
+    font-weight: 700 !important;
+    letter-spacing: 0.015em !important;
+}
+
+/* Keep Font Awesome icons inside tables untouched so glyphs render properly */
+#main-app table i.fa,
+#main-app table i.fa-solid,
+#main-app table i.fa-regular,
+#main-app table i.fa-brands {
+    font-family: "Font Awesome 6 Free" !important;
+}
+
+/* Mobile slight tightening so rows remain balanced */
+@media (max-width: 768px) {
+    .mh-tbl thead th,
+    .rf-ldr-tbl thead th,
+    .data-table thead th,
+    .oc-table thead th,
+    .aic-oc-table thead th,
+    #main-app table thead th {
+        font-size: 0.68rem !important;
+    }
+    .mh-tbl tbody td,
+    .rf-ldr-tbl tbody td,
+    .data-table tbody td,
+    .oc-table tbody td,
+    .aic-oc-table tbody td,
+    #main-app table tbody td {
+        font-size: 0.78rem !important;
+    }
+}
