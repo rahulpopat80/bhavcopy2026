@@ -54,22 +54,17 @@
         return badge;
     }
 
-    function setBadgeCount(tabId, count, opts = {}) {
+    function setBadgeCount(tabId, count) {
         const badge = ensureBadgeSpan(tabId);
         if (!badge) return;
         const n = Math.max(0, Math.floor(Number(count) || 0));
         if (n > 0) {
             const txt = `(${n})`;
             if (badge.textContent !== txt) badge.textContent = txt;
-            badge.classList.remove('hidden', 'is-zero');
-        } else if (opts.showZero) {
-            if (badge.textContent !== '(0)') badge.textContent = '(0)';
             badge.classList.remove('hidden');
-            badge.classList.add('is-zero');
         } else {
             if (badge.textContent !== '') badge.textContent = '';
             badge.classList.add('hidden');
-            badge.classList.remove('is-zero');
         }
     }
 
@@ -149,26 +144,8 @@
             setBadgeCount('tab-master-hub', unseenMaster);
         }
 
-        // NOTIFICATION MSG — clears to (0) when tab is opened, increments only on new arrivals
-        let notifUnseen = getNotifHubUnseenCount();
-        if (isTabActive('tab-notification-msg') && notifUnseen > 0) {
-            const hub = window.RfNotifHub;
-            if (hub && typeof hub.markAllEntriesSeen === 'function') {
-                hub.markAllEntriesSeen();
-                notifUnseen = 0;
-            }
-        }
-        setBadgeCount('tab-notification-msg', notifUnseen, { showZero: true });
-        const quickNotifBadge = document.getElementById('mh-notif-quick-badge');
-        if (quickNotifBadge) {
-            const qn = Math.max(0, Math.floor(Number(notifUnseen) || 0));
-            quickNotifBadge.textContent = String(qn);
-            if (qn > 0) {
-                quickNotifBadge.classList.remove('hidden', 'is-zero');
-            } else {
-                quickNotifBadge.classList.add('hidden');
-            }
-        }
+        // NOTIFICATION MSG (leverages existing RfNotifHub.isRecordUnseen!)
+        setBadgeCount('tab-notification-msg', getNotifHubUnseenCount());
 
         // Other Equities
         if (isTabActive('tab-other-equities')) {

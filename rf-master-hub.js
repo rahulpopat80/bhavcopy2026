@@ -1314,7 +1314,6 @@
             resEl.textContent = sig.resultText || 'OPEN';
             resEl.className = `mh-res-badge ${getResBadgeClass(sig.status)}`;
         }
-        if (typeof syncAiCardIfSelected === 'function') syncAiCardIfSelected(sig);
     }
 
     function renderCounts() {
@@ -1388,8 +1387,7 @@
             const chgCls = sig.changePct > 0 ? 'is-pos' : (sig.changePct < 0 ? 'is-neg' : '');
             const isNew = Boolean((sig.newUntilMs || state.newSignalTimestamps.get(sig.id) || 0) > now);
             const isIntra = Boolean(sig.isIntraday || String(sig.tradeType || '').toUpperCase() === 'INTRADAY');
-            const isSelected = Boolean(previewState.selectedId && previewState.selectedId === sig.id);
-            const rowCls = [sig.pinned ? 'is-pinned' : '', isNew ? 'mh-row-new' : '', isSelected ? 'is-selected' : ''].filter(Boolean).join(' ');
+            const rowCls = [sig.pinned ? 'is-pinned' : '', isNew ? 'mh-row-new' : ''].filter(Boolean).join(' ');
             const isOver = Boolean(eng && eng.isContractOver(sig));
             const durText = (isOver && eng && typeof eng.formatDurationLabel === 'function')
                 ? eng.formatDurationLabel(sig.timestampMs, sig.settledAtMs)
@@ -1446,7 +1444,6 @@
                 </tr>
             `;
         }).join('');
-        ensurePreviewSelection(rows);
     }
 
     function copyNarrationText(text, btn) {
@@ -1492,450 +1489,6 @@
     }
 
     // ---------------------------------------------------------------------
-    // Split Workspace 5m Preview Chart + Draggable Glassmorphic AI Signal Card
-    // ---------------------------------------------------------------------
-    const previewState = {
-        selectedId: null,
-        selectedSig: null,
-        timeframe: '5m',
-        chart: null,
-        candleSeries: null,
-        entryLine: null,
-        t1Line: null,
-        t2Line: null,
-        slLine: null,
-        candles: [],
-        lastYahooSym: '',
-        lastTf: '',
-        fetchSeq: 0,
-        resizeObs: null,
-        dragPos: null,
-        dragging: null,
-        themeObsBound: false,
-        pollTimer: null
-    };
-
-    function isLightThemeActive() {
-        return document.documentElement.getAttribute('data-theme') === 'light'
-            || document.body.classList.contains('light-mode');
-    }
-
-    function mapToYahooSym(sig) {
-        if (!sig) return '^NSEI';
-        const scEng = window.StrikeChartEngine;
-        if (scEng && typeof scEng.mapSignalToYahooSymbol === 'function') {
-            return scEng.mapSignalToYahooSymbol(sig.symbol, sig.segment);
-        }
-        const raw = String(sig.symbol || '').trim().toUpperCase();
-        if (raw.includes('BANKNIFTY') || raw.includes('BANK NIFTY')) return '^NSEBANK';
-        if (raw.includes('NIFTY')) return '^NSEI';
-        if (raw.includes('SENSEX')) return '^BSESN';
-        if (raw.includes('GOLD')) return 'GC=F';
-        if (raw.includes('SILVER')) return 'SI=F';
-        if (raw.includes('CRUDE')) return 'CL=F';
-        return raw.endsWith('.NS') || raw.startsWith('^') ? raw : `${raw}.NS`;
-    }
-
-    function getPreviewPalette() {
-        if (isLightThemeActive()) {
-            return {
-                bg: '#F8FAFC',
-                text: '#334155',
-                grid: 'rgba(148, 163, 184, 0.22)',
-                border: '#CBD5E1',
-                up: '#10B981',
-                dn: '#EF4444'
-            };
-        }
-        return {
-            bg: '#090D16',
-            text: '#94A3B8',
-            grid: 'rgba(30, 41, 59, 0.72)',
-            border: '#1E293B',
-            up: '#10B981',
-            dn: '#EF4444'
-        };
-    }
-
-    function ensurePreviewChart() {
-        const host = document.getElementById('mh-live-chart-host');
-        if (!host || !window.LightweightCharts) return null;
-        if (previewState.chart) return previewState.chart;
-        const pal = getPreviewPalette();
-        const chart = window.LightweightCharts.createChart(host, {
-            width: Math.max(240, host.clientWidth || 560),
-            height: Math.max(300, host.clientHeight || 480),
-            layout: {
-                background: { color: pal.bg },
-                textColor: pal.text,
-                fontFamily: "'JetBrains Mono', monospace",
-                fontSize: 11
-            },
-            grid: {
-                vertLines: { color: pal.grid },
-                horzLines: { color: pal.grid }
-            },
-            crosshair: { mode: 0 },
-            rightPriceScale: { borderColor: pal.border },
-            timeScale: { borderColor: pal.border, timeVisible: true, secondsVisible: false }
-        });
-        const LWC = window.LightweightCharts;
-        const candleOpts = {
-            upColor: pal.up,
-            downColor: pal.dn,
-            borderUpColor: pal.up,
-            borderDownColor: pal.dn,
-            wickUpColor: pal.up,
-            wickDownColor: pal.dn
-        };
-        const series = (typeof chart.addSeries === 'function' && LWC.CandlestickSeries)
-            ? chart.addSeries(LWC.CandlestickSeries, candleOpts)
-            : chart.addCandlestickSeries(candleOpts);
-        previewState.chart = chart;
-        previewState.candleSeries = series;
-        chart.timeScale().subscribeVisibleLogicalRangeChange(() => drawAiCardConnector());
-        if (typeof ResizeObserver === 'function' && !previewState.resizeObs) {
-            previewState.resizeObs = new ResizeObserver(() => {
-                if (!previewState.chart) return;
-                const w = host.clientWidth;
-                const h = host.clientHeight;
-                if (w > 40 && h > 40) {
-                    try { previewState.chart.applyOptions({ width: w, height: h }); } catch (_) {}
-                    drawAiCardConnector();
-                }
-            });
-            previewState.resizeObs.observe(host);
-        }
-        if (!previewState.themeObsBound && typeof MutationObserver === 'function') {
-            previewState.themeObsBound = true;
-            const obs = new MutationObserver(() => {
-                if (!previewState.chart) return;
-                const p = getPreviewPalette();
-                try {
-                    previewState.chart.applyOptions({
-                        layout: { background: { color: p.bg }, textColor: p.text },
-                        grid: { vertLines: { color: p.grid }, horzLines: { color: p.grid } },
-                        rightPriceScale: { borderColor: p.border },
-                        timeScale: { borderColor: p.border }
-                    });
-                } catch (_) {}
-                drawAiCardConnector();
-            });
-            obs.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme', 'class'] });
-            obs.observe(document.body, { attributes: true, attributeFilter: ['class'] });
-        }
-        return chart;
-    }
-
-    function clearPreviewPriceLines() {
-        if (!previewState.candleSeries) return;
-        for (const key of ['entryLine', 't1Line', 't2Line', 'slLine']) {
-            if (previewState[key]) {
-                try { previewState.candleSeries.removePriceLine(previewState[key]); } catch (_) {}
-                previewState[key] = null;
-            }
-        }
-    }
-
-    function applyPreviewPriceLines() {
-        clearPreviewPriceLines();
-        if (!previewState.candleSeries || !previewState.selectedSig || !previewState.candles.length) return;
-        const lastClose = previewState.candles[previewState.candles.length - 1].close;
-        const sig = previewState.selectedSig;
-        // Draw spot-referenced price lines only when levels lie within the spot chart's realistic price band
-        const inRange = (p) => Number.isFinite(p) && p > 0 && lastClose > 0 && p >= lastClose * 0.4 && p <= lastClose * 1.8;
-        const add = (key, price, color, title, style) => {
-            if (!inRange(Number(price))) return;
-            try {
-                previewState[key] = previewState.candleSeries.createPriceLine({
-                    price: Number(price),
-                    color,
-                    lineWidth: 1,
-                    lineStyle: style,
-                    axisLabelVisible: true,
-                    title
-                });
-            } catch (_) {}
-        };
-        add('entryLine', sig.entry, '#FBBF24', 'ENTRY', 2);
-        add('t1Line', sig.target1, '#06B6D4', 'T1', 2);
-        add('t2Line', sig.target2, '#10B981', 'T2', 0);
-        add('slLine', sig.sl, '#EF4444', 'SL', 2);
-    }
-
-    function drawAiCardConnector() {
-        const svg = document.getElementById('mh-ai-card-svg');
-        const wrap = document.getElementById('mh-live-chart-wrap');
-        const card = document.getElementById('mh-ai-signal-card');
-        if (!svg || !wrap || !card || !previewState.chart || !previewState.candleSeries || !previewState.candles.length) {
-            if (svg) svg.innerHTML = '';
-            return;
-        }
-        const wrapRect = wrap.getBoundingClientRect();
-        if (wrapRect.width < 120 || wrapRect.height < 120) {
-            svg.innerHTML = '';
-            return;
-        }
-        const sig = previewState.selectedSig;
-        let anchorCandle = previewState.candles[previewState.candles.length - 1];
-        if (sig && sig.timestampMs > 0) {
-            const sigSec = Math.floor(sig.timestampMs / 1000);
-            let bestDiff = Infinity;
-            for (const c of previewState.candles) {
-                const d = Math.abs(c.time - sigSec);
-                if (d < bestDiff) { bestDiff = d; anchorCandle = c; }
-            }
-        }
-        let tx = NaN;
-        let ty = NaN;
-        try {
-            tx = previewState.chart.timeScale().timeToCoordinate(anchorCandle.time);
-            ty = previewState.candleSeries.priceToCoordinate(anchorCandle.close);
-        } catch (_) {}
-        if (!Number.isFinite(tx) || !Number.isFinite(ty) || tx < 8 || tx > wrapRect.width - 52 || ty < 8 || ty > wrapRect.height - 28) {
-            svg.innerHTML = '';
-            return;
-        }
-        const cardRect = card.getBoundingClientRect();
-        const cl = cardRect.left - wrapRect.left;
-        const ct = cardRect.top - wrapRect.top;
-        const cr = cl + cardRect.width;
-        const cb = ct + cardRect.height;
-        const cx = tx < cl ? cl : (tx > cr ? cr : (cl + cr) / 2);
-        const cy = Math.max(ct + 14, Math.min(cb - 14, ty));
-        const st = String(sig?.status || '').toUpperCase();
-        const stroke = st.includes('SL') ? '#EF4444' : (st.includes('TARGET') || st.includes('TGT') ? '#10B981' : '#06B6D4');
-        const mx = (cx + tx) / 2;
-        svg.setAttribute('viewBox', `0 0 ${Math.round(wrapRect.width)} ${Math.round(wrapRect.height)}`);
-        svg.innerHTML = `
-            <path d="M ${cx.toFixed(1)} ${cy.toFixed(1)} C ${mx.toFixed(1)} ${cy.toFixed(1)}, ${mx.toFixed(1)} ${ty.toFixed(1)}, ${tx.toFixed(1)} ${ty.toFixed(1)}"
-                fill="none" stroke="${stroke}" stroke-width="1.6" stroke-dasharray="4 3" stroke-opacity="0.88" />
-            <circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="3.5" fill="${stroke}" />
-            <circle cx="${tx.toFixed(1)}" cy="${ty.toFixed(1)}" r="5" fill="${stroke}" fill-opacity="0.24" stroke="${stroke}" stroke-width="1.6" />
-            <circle cx="${tx.toFixed(1)}" cy="${ty.toFixed(1)}" r="2.2" fill="#F8FAFC" />
-        `;
-    }
-
-    function updateAiSignalCard(sig) {
-        const card = document.getElementById('mh-ai-signal-card');
-        const titleEl = document.getElementById('mh-chart-sym-title');
-        const sideEl = document.getElementById('mh-chart-side-pill');
-        const topLtpEl = document.getElementById('mh-chart-live-ltp');
-        if (!card) return;
-        const strikeEl = document.getElementById('mh-ai-card-strike');
-        const confEl = document.getElementById('mh-ai-card-conf');
-        const metaEl = document.getElementById('mh-ai-card-meta');
-        const entryEl = document.getElementById('mh-ai-entry');
-        const t1El = document.getElementById('mh-ai-t1');
-        const t2El = document.getElementById('mh-ai-t2');
-        const slEl = document.getElementById('mh-ai-sl');
-        const ltpEl = document.getElementById('mh-ai-ltp');
-        const pnlEl = document.getElementById('mh-ai-pnl');
-        const stEl = document.getElementById('mh-ai-status');
-
-        if (!sig) {
-            card.classList.remove('is-win', 'is-loss');
-            if (titleEl) titleEl.textContent = 'NIFTY 50';
-            if (sideEl) sideEl.classList.add('hidden');
-            const lastC = previewState.candles.length ? previewState.candles[previewState.candles.length - 1].close : 0;
-            if (topLtpEl) topLtpEl.textContent = lastC > 0 ? `₹${fmtNum(lastC, 2)}` : '—';
-            if (strikeEl) strikeEl.textContent = 'NIFTY 50 · Spot Feed';
-            if (confEl) confEl.textContent = 'AI READY';
-            if (metaEl) metaEl.textContent = 'Click any row in Master Signal Log to lock strike & levels';
-            if (entryEl) entryEl.textContent = '—';
-            if (t1El) t1El.textContent = '—';
-            if (t2El) t2El.textContent = '—';
-            if (slEl) slEl.textContent = '—';
-            if (ltpEl) ltpEl.textContent = lastC > 0 ? `₹${fmtNum(lastC, 2)}` : '—';
-            if (pnlEl) { pnlEl.textContent = '—'; pnlEl.className = 'mh-ai-pnl'; }
-            if (stEl) { stEl.textContent = 'STANDBY'; stEl.className = 'mh-res-badge is-open'; }
-            drawAiCardConnector();
-            return;
-        }
-
-        const shortSide = sig.optionType === 'PE' ? 'PE' : 'CE';
-        const resCls = getResBadgeClass(sig.status);
-        card.classList.toggle('is-win', resCls === 'is-win');
-        card.classList.toggle('is-loss', resCls === 'is-loss');
-
-        const displayStrike = [sig.symbol, sig.strike && sig.strike !== '--' ? sig.strike : '', shortSide].filter(Boolean).join(' ');
-        if (titleEl) titleEl.textContent = displayStrike;
-        if (sideEl) {
-            sideEl.textContent = shortSide;
-            sideEl.className = `mh-side-pill ${shortSide === 'PE' ? 'is-pe' : 'is-ce'}`;
-        }
-        if (topLtpEl) topLtpEl.textContent = `₹${fmtNum(sig.liveLtp, 2)}`;
-        if (strikeEl) strikeEl.textContent = displayStrike;
-        const rawConf = Number(sig.confidence || sig.confluenceScore || sig.score || sig.aiScore || 0);
-        const confTxt = rawConf > 0 ? `AI ${Math.round(rawConf)}%` : (sig.segment === 'INDEX' ? 'AI >75%' : 'AI ≥85%');
-        if (confEl) confEl.textContent = confTxt;
-        if (metaEl) metaEl.textContent = `${sig.segment || 'INDEX'} · ${sig.expiryTag || 'Active Expiry'} · Lot ${sig.lotSize || '--'}`;
-        if (entryEl) entryEl.textContent = `₹${fmtNum(sig.entry, 2)}`;
-        if (t1El) t1El.textContent = `₹${fmtNum(sig.target1, 2)}`;
-        if (t2El) t2El.textContent = `₹${fmtNum(sig.target2, 2)}`;
-        if (slEl) slEl.textContent = `₹${fmtNum(sig.sl, 2)}`;
-        if (ltpEl) ltpEl.textContent = `₹${fmtNum(sig.liveLtp, 2)}`;
-        if (pnlEl) {
-            pnlEl.textContent = fmtSignedInr(sig.pnl);
-            pnlEl.className = `mh-ai-pnl ${sig.pnl > 0 ? 'is-pos' : (sig.pnl < 0 ? 'is-neg' : '')}`;
-        }
-        if (stEl) {
-            stEl.textContent = sig.resultText || 'OPEN';
-            stEl.className = `mh-res-badge ${resCls}`;
-        }
-        drawAiCardConnector();
-    }
-
-    function syncAiCardIfSelected(sig) {
-        if (!sig || !previewState.selectedId || sig.id !== previewState.selectedId) return;
-        previewState.selectedSig = { ...sig };
-        updateAiSignalCard(previewState.selectedSig);
-    }
-
-    async function loadPreviewChart(forceReload) {
-        const host = document.getElementById('mh-live-chart-host');
-        const statusEl = document.getElementById('mh-live-chart-status');
-        if (!host) return;
-        const chart = ensurePreviewChart();
-        if (!chart || !previewState.candleSeries) {
-            if (statusEl) {
-                statusEl.textContent = 'Chart engine initializing…';
-                statusEl.classList.remove('hidden');
-            }
-            return;
-        }
-        const ySym = mapToYahooSym(previewState.selectedSig);
-        const tf = previewState.timeframe || '5m';
-        if (!forceReload && ySym === previewState.lastYahooSym && tf === previewState.lastTf && previewState.candles.length > 0) {
-            applyPreviewPriceLines();
-            drawAiCardConnector();
-            return;
-        }
-        const seq = ++previewState.fetchSeq;
-        if (statusEl) {
-            statusEl.textContent = `Loading ${previewState.selectedSig ? previewState.selectedSig.symbol : 'NIFTY 50'} (${tf})…`;
-            statusEl.classList.remove('hidden');
-        }
-        const range = tf === '1m' ? '1d' : (tf === '15m' ? '1mo' : '5d');
-        try {
-            const resp = await fetch(`/api/yahoo?symbol=${encodeURIComponent(ySym)}&interval=${encodeURIComponent(tf)}&range=${encodeURIComponent(range)}`, { cache: 'no-store' });
-            const json = await resp.json();
-            if (seq !== previewState.fetchSeq) return;
-            const list = Array.isArray(json.candles)
-                ? json.candles
-                    .map(c => ({
-                        time: Number(c.time),
-                        open: Number(c.open),
-                        high: Number(c.high),
-                        low: Number(c.low),
-                        close: Number(c.close)
-                    }))
-                    .filter(c => Number.isFinite(c.time) && c.open > 0 && c.close > 0)
-                    .sort((a, b) => a.time - b.time)
-                : [];
-            if (list.length > 0) {
-                previewState.candles = list;
-                previewState.lastYahooSym = ySym;
-                previewState.lastTf = tf;
-                previewState.candleSeries.setData(list);
-                applyPreviewPriceLines();
-                chart.timeScale().fitContent();
-                if (statusEl) statusEl.classList.add('hidden');
-                updateAiSignalCard(previewState.selectedSig);
-                requestAnimationFrame(drawAiCardConnector);
-            } else if (statusEl) {
-                statusEl.textContent = `No candle data returned for ${ySym}`;
-            }
-        } catch (_) {
-            if (seq === previewState.fetchSeq && statusEl) {
-                statusEl.textContent = 'Chart feed temporarily unavailable';
-            }
-        }
-    }
-
-    function selectPreviewSignal(sig, opts = {}) {
-        previewState.selectedId = sig ? sig.id : null;
-        previewState.selectedSig = sig ? { ...sig } : null;
-        document.querySelectorAll('#mh-table-tbody tr[data-mh-id]').forEach(tr => {
-            tr.classList.toggle('is-selected', Boolean(sig && tr.dataset.mhId === sig.id));
-        });
-        updateAiSignalCard(previewState.selectedSig);
-        if (isTabVisible()) {
-            loadPreviewChart(Boolean(opts.force));
-        }
-    }
-
-    function ensurePreviewSelection(rows) {
-        if (!Array.isArray(rows) || rows.length === 0) {
-            if (previewState.selectedId !== null) {
-                selectPreviewSignal(null);
-            } else {
-                updateAiSignalCard(null);
-                if (isTabVisible() && !previewState.candles.length) loadPreviewChart(false);
-            }
-            return;
-        }
-        const match = previewState.selectedId ? rows.find(r => r.id === previewState.selectedId) : null;
-        if (match) {
-            previewState.selectedSig = { ...match };
-            updateAiSignalCard(previewState.selectedSig);
-        } else {
-            selectPreviewSignal(rows[0]);
-        }
-    }
-
-    function bindAiCardDrag() {
-        const card = document.getElementById('mh-ai-signal-card');
-        const wrap = document.getElementById('mh-live-chart-wrap');
-        if (!card || !wrap || card.dataset.dragBound === '1') return;
-        card.dataset.dragBound = '1';
-
-        card.addEventListener('pointerdown', ev => {
-            if (ev.target.closest('button, a, input')) return;
-            const cRect = card.getBoundingClientRect();
-            const wRect = wrap.getBoundingClientRect();
-            previewState.dragging = {
-                pointerId: ev.pointerId,
-                startX: ev.clientX,
-                startY: ev.clientY,
-                origLeft: cRect.left - wRect.left,
-                origTop: cRect.top - wRect.top
-            };
-            card.classList.add('is-dragging');
-            try { card.setPointerCapture(ev.pointerId); } catch (_) {}
-        });
-
-        card.addEventListener('pointermove', ev => {
-            const d = previewState.dragging;
-            if (!d || ev.pointerId !== d.pointerId) return;
-            const wRect = wrap.getBoundingClientRect();
-            const maxLeft = Math.max(8, wRect.width - card.offsetWidth - 8);
-            const maxTop = Math.max(8, wRect.height - card.offsetHeight - 8);
-            const nextLeft = Math.max(8, Math.min(maxLeft, d.origLeft + (ev.clientX - d.startX)));
-            const nextTop = Math.max(8, Math.min(maxTop, d.origTop + (ev.clientY - d.startY)));
-            card.style.left = `${nextLeft.toFixed(1)}px`;
-            card.style.top = `${nextTop.toFixed(1)}px`;
-            previewState.dragPos = { left: nextLeft, top: nextTop };
-            drawAiCardConnector();
-        });
-
-        const endDrag = ev => {
-            if (!previewState.dragging || ev.pointerId !== previewState.dragging.pointerId) return;
-            previewState.dragging = null;
-            card.classList.remove('is-dragging');
-        };
-        card.addEventListener('pointerup', endDrag);
-        card.addEventListener('pointercancel', endDrag);
-
-        document.getElementById('mh-chart-reset-card-btn')?.addEventListener('click', () => {
-            card.style.left = '14px';
-            card.style.top = '14px';
-            previewState.dragPos = null;
-            drawAiCardConnector();
-        });
-    }
-
-    // ---------------------------------------------------------------------
     // Tab Navigation & Event Wiring
     // ---------------------------------------------------------------------
     function openMasterHubTab() {
@@ -1957,7 +1510,6 @@
         syncFromExistingSources();
         renderAll();
         reconcileExactOptionLtps();
-        requestAnimationFrame(() => loadPreviewChart(false));
     }
 
     function wireEvents() {
@@ -1986,56 +1538,8 @@
         });
         window.addEventListener('rf:sound-changed', syncSoundButtonsUi);
 
-        // Clear All buttons (Header + Table panel)
+        // Clear All button
         document.getElementById('mh-clear-all-btn')?.addEventListener('click', clearAllSignals);
-        document.getElementById('mh-log-clear-btn')?.addEventListener('click', clearAllSignals);
-
-        // Quick NOTIFICATION MSG jump pill
-        document.getElementById('mh-notif-quick-btn')?.addEventListener('click', () => {
-            document.getElementById('tab-notification-msg')?.click();
-        });
-
-        // Mobile/Tablet 1-by-1 Workspace Switcher
-        document.querySelector('.mh-mobile-ws-tabs')?.addEventListener('click', ev => {
-            const btn = ev.target.closest('button[data-mh-pane]');
-            if (!btn) return;
-            const pane = btn.dataset.mhPane || 'log';
-            const ws = document.getElementById('mh-split-workspace');
-            if (ws) ws.dataset.mobilePane = pane;
-            document.querySelectorAll('.mh-mobile-ws-tabs button[data-mh-pane]').forEach(b => {
-                const active = b === btn;
-                b.classList.toggle('active', active);
-                b.setAttribute('aria-selected', String(active));
-            });
-            if (pane === 'chart') {
-                requestAnimationFrame(() => {
-                    loadPreviewChart(false);
-                    const host = document.getElementById('mh-live-chart-host');
-                    if (previewState.chart && host && host.clientWidth > 40) {
-                        try { previewState.chart.applyOptions({ width: host.clientWidth, height: host.clientHeight }); } catch (_) {}
-                        drawAiCardConnector();
-                    }
-                });
-            }
-        });
-
-        // Left Panel 5m/1m/15m TF switcher & Expand button
-        document.getElementById('mh-preview-tf-group')?.addEventListener('click', ev => {
-            const btn = ev.target.closest('button[data-mh-tf]');
-            if (!btn) return;
-            previewState.timeframe = btn.dataset.mhTf || '5m';
-            document.querySelectorAll('#mh-preview-tf-group button[data-mh-tf]').forEach(b => b.classList.toggle('active', b === btn));
-            loadPreviewChart(true);
-        });
-        document.getElementById('mh-chart-expand-btn')?.addEventListener('click', () => {
-            if (previewState.selectedSig && window.RfStrikeChart && typeof window.RfStrikeChart.open === 'function') {
-                window.RfStrikeChart.open(previewState.selectedSig);
-            } else {
-                document.getElementById('tab-candle-chart')?.click();
-            }
-        });
-
-        bindAiCardDrag();
 
         // View tabs (MASTER LIVE SIGNALS vs SPECIAL MSG)
         document.getElementById('mh-view-tabs')?.addEventListener('click', ev => {
@@ -2055,7 +1559,7 @@
             renderTable();
         });
 
-        // Table pin, delete, single-click chart sync & double-click fullscreen strike chart delegation
+        // Table pin, delete & double-click fullscreen strike chart delegation
         const tbodyEl = document.getElementById('mh-table-tbody');
         tbodyEl?.addEventListener('change', ev => {
             const chk = ev.target.closest('input[data-mh-pin]');
@@ -2069,17 +1573,7 @@
                 return;
             }
             const del = ev.target.closest('button[data-mh-del]');
-            if (del) {
-                deleteRow(del.dataset.mhDel);
-                return;
-            }
-            if (ev.target.closest('input[data-mh-pin], .mh-chk-cell')) return;
-            const tr = ev.target.closest('tr[data-mh-id]');
-            if (!tr) return;
-            const id = tr.dataset.mhId;
-            const sig = state.signals.find(s => s.id === id)
-                || state.specialMsgs.find(s => s.id === id);
-            if (sig) selectPreviewSignal(sig);
+            if (del) deleteRow(del.dataset.mhDel);
         });
         tbodyEl?.addEventListener('dblclick', ev => {
             if (ev.target.closest('input[data-mh-pin], button[data-mh-del], button[data-mh-copy], .mh-chk-cell')) return;

@@ -22,23 +22,23 @@
     <meta name="twitter:title" content="Rahul Popat Finance - TradingView Terminal and Equity Research">
     <meta name="twitter:description" content="Rahul Popat Finance by Rahul Jashavantrai Popat. Live Indian and global markets, TradingView candlestick charts, 1 second option tips, call put chain, Bhavcopy research and a portfolio terminal.">
     <meta name="twitter:image" content="https://finance.rahulpopat.in/logo.png">
-    <!-- Typography: Inter (UI Headers/Tabs), Anek Gujarati (Gujarati Fallback), JetBrains Mono (Tabular Nums) -->
+    <!-- Typography: Anek Gujarati (Gujarati + UI), Outfit (Display), Plus Jakarta Sans (UI), JetBrains Mono (Tabular Nums) -->
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=Anek+Gujarati:wght@400;500;600;700&family=JetBrains+Mono:wght@500;600;700&family=Outfit:wght@500;600;700;800&display=swap" rel="stylesheet">
+    <link href="https://fonts.googleapis.com/css2?family=Anek+Gujarati:wght@400;500;600;700&family=JetBrains+Mono:wght@500;600;700&family=Outfit:wght@400;500;600;700;800&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
     <!-- Icons -->
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
     <!-- Favicon and PWA support -->
     <link rel="icon" type="image/png" href="/pwa-192x192.png">
     <link rel="apple-touch-icon" href="/apple-touch-icon.png">
     <link rel="manifest" href="/manifest.json">
-    <meta name="theme-color" content="#090D16">
+    <meta name="theme-color" content="#0b1120">
     <meta name="mobile-web-app-capable" content="yes">
     <meta name="apple-mobile-web-app-capable" content="yes">
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
     <meta name="apple-mobile-web-app-title" content="RahulFinance">
     <!-- Stylesheet -->
-    <link rel="stylesheet" href="/style.css?v=20270102mmi2">
+    <link rel="stylesheet" href="/style.css?v=20270101ldr3">
     <!-- Import Map for @tanstack/table-core v9 ESM -->
     <script type="importmap">
     {
@@ -342,7 +342,7 @@
             <!-- Unified Live Market Ribbon (Double-Click any asset for TradingView Candle Chart) -->
             <section class="market-ribbon no-print" aria-label="Live Benchmark Market Strip">
                 <div class="header-indices-widget">
-                    <div class="index-card is-priority live-chart-trigger" data-priority-ticker="1" data-chart-symbol="^NSEI" title="Double-click to open NIFTY 50 Chart">
+                    <div class="index-card live-chart-trigger" data-chart-symbol="^NSEI" title="Double-click to open NIFTY 50 Chart">
                         <div class="index-head-row">
                             <span class="index-label">NIFTY 50</span>
                             <span class="index-state" id="nifty-state">—</span>
@@ -355,20 +355,7 @@
                             </select>
                         </div>
                     </div>
-                    <div class="index-card is-priority live-chart-trigger" data-priority-ticker="1" data-chart-symbol="^NSEBANK" title="Double-click to open BANK NIFTY Chart">
-                        <div class="index-head-row">
-                            <span class="index-label">BANK NIFTY</span>
-                            <span class="index-state" id="banknifty-state">—</span>
-                        </div>
-                        <span class="index-val" id="banknifty-val">—</span>
-                        <span class="index-chg" id="banknifty-chg">-</span>
-                        <div class="index-expiry-row">
-                            <select class="index-expiry-select" id="banknifty-expiry-select" data-expiry-key="banknifty" aria-label="BANK NIFTY Expiry">
-                                <option value="">Active Expiry</option>
-                            </select>
-                        </div>
-                    </div>
-                    <div class="index-card is-priority live-chart-trigger" data-priority-ticker="1" data-chart-symbol="^BSESN" title="Double-click to open SENSEX Chart">
+                    <div class="index-card live-chart-trigger" data-chart-symbol="^BSESN" title="Double-click to open SENSEX Chart">
                         <div class="index-head-row">
                             <span class="index-label">SENSEX</span>
                             <span class="index-state" id="sensex-state">—</span>
@@ -381,28 +368,15 @@
                             </select>
                         </div>
                     </div>
-                    <div class="index-card is-priority live-chart-trigger" data-priority-ticker="1" data-chart-symbol="GOLDM_INR" title="Double-click to open GOLD MINI (₹/10g) Chart">
+                    <div class="index-card live-chart-trigger" data-chart-symbol="^NSEBANK" title="Double-click to open BANK NIFTY Chart">
                         <div class="index-head-row">
-                            <span class="index-label index-gold">GOLD MINI</span>
-                            <span class="index-state" id="gold-mini-state">—</span>
+                            <span class="index-label">BANK NIFTY</span>
+                            <span class="index-state" id="banknifty-state">—</span>
                         </div>
-                        <span class="index-val" id="gold-mini-val">—</span>
-                        <span class="index-chg" id="gold-mini-chg">-</span>
+                        <span class="index-val" id="banknifty-val">—</span>
+                        <span class="index-chg" id="banknifty-chg">-</span>
                         <div class="index-expiry-row">
-                            <select class="index-expiry-select" id="goldMini-expiry-select" data-expiry-key="goldMini" aria-label="GOLD MINI MCX Expiry">
-                                <option value="">Active Expiry</option>
-                            </select>
-                        </div>
-                    </div>
-                    <div class="index-card is-priority live-chart-trigger" data-priority-ticker="1" data-chart-symbol="SILVERM_INR" title="Double-click to open SILVER MINI (₹/kg) Chart">
-                        <div class="index-head-row">
-                            <span class="index-label index-silver">SILVER MINI</span>
-                            <span class="index-state" id="silver-mini-state">—</span>
-                        </div>
-                        <span class="index-val" id="silver-mini-val">—</span>
-                        <span class="index-chg" id="silver-mini-chg">-</span>
-                        <div class="index-expiry-row">
-                            <select class="index-expiry-select" id="silverMini-expiry-select" data-expiry-key="silverMini" aria-label="SILVER MINI MCX Expiry">
+                            <select class="index-expiry-select" id="banknifty-expiry-select" data-expiry-key="banknifty" aria-label="BANK NIFTY Expiry">
                                 <option value="">Active Expiry</option>
                             </select>
                         </div>
@@ -420,6 +394,19 @@
                             </select>
                         </div>
                     </div>
+                    <div class="index-card live-chart-trigger" data-chart-symbol="GOLDM_INR" title="Double-click to open GOLD MINI (₹/10g) Chart">
+                        <div class="index-head-row">
+                            <span class="index-label index-gold">GOLD MINI /10g (₹)</span>
+                            <span class="index-state" id="gold-mini-state">—</span>
+                        </div>
+                        <span class="index-val" id="gold-mini-val">—</span>
+                        <span class="index-chg" id="gold-mini-chg">-</span>
+                        <div class="index-expiry-row">
+                            <select class="index-expiry-select" id="goldMini-expiry-select" data-expiry-key="goldMini" aria-label="GOLD MINI MCX Expiry">
+                                <option value="">Active Expiry</option>
+                            </select>
+                        </div>
+                    </div>
                     <div class="index-card live-chart-trigger" data-chart-symbol="SILVER_INR" title="Double-click to open SILVER (₹/kg) Chart">
                         <div class="index-head-row">
                             <span class="index-label index-silver">SILVER /kg (₹)</span>
@@ -429,6 +416,19 @@
                         <span class="index-chg" id="silver-chg">-</span>
                         <div class="index-expiry-row">
                             <select class="index-expiry-select" id="silver-expiry-select" data-expiry-key="silver" aria-label="SILVER MCX Expiry">
+                                <option value="">Active Expiry</option>
+                            </select>
+                        </div>
+                    </div>
+                    <div class="index-card live-chart-trigger" data-chart-symbol="SILVERM_INR" title="Double-click to open SILVER MINI (₹/kg) Chart">
+                        <div class="index-head-row">
+                            <span class="index-label index-silver">SILVER MINI /kg (₹)</span>
+                            <span class="index-state" id="silver-mini-state">—</span>
+                        </div>
+                        <span class="index-val" id="silver-mini-val">—</span>
+                        <span class="index-chg" id="silver-mini-chg">-</span>
+                        <div class="index-expiry-row">
+                            <select class="index-expiry-select" id="silverMini-expiry-select" data-expiry-key="silverMini" aria-label="SILVER MINI MCX Expiry">
                                 <option value="">Active Expiry</option>
                             </select>
                         </div>
@@ -491,81 +491,6 @@
                             <select class="index-expiry-select" id="hangseng-expiry-select" data-expiry-key="hangseng" aria-label="HANG SENG Expiry">
                                 <option value="">Active Expiry</option>
                             </select>
-                        </div>
-                    </div>
-
-                    <!-- Moved from Call Put (MMI): 4 CE/PE ITM & OTM 5-Level Sum Windows -->
-                    <div class="index-card ribbon-cp-card cp-vol-call-itm" data-open-call-put="1" title="Open Call Put (MMI) tab">
-                        <div class="index-head-row">
-                            <span class="index-label ribbon-cp-lbl">CALL (CE) – ITM 5</span>
-                        </div>
-                        <div class="ribbon-cp-val-row">
-                            <span id="cp-call-itm-vol" class="index-val ribbon-cp-val">--</span>
-                            <span class="cp-side-tag cp-tag-itm ribbon-cp-tag">ATM નીચે</span>
-                        </div>
-                        <div class="ribbon-cp-sub">
-                            <span class="ribbon-cp-range"><em id="cp-call-itm-range">--</em></span>
-                            <span class="ribbon-cp-oi">OI <strong id="cp-call-itm-oi">--</strong></span>
-                        </div>
-                    </div>
-                    <div class="index-card ribbon-cp-card cp-vol-call-otm" data-open-call-put="1" title="Open Call Put (MMI) tab">
-                        <div class="index-head-row">
-                            <span class="index-label ribbon-cp-lbl">CALL (CE) – OTM 5</span>
-                        </div>
-                        <div class="ribbon-cp-val-row">
-                            <span id="cp-call-otm-vol" class="index-val ribbon-cp-val">--</span>
-                            <span class="cp-side-tag cp-tag-otm ribbon-cp-tag">ATM ઉપર</span>
-                        </div>
-                        <div class="ribbon-cp-sub">
-                            <span class="ribbon-cp-range"><em id="cp-call-otm-range">--</em></span>
-                            <span class="ribbon-cp-oi">OI <strong id="cp-call-otm-oi">--</strong></span>
-                        </div>
-                    </div>
-                    <div class="index-card ribbon-cp-card cp-vol-put-itm" data-open-call-put="1" title="Open Call Put (MMI) tab">
-                        <div class="index-head-row">
-                            <span class="index-label ribbon-cp-lbl">PUT (PE) – ITM 5</span>
-                        </div>
-                        <div class="ribbon-cp-val-row">
-                            <span id="cp-put-itm-vol" class="index-val ribbon-cp-val">--</span>
-                            <span class="cp-side-tag cp-tag-itm ribbon-cp-tag">ATM ઉપર</span>
-                        </div>
-                        <div class="ribbon-cp-sub">
-                            <span class="ribbon-cp-range"><em id="cp-put-itm-range">--</em></span>
-                            <span class="ribbon-cp-oi">OI <strong id="cp-put-itm-oi">--</strong></span>
-                        </div>
-                    </div>
-                    <div class="index-card ribbon-cp-card cp-vol-put-otm" data-open-call-put="1" title="Open Call Put (MMI) tab">
-                        <div class="index-head-row">
-                            <span class="index-label ribbon-cp-lbl">PUT (PE) – OTM 5</span>
-                        </div>
-                        <div class="ribbon-cp-val-row">
-                            <span id="cp-put-otm-vol" class="index-val ribbon-cp-val">--</span>
-                            <span class="cp-side-tag cp-tag-otm ribbon-cp-tag">ATM નીચે</span>
-                        </div>
-                        <div class="ribbon-cp-sub">
-                            <span class="ribbon-cp-range"><em id="cp-put-otm-range">--</em></span>
-                            <span class="ribbon-cp-oi">OI <strong id="cp-put-otm-oi">--</strong></span>
-                        </div>
-                    </div>
-
-                    <!-- Compact Market Mood Index (MMI) Card (spans 2 columns on Row 2) -->
-                    <div id="ribbon-mmi-card" class="index-card ribbon-mmi-card" data-open-call-put="1" title="Click to open Call Put (MMI) full radial gauge">
-                        <div class="index-head-row">
-                            <span class="index-label index-cyan">MARKET MOOD INDEX (MMI)</span>
-                            <span id="ribbon-mmi-zone" class="ribbon-mmi-zone">Loading...</span>
-                        </div>
-                        <div class="ribbon-mmi-main-row">
-                            <span id="ribbon-mmi-val" class="index-val ribbon-mmi-val">--</span>
-                            <span id="ribbon-mmi-chg" class="index-chg ribbon-mmi-chg">--</span>
-                        </div>
-                        <div class="ribbon-mmi-bar" aria-hidden="true">
-                            <span id="ribbon-mmi-marker" class="ribbon-mmi-marker" style="left:50%;"></span>
-                        </div>
-                        <div class="ribbon-mmi-stats">
-                            <span>Prev <strong id="ribbon-mmi-prev">--</strong></span>
-                            <span>1W <strong id="ribbon-mmi-week">--</strong></span>
-                            <span>1M <strong id="ribbon-mmi-month">--</strong></span>
-                            <span>1Y <strong id="ribbon-mmi-year">--</strong></span>
                         </div>
                     </div>
                 </div>
@@ -779,7 +704,7 @@
                         </div>
                     </div>
 
-                    <!-- View Tabs + Segment Filters + Quick Notification Jump -->
+                    <!-- View Tabs + Segment Filters -->
                     <div class="mh-controls-row">
                         <div id="mh-view-tabs" class="mh-view-tabs" role="tablist" aria-label="Master Hub Views">
                             <button type="button" class="mh-view-btn active" data-mh-view="live" role="tab">
@@ -794,15 +719,10 @@
                         </div>
                         <div id="mh-segment-filters" class="mh-seg-filters" role="group" aria-label="Filter by Segment">
                             <button type="button" class="mh-seg-btn active" data-mh-seg="ALL">ALL <span id="mh-cnt-all">0</span></button>
-                            <button type="button" class="mh-seg-btn is-index" data-mh-seg="INDEX">SPECIAL INDEX <span id="mh-cnt-index">0</span></button>
-                            <button type="button" class="mh-seg-btn is-mcx" data-mh-seg="MCX">SPECIAL MCX <span id="mh-cnt-mcx">0</span></button>
-                            <button type="button" class="mh-seg-btn is-equity" data-mh-seg="EQUITY">SPECIAL EQUITIES <span id="mh-cnt-equity">0</span></button>
-                            <button type="button" class="mh-seg-btn is-intraday" data-mh-seg="INTRADAY">INTRADAY <span id="mh-cnt-intraday">0</span></button>
-                            <button type="button" id="mh-notif-quick-btn" class="mh-seg-btn is-notif-jump" title="Open NOTIFICATION MSG Log">
-                                <i class="fa-solid fa-bell" aria-hidden="true"></i>
-                                <span>NOTIFICATION MSG</span>
-                                <span id="mh-notif-quick-badge" class="mh-notif-badge hidden">0</span>
-                            </button>
+                            <button type="button" class="mh-seg-btn is-intraday" data-mh-seg="INTRADAY">INTRADAY (≥80%) <span id="mh-cnt-intraday">0</span></button>
+                            <button type="button" class="mh-seg-btn is-index" data-mh-seg="INDEX">INDEX (&gt;75%) <span id="mh-cnt-index">0</span></button>
+                            <button type="button" class="mh-seg-btn is-mcx" data-mh-seg="MCX">MCX (≥85%) <span id="mh-cnt-mcx">0</span></button>
+                            <button type="button" class="mh-seg-btn is-equity" data-mh-seg="EQUITY">EQUITY (≥85%) <span id="mh-cnt-equity">0</span></button>
                         </div>
                     </div>
 
@@ -810,7 +730,7 @@
                     <div class="mh-intra-bar" role="status" aria-label="Super-Aggressive Intraday Engine Status">
                         <div class="mh-intra-left">
                             <span class="mh-intraday-badge">INTRADAY</span>
-                            <span class="mh-intra-copy"><strong>3m/5m Dual-TF Scalping</strong> · VWAP + EMA 9/21 + SuperTrend + CPR/ADX/RVOL · IDX/EQ Sq-Off <strong>03:15 PM IST</strong> · MCX Sq-Off <strong>11:15 PM IST</strong></span>
+                            <span class="mh-intra-copy"><strong>3m/5m Dual-TF Scalping Engine</strong> · VWAP + EMA 5/13 + SuperTrend(7,1.5) + ADX(14)&gt;24 · IDX/EQ Cutoff <strong>02:55 PM</strong> / Sq-Off <strong>03:15 PM IST</strong> · MCX Cutoff <strong>10:45 PM</strong> / Sq-Off <strong>11:15 PM IST</strong></span>
                         </div>
                         <div class="mh-intra-right">
                             <span id="mh-intra-status" class="mh-intra-status is-standby">ARMED · 3m/5m</span>
@@ -820,121 +740,49 @@
                         </div>
                     </div>
 
-                    <!-- Tablet/Mobile 1-by-1 Workspace Switcher -->
-                    <div class="mh-mobile-ws-tabs" role="tablist" aria-label="Switch Workspace Pane">
-                        <button type="button" class="mh-mws-btn active" data-mh-pane="log" role="tab" aria-selected="true">
-                            <i class="fa-solid fa-table-list" aria-hidden="true"></i> Master Signal Log
-                        </button>
-                        <button type="button" class="mh-mws-btn" data-mh-pane="chart" role="tab" aria-selected="false">
-                            <i class="fa-solid fa-chart-candlestick" aria-hidden="true"></i> 5m Chart &amp; AI Card
-                        </button>
-                    </div>
-
-                    <!-- 55% / 45% Split Terminal Workspace -->
-                    <div id="mh-split-workspace" class="mh-split-workspace" data-mobile-pane="log">
-                        <!-- LEFT PANEL (55%): Interactive 5-Minute Chart + Movable Glassmorphic AI Signal Card -->
-                        <section class="mh-chart-pane" aria-label="Interactive 5-Minute Signal Chart">
-                            <div class="mh-chart-head">
-                                <div class="mh-chart-title-wrap">
-                                    <span class="mh-chart-kicker">5M TERMINAL</span>
-                                    <strong id="mh-chart-sym-title">NIFTY 50</strong>
-                                    <span id="mh-chart-side-pill" class="mh-side-pill is-ce hidden">CE</span>
-                                    <span id="mh-chart-live-ltp" class="mh-chart-live-ltp tabular-nums">—</span>
-                                </div>
-                                <div class="mh-chart-actions">
-                                    <div class="mh-chart-tf-group" id="mh-preview-tf-group" role="group" aria-label="Chart Timeframe">
-                                        <button type="button" class="mh-ctf-btn" data-mh-tf="1m">1m</button>
-                                        <button type="button" class="mh-ctf-btn active" data-mh-tf="5m">5m</button>
-                                        <button type="button" class="mh-ctf-btn" data-mh-tf="15m">15m</button>
-                                    </div>
-                                    <button type="button" id="mh-chart-reset-card-btn" class="mh-hdr-btn mh-compact-btn" title="Reset AI Signal Card Position">
-                                        <i class="fa-solid fa-crosshairs" aria-hidden="true"></i>
-                                    </button>
-                                    <button type="button" id="mh-chart-expand-btn" class="mh-hdr-btn mh-compact-btn is-cyan" title="Open Fullscreen Strike Chart">
-                                        <i class="fa-solid fa-up-right-and-down-left-from-center" aria-hidden="true"></i> Expand
-                                    </button>
-                                </div>
+                    <!-- Unified 16-Column Signals Table -->
+                    <section class="mh-table-card" aria-label="Master Live Signals Unified Table">
+                        <div class="mh-table-head">
+                            <h3><i class="fa-solid fa-bolt" aria-hidden="true"></i> Unified Live Signals &amp; Notification Feed</h3>
+                            <div class="mh-table-meta">
+                                <span class="mh-live-dot" aria-hidden="true"></span>
+                                <span>Sub-Second LTP · Cross-Device Sync</span>
+                                <span id="mh-table-count" class="mh-count-pill">0 Signals</span>
                             </div>
-                            <div class="mh-chart-canvas-wrap" id="mh-live-chart-wrap">
-                                <div id="mh-live-chart-host" class="mh-live-chart-host"></div>
-                                <svg id="mh-ai-card-svg" class="mh-ai-card-svg" aria-hidden="true"></svg>
-                                <div id="mh-live-chart-status" class="mh-chart-status">Loading live 5m chart…</div>
-
-                                <!-- Compact Movable Glassmorphic AI Signal Card -->
-                                <div id="mh-ai-signal-card" class="mh-ai-card" role="region" aria-label="AI Signal Card" title="Drag to reposition card">
-                                    <div class="mh-ai-card-accent" id="mh-ai-card-accent"></div>
-                                    <div class="mh-ai-card-head">
-                                        <div class="mh-ai-card-id">
-                                            <span class="mh-ai-card-dot" id="mh-ai-card-dot"></span>
-                                            <strong id="mh-ai-card-strike">Select a Signal Row</strong>
-                                        </div>
-                                        <span id="mh-ai-card-conf" class="mh-ai-conf-badge">AI —%</span>
-                                    </div>
-                                    <div class="mh-ai-card-sub">
-                                        <span id="mh-ai-card-meta">Click any row in Master Signal Log to inspect levels &amp; live candle</span>
-                                        <span id="mh-ai-card-drag-hint" class="mh-ai-drag-grip" aria-hidden="true">⋮⋮</span>
-                                    </div>
-                                    <div class="mh-ai-card-grid">
-                                        <div class="mh-ai-tile"><span>ENTRY</span><strong id="mh-ai-entry" class="is-entry">—</strong></div>
-                                        <div class="mh-ai-tile"><span>TARGET-1</span><strong id="mh-ai-t1" class="is-t1">—</strong></div>
-                                        <div class="mh-ai-tile"><span>TARGET-2</span><strong id="mh-ai-t2" class="is-t2">—</strong></div>
-                                        <div class="mh-ai-tile"><span>SL</span><strong id="mh-ai-sl" class="is-sl">—</strong></div>
-                                    </div>
-                                    <div class="mh-ai-card-foot">
-                                        <span class="mh-ai-ltp-wrap">LTP <strong id="mh-ai-ltp">—</strong></span>
-                                        <span id="mh-ai-pnl" class="mh-ai-pnl">—</span>
-                                        <span id="mh-ai-status" class="mh-res-badge is-open">STANDBY</span>
-                                    </div>
-                                </div>
-                            </div>
-                        </section>
-
-                        <!-- RIGHT PANEL (45%): High-Density Master Signal Log (All 19 Columns Preserved) -->
-                        <section class="mh-table-card mh-log-pane" aria-label="Master Live Signals Unified Table">
-                            <div class="mh-table-head">
-                                <h3><i class="fa-solid fa-bolt" aria-hidden="true"></i> Master Signal Log</h3>
-                                <div class="mh-table-meta">
-                                    <span class="mh-live-dot" aria-hidden="true"></span>
-                                    <span id="mh-table-count" class="mh-count-pill">0 Signals</span>
-                                    <button type="button" id="mh-log-clear-btn" class="mh-hdr-btn is-danger mh-compact-btn" title="Clear all signals">
-                                        <i class="fa-solid fa-trash-can" aria-hidden="true"></i> CLEAR ALL
-                                    </button>
-                                </div>
-                            </div>
-                            <div class="mh-table-wrap">
-                                <table class="mh-tbl">
-                                    <thead>
-                                        <tr>
-                                            <th>DATE</th>
-                                            <th>TIME (Min Ago)</th>
-                                            <th>TAB</th>
-                                            <th>CALL/PUT</th>
-                                            <th>SCRIPT NAME</th>
-                                            <th>EXP. DATE</th>
-                                            <th>STRIKE PRICE</th>
-                                            <th class="mh-th-narration">NARRATION</th>
-                                            <th>LOT SIZE</th>
-                                            <th class="mh-th-chk" title="Check to pin on top">CHECK BOX</th>
-                                            <th>ENTRY</th>
-                                            <th>LIVE RATE</th>
-                                            <th class="mh-th-pnl">P/L</th>
-                                            <th>TARGET-1</th>
-                                            <th>TARGET-2</th>
-                                            <th class="mh-th-sl">SL</th>
-                                            <th class="mh-th-tgtpts">TGT POINTS</th>
-                                            <th>RESULT</th>
-                                            <th>CHANGE%</th>
-                                        </tr>
-                                    </thead>
-                                    <tbody id="mh-table-tbody">
-                                        <tr>
-                                            <td colspan="19" class="mh-empty-row">No qualifying signals yet. Active gates: <strong>INTRADAY (≥80%)</strong> · <strong>INDEX &gt; 75%</strong> · <strong>MCX ≥ 85%</strong> · <strong>EQUITY ≥ 85%</strong>. Instant 0ms sync with audio alerts.</td>
-                                        </tr>
-                                    </tbody>
-                                </table>
-                            </div>
-                        </section>
-                    </div>
+                        </div>
+                        <div class="mh-table-wrap">
+                            <table class="mh-tbl">
+                                <thead>
+                                    <tr>
+                                        <th>DATE</th>
+                                        <th>TIME (Min Ago)</th>
+                                        <th>TAB</th>
+                                        <th>CALL/PUT</th>
+                                        <th>SCRIPT NAME</th>
+                                        <th>EXP. DATE</th>
+                                        <th>STRIKE PRICE</th>
+                                        <th class="mh-th-narration">NARRATION</th>
+                                        <th>LOT SIZE</th>
+                                        <th class="mh-th-chk" title="Check to pin on top">CHECK BOX</th>
+                                        <th>ENTRY</th>
+                                        <th>LIVE RATE</th>
+                                        <th class="mh-th-pnl">P/L</th>
+                                        <th>TARGET-1</th>
+                                        <th>TARGET-2</th>
+                                        <th class="mh-th-sl">SL</th>
+                                        <th class="mh-th-tgtpts">TGT POINTS</th>
+                                        <th>RESULT</th>
+                                        <th>CHANGE%</th>
+                                    </tr>
+                                </thead>
+                                <tbody id="mh-table-tbody">
+                                    <tr>
+                                        <td colspan="19" class="mh-empty-row">No qualifying signals yet. Active gates: <strong>INTRADAY (≥80%)</strong> · <strong>INDEX &gt; 75%</strong> · <strong>MCX ≥ 85%</strong> · <strong>EQUITY ≥ 85%</strong>. Instant 0ms sync with audio alerts.</td>
+                                    </tr>
+                                </tbody>
+                            </table>
+                        </div>
+                    </section>
                 </div>
 
                 <!-- Dedicated Workspace: Other Equities (NSE F&O Equities outside core 12) -->
@@ -1609,7 +1457,28 @@
                     </div>
                 </div>
 
-                <!-- 4 CE/PE ITM/OTM 5-level sum windows now live in the top index ribbon beside HANG SENG -->
+                <div class="cp-summary-grid">
+                    <div class="cp-vol-card cp-vol-call-itm">
+                        <div class="cp-vol-title"><span>CALL (CE) – ITM 5 સ્તર સરવાળો</span><span class="cp-side-tag cp-tag-itm">ATM થી નીચે</span></div>
+                        <div id="cp-call-itm-vol" class="cp-vol-value">--</div>
+                        <div class="cp-vol-sub"><span>Strikes: <strong id="cp-call-itm-range">--</strong></span><span>OI: <strong id="cp-call-itm-oi">--</strong></span></div>
+                    </div>
+                    <div class="cp-vol-card cp-vol-call-otm">
+                        <div class="cp-vol-title"><span>CALL (CE) – OTM 5 સ્તર સરવાળો</span><span class="cp-side-tag cp-tag-otm">ATM થી ઉપર</span></div>
+                        <div id="cp-call-otm-vol" class="cp-vol-value">--</div>
+                        <div class="cp-vol-sub"><span>Strikes: <strong id="cp-call-otm-range">--</strong></span><span>OI: <strong id="cp-call-otm-oi">--</strong></span></div>
+                    </div>
+                    <div class="cp-vol-card cp-vol-put-itm">
+                        <div class="cp-vol-title"><span>PUT (PE) – ITM 5 સ્તર સરવાળો</span><span class="cp-side-tag cp-tag-itm">ATM થી ઉપર</span></div>
+                        <div id="cp-put-itm-vol" class="cp-vol-value">--</div>
+                        <div class="cp-vol-sub"><span>Strikes: <strong id="cp-put-itm-range">--</strong></span><span>OI: <strong id="cp-put-itm-oi">--</strong></span></div>
+                    </div>
+                    <div class="cp-vol-card cp-vol-put-otm">
+                        <div class="cp-vol-title"><span>PUT (PE) – OTM 5 સ્તર સરવાળો</span><span class="cp-side-tag cp-tag-otm">ATM થી નીચે</span></div>
+                        <div id="cp-put-otm-vol" class="cp-vol-value">--</div>
+                        <div class="cp-vol-sub"><span>Strikes: <strong id="cp-put-otm-range">--</strong></span><span>OI: <strong id="cp-put-otm-oi">--</strong></span></div>
+                    </div>
+                </div>
 
                 <div class="table-wrapper" style="margin-top: 1.25rem;">
                     <table id="call-put-table" style="min-width: 780px;">
@@ -3546,7 +3415,7 @@
     <script src="/master-hub-engine.js?v=20270101oe5" defer></script>
     <script src="/rf-ai-charts.js?v=20270101uni1" defer></script>
     <script src="/aio-strategy-engine.js?v=20270101hol1" defer></script>
-    <script src="/rf-notif-hub.js?v=20270102mmi1" defer></script>
+    <script src="/rf-notif-hub.js?v=20270101uni1" defer></script>
     <script src="/rf-net-health.js?v=20261214a" defer></script>
     <script src="/rf-terminal-ui.js?v=20261231mh28" defer></script>
     <script type="module" src="/rf-tanstack-grid.js"></script>
@@ -3557,7 +3426,7 @@
     <script src="/strike-chart-engine.js?v=20261229mh17" defer></script>
     <script src="/rf-strike-chart.js?v=20270101oe1" defer></script>
     <script src="/intraday-scalping-engine.js?v=20261229mh5" defer></script>
-    <script src="/rf-master-hub.js?v=20270101term2" defer></script>
+    <script src="/rf-master-hub.js?v=20270101ldr3" defer></script>
     <script src="/rf-intraday-engine.js?v=20261230mh26" defer></script>
     <script src="/special-equity-engine.js?v=20261228seq4" defer></script>
     <script src="/rf-special-equity.js?v=20261230mh26" defer></script>
@@ -3618,7 +3487,7 @@
 
     <script src="/rf-other-equities.js?v=20270101uni2" defer></script>
     <script src="/rf-leaders.js?v=20270101ldr3" defer></script>
-    <script src="/rf-sidebar-badges.js?v=20270102mmi1" defer></script>
-    <script src="/app.js?v=20270102mmi1" defer></script>
+    <script src="/rf-sidebar-badges.js?v=20270101oe1" defer></script>
+    <script src="/app.js?v=20270101ldr3" defer></script>
 </body>
 </html>
