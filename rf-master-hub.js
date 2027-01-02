@@ -664,21 +664,36 @@
             }
             const finalStatus = nextLtpFrozen ? 'TGT_2_HIT' : keepStatus;
             const finalResultText = nextLtpFrozen ? 'TGT 2 HIT' : keepResultText;
+            const mergedPlanRaw = {
+                entry: sameEntryPlan ? (ex.entry > 0 ? ex.entry : norm.entry) : primary.entry,
+                target1: sameEntryPlan ? (ex.target1 > 0 ? ex.target1 : norm.target1) : primary.target1,
+                target2: sameEntryPlan ? (ex.target2 > 0 ? ex.target2 : norm.target2) : primary.target2,
+                sl: sameEntryPlan ? (ex.sl > 0 ? ex.sl : norm.sl) : primary.sl
+            };
+            const mergedPlan = typeof eng.sanitizeOptionPlan === 'function'
+                ? eng.sanitizeOptionPlan(mergedPlanRaw)
+                : { ...mergedPlanRaw, repaired: false };
+            const mergedPeak = sameEntryPlan ? Math.max(Number(ex.optPeakLtp) || 0, Number(norm.optPeakLtp) || 0) : (Number(primary.optPeakLtp) || 0);
+            const mergedTrough = sameEntryPlan
+                ? (Math.min(Number(ex.optTroughLtp) || Infinity, Number(norm.optTroughLtp) || Infinity) || 0)
+                : (Number(primary.optTroughLtp) || 0);
             // Strictly keep (strike, entry, target1, target2, sl) atomic to one contract trade plan
-            const merged = {
+            const merged = eng.reconcileMasterStatus({
                 ...ex,
                 strike: sameStrike ? (primary.strike || secondary.strike) : primary.strike,
-                entry: sameEntryPlan ? (ex.entry > 0 ? ex.entry : norm.entry) : primary.entry,
+                entry: mergedPlan.entry,
                 liveLtp: nextLiveLtp,
-                frozenLtp: nextFrozenLtp,
-                ltpFrozen: nextLtpFrozen,
+                frozenLtp: mergedPlan.repaired ? 0 : nextFrozenLtp,
+                ltpFrozen: mergedPlan.repaired ? false : nextLtpFrozen,
+                optPeakLtp: mergedPeak,
+                optTroughLtp: Number.isFinite(mergedTrough) ? mergedTrough : 0,
                 isLiveOcLtp: nextIsLiveOcLtp,
-                optOutcomeConfirmed: Boolean(nextLtpFrozen || primary.optOutcomeConfirmed || (sameEntryPlan && secondary.optOutcomeConfirmed)),
+                optOutcomeConfirmed: mergedPlan.repaired ? false : Boolean(nextLtpFrozen || primary.optOutcomeConfirmed || (sameEntryPlan && secondary.optOutcomeConfirmed)),
                 status: finalStatus,
                 resultText: finalResultText,
-                target1: sameEntryPlan ? (norm.target1 > 0 ? norm.target1 : ex.target1) : primary.target1,
-                target2: sameEntryPlan ? (norm.target2 > 0 ? norm.target2 : ex.target2) : primary.target2,
-                sl: sameEntryPlan ? (norm.sl > 0 ? norm.sl : ex.sl) : primary.sl,
+                target1: mergedPlan.target1,
+                target2: mergedPlan.target2,
+                sl: mergedPlan.sl,
                 chancePct: Math.max(ex.chancePct, norm.chancePct),
                 isIntraday: Boolean(ex.isIntraday || norm.isIntraday),
                 tradeType: (ex.isIntraday || norm.isIntraday || String(ex.tradeType || '').toUpperCase() === 'INTRADAY' || String(norm.tradeType || '').toUpperCase() === 'INTRADAY') ? 'INTRADAY' : (ex.tradeType || norm.tradeType || ''),
@@ -686,7 +701,7 @@
                 settledAtMs: sameEntryPlan
                     ? (finalStatus === 'OPEN' || finalStatus === 'TGT_1_HIT' ? 0 : Math.max(ex.settledAtMs || 0, norm.settledAtMs || 0))
                     : (Number(primary.settledAtMs) || 0)
-            };
+            }, nextLiveLtp, { fromLiveOc: nextIsLiveOcLtp });
             const calc = eng.computePnlAndChange(merged.entry, merged.liveLtp, merged.lotSize);
             merged.pnl = calc.pnl;
             merged.changePct = calc.changePct;

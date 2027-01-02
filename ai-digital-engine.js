@@ -2283,7 +2283,7 @@
 
             let nextRecord;
             if (preventDowngrade) {
-                // Keep live-OC prices intact; update live status, possibility %, and AI CHARTS score
+                // Keep live-OC prices AND live-OC outcome status intact; never stamp spot-derived TGT/SL HIT onto an option premium row
                 nextRecord = {
                     ...existing,
                     id: rec.id,
@@ -2294,20 +2294,15 @@
                         : (normalizeLedgerSource(rec.source || existing.source) === 'ai_charts' ? 'AI CHARTS' : 'AI DIGITAL'),
                     interval: rec.interval || existing.interval || '5m',
                     signalTimeSec: rec.signalTimeSec || existing.signalTimeSec,
-                    outcomeTimeSec: rec.outcomeTimeSec || existing.outcomeTimeSec || 0,
+                    outcomeTimeSec: existing.outcomeTimeSec || 0,
                     timestamp: ts,
                     createdAt: ts,
-                    status: rec.status,
-                    targetHitLevel: rec.targetHitLevel,
-                    optOutcomeConfirmed: Boolean(rec.optOutcomeConfirmed || existing.optOutcomeConfirmed),
-                    resultText: rec.resultText,
-                    badgeClass: rec.badgeClass,
                     possibilityPct: rec.possibilityPct,
                     aiChartsScore: rec.aiChartsScore,
                     aiChartsAligned: rec.aiChartsAligned,
                     aiChartsTotal: rec.aiChartsTotal,
                     masterCallScore: rec.masterCallScore,
-                    liveLtp: (Number.isFinite(Number(rec.liveLtp)) && Number(rec.liveLtp) > 0) ? Number(rec.liveLtp) : (existing.liveLtp || 0)
+                    liveLtp: (Number.isFinite(Number(existing.liveLtp)) && Number(existing.liveLtp) > 0) ? Number(existing.liveLtp) : (Number(rec.liveLtp) || 0)
                 };
             } else {
                 nextRecord = { ...rec };

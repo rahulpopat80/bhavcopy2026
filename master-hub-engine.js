@@ -410,6 +410,62 @@
         return false;
     }
 
+    /**
+     * Detects unit-mismatched / frankenstein long-option trade plans where targets
+     * or stop loss are wildly off the option premium scale (e.g. Entry 16.90 with
+     * Target-1 138.97 / Target-2 152.37, or Entry 116.90 with Target-1 1152.90).
+     */
+    function isCorruptOptionPlan(entry, target1, target2, sl) {
+        const e = parseNum(entry);
+        if (!(e > 0)) return false;
+        const t1 = parseNum(target1);
+        const t2 = parseNum(target2);
+        const s = parseNum(sl);
+        if (t1 > 0 && (t1 <= e || t1 > e * 2.2)) return true;
+        if (t2 > 0 && (t2 <= e || t2 > e * 3.0)) return true;
+        if (t1 > 0 && t2 > 0 && t2 < t1) return true;
+        if (s > 0 && s >= e) return true;
+        return false;
+    }
+
+    function sanitizeOptionPlan(raw) {
+        const e = round2(parseNum(raw?.entry));
+        let t1 = round2(parseNum(raw?.target1 ?? raw?.t1 ?? raw?.tgt1));
+        let t2 = round2(parseNum(raw?.target2 ?? raw?.t2 ?? raw?.tgt2));
+        let s = round2(parseNum(raw?.sl ?? raw?.stopLoss ?? raw?.sl1));
+        if (!(e > 0)) {
+            return { entry: 0, target1: t1, target2: t2, sl: s, repaired: false };
+        }
+        const swapped = (t1 > 0 && t2 > 0 && t2 < t1 && t1 <= e * 3.0 && t2 <= e * 2.2);
+        if (swapped) {
+            const tmp = t1;
+            t1 = t2;
+            t2 = tmp;
+        }
+        const slInvalid = (s <= 0 || s >= e);
+        const targetsCorrupt = (t1 > 0 && (t1 <= e || t1 > e * 2.2))
+            || (t2 > 0 && (t2 <= e || t2 > e * 3.0))
+            || (t1 > 0 && t2 > 0 && t2 < t1);
+
+        let repaired = swapped;
+        if (slInvalid || (s < e * 0.45 && targetsCorrupt)) {
+            s = e >= 5 ? Math.max(1, Math.round(e * 0.85)) : round2(Math.max(0.05, e * 0.85));
+            repaired = true;
+        }
+        if (targetsCorrupt) {
+            const risk = Math.max(e >= 10 ? 1 : 0.25, e - s);
+            const t1Gain = Math.min(e * 0.45, Math.max(e * 0.22, risk * 1.6));
+            const t2Gain = Math.min(e * 0.80, Math.max(t1Gain * 1.55, risk * 2.6));
+            t1 = round2(e + t1Gain);
+            t2 = round2(Math.max(t1 + (e >= 10 ? 0.5 : 0.1), e + t2Gain));
+            repaired = true;
+        } else if (t1 > 0 && !(t2 > 0)) {
+            const t1Gain = Math.max(0.5, t1 - e);
+            t2 = round2(e + Math.min(e * 0.80, t1Gain * 1.55));
+        }
+        return { entry: e, target1: t1, target2: t2, sl: s, repaired };
+    }
+
     function isLtpFrozen(sig) {
         if (!sig) return false;
         const st = normalizeStatus(sig.status, sig.resultText);
@@ -510,19 +566,59 @@
         const entry = round2(parseNum(raw.entry));
         if (!(entry > 0)) return null;
         const liveLtpRaw = parseNum(raw.liveLtp || raw.ltp || entry);
-        const rawStatus = normalizeStatus(raw.status, raw.resultText || raw.result);
-        const target1 = round2(parseNum(raw.target1 || raw.t1));
-        const target2 = round2(parseNum(raw.target2 || raw.t2));
-        const sl = round2(parseNum(raw.sl || raw.stopLoss));
+        let status = normalizeStatus(raw.status, raw.resultText || raw.result);
+        const plan = sanitizeOptionPlan({
+            entry,
+            target1: raw.target1 || raw.t1 || raw.tgt1,
+            target2: raw.target2 || raw.t2 || raw.tgt2,
+            sl: raw.sl || raw.stopLoss || raw.sl1
+        });
+        const target1 = plan.target1;
+        const target2 = plan.target2;
+        const sl = plan.sl;
         const frozenRaw = parseNum(raw.frozenLtp || raw.settledLtp);
-        const corruptFrozen = rawStatus === 'TGT_2_HIT' && isCorruptFrozenPrice({ entry, target2, frozenLtp: frozenRaw || liveLtpRaw, liveLtp: liveLtpRaw });
-        const optConfirmed = corruptFrozen ? false : Boolean(raw.optOutcomeConfirmed);
-        const isFrozen = !corruptFrozen && rawStatus === 'TGT_2_HIT' && optConfirmed && (frozenRaw > 0 || liveLtpRaw > 0);
+        const corruptFrozen = plan.repaired || (status === 'TGT_2_HIT' && isCorruptFrozenPrice({ entry, target2, frozenLtp: frozenRaw || liveLtpRaw, liveLtp: liveLtpRaw }));
+        let optConfirmed = corruptFrozen ? false : Boolean(raw.optOutcomeConfirmed);
+        const isFrozen = !corruptFrozen && status === 'TGT_2_HIT' && optConfirmed && (frozenRaw > 0 || liveLtpRaw > 0);
         const frozenLtp = isFrozen ? round2(frozenRaw > 0 ? frozenRaw : liveLtpRaw) : 0;
         const liveLtp = isFrozen ? frozenLtp : (liveLtpRaw > 0 ? round2(liveLtpRaw) : entry);
+
+        // Sanitize tracked option peak/trough against corrupt outlier prices
+        let optPeakLtp = parseNum(raw.optPeakLtp);
+        if (optPeakLtp > 0 && target2 > 0 && optPeakLtp > Math.max(target2 * 2.2, entry * 3.5)) optPeakLtp = 0;
+        if (plan.repaired && optPeakLtp > entry * 2.5) optPeakLtp = 0;
+        let optTroughLtp = parseNum(raw.optTroughLtp);
+        if (optTroughLtp > 0 && entry > 0 && optTroughLtp > entry * 3.5) optTroughLtp = 0;
+
+        // Re-evaluate impossible outcome statuses (e.g. TGT_1_HIT when live < entry with no valid peak >= target1)
+        const effPeak = Math.max(liveLtp, optPeakLtp);
+        const effTrough = optTroughLtp > 0 ? Math.min(liveLtp, optTroughLtp) : liveLtp;
+        if (status !== 'AUTO_SQ_OFF' && entry > 0 && liveLtp > 0) {
+            if (plan.repaired) {
+                optConfirmed = false;
+                if (target2 > entry && liveLtp >= target2) status = 'TGT_2_HIT';
+                else if (target1 > entry && liveLtp >= target1) status = 'TGT_1_HIT';
+                else if (sl > 0 && liveLtp <= sl && liveLtp < entry) status = 'SL_HIT';
+                else status = 'OPEN';
+            } else if (status === 'TGT_2_HIT' && !(target2 > entry && effPeak >= target2)) {
+                optConfirmed = false;
+                if (target1 > entry && effPeak >= target1) status = 'TGT_1_HIT';
+                else if (sl > 0 && liveLtp <= sl && liveLtp < entry) status = 'SL_HIT';
+                else status = 'OPEN';
+            } else if (status === 'TGT_1_HIT' && !(target1 > entry && effPeak >= target1)) {
+                optConfirmed = false;
+                if (sl > 0 && liveLtp <= sl && liveLtp < entry) status = 'SL_HIT';
+                else status = 'OPEN';
+            } else if (status === 'SL_HIT' && !(sl > 0 && effTrough <= sl && effTrough < entry)) {
+                optConfirmed = false;
+                if (target2 > entry && liveLtp >= target2) status = 'TGT_2_HIT';
+                else if (target1 > entry && liveLtp >= target1) status = 'TGT_1_HIT';
+                else status = 'OPEN';
+            }
+        }
+
         const lotSize = Math.max(1, Math.round(parseNum(raw.lotSize || raw.lot) || 1));
         const chancePct = round2(parseNum(raw.chancePct ?? raw.probability ?? raw.confidence ?? 0));
-        const status = rawStatus;
         const tsRaw = Number(raw.timestampMs || raw.createdMs || raw.updatedAt || 0);
         const timestampMs = Number.isFinite(tsRaw) && tsRaw > 0 ? tsRaw : Date.now();
         const ist = getIstParts(timestampMs);
@@ -561,6 +657,8 @@
             liveLtp,
             frozenLtp,
             ltpFrozen: isFrozen,
+            optPeakLtp,
+            optTroughLtp,
             pnl: calc.pnl,
             target1,
             target2,
@@ -571,7 +669,9 @@
             chancePct,
             isLiveOcLtp: corruptFrozen ? false : Boolean(raw.isLiveOcLtp),
             optOutcomeConfirmed: optConfirmed,
-            settledAtMs: Number(raw.settledAtMs || (status === 'TGT_2_HIT' || status === 'SL_HIT' || status === 'AUTO_SQ_OFF' ? timestampMs : 0)) || 0,
+            settledAtMs: (status === 'TGT_2_HIT' || status === 'SL_HIT' || status === 'AUTO_SQ_OFF')
+                ? (Number(raw.settledAtMs) || timestampMs)
+                : 0,
             newUntilMs: Number(raw.newUntilMs || 0) || 0
         };
     }
@@ -581,18 +681,27 @@
         if (!(ltp > 0)) return sig;
         const fromLiveOc = Boolean(opts && opts.fromLiveOc === true);
         const resolvedExpiryTag = String(opts && opts.resolvedExpiryTag ? opts.resolvedExpiryTag : '').trim().toUpperCase();
-        const entry = parseNum(sig.entry);
-        const t1 = parseNum(sig.target1);
-        const t2 = parseNum(sig.target2);
-        const sl = parseNum(sig.sl);
+        const plan = sanitizeOptionPlan(sig);
+        const entry = plan.entry;
+        const t1 = plan.target1;
+        const t2 = plan.target2;
+        const sl = plan.sl;
         let status = normalizeStatus(sig.status, sig.resultText);
         let settledAtMs = Number(sig.settledAtMs || 0);
-        let optOutcomeConfirmed = Boolean(sig.optOutcomeConfirmed);
-        let frozenLtp = parseNum(sig.frozenLtp || sig.settledLtp);
+        let optOutcomeConfirmed = plan.repaired ? false : Boolean(sig.optOutcomeConfirmed);
+        let frozenLtp = plan.repaired ? 0 : parseNum(sig.frozenLtp || sig.settledLtp);
+        let optPeakLtp = parseNum(sig.optPeakLtp);
+        if (optPeakLtp > 0 && t2 > 0 && optPeakLtp > Math.max(t2 * 2.2, entry * 3.5)) optPeakLtp = 0;
+        let optTroughLtp = parseNum(sig.optTroughLtp);
+        if (optTroughLtp > 0 && entry > 0 && optTroughLtp > entry * 3.5) optTroughLtp = 0;
+        if (fromLiveOc && ltp > 0) {
+            optPeakLtp = Math.max(optPeakLtp, ltp);
+            optTroughLtp = optTroughLtp > 0 ? Math.min(optTroughLtp, ltp) : ltp;
+        }
         const isLiveOcLtp = fromLiveOc ? true : Boolean(sig.isLiveOcLtp);
 
-        // Once Target-2 is genuinely hit & confirmed (and NOT a corrupt outlier), FREEZE LTP permanently at the hit price!
-        if (status === 'TGT_2_HIT' && optOutcomeConfirmed && !isCorruptFrozenPrice(sig, fromLiveOc ? ltp : 0)) {
+        // Once Target-2 is genuinely hit & confirmed (and NOT a corrupt outlier or repaired plan), FREEZE LTP permanently at the hit price!
+        if (!plan.repaired && status === 'TGT_2_HIT' && optOutcomeConfirmed && !isCorruptFrozenPrice(sig, fromLiveOc ? ltp : 0)) {
             const lockedPx = round2(frozenLtp > 0 ? frozenLtp : (parseNum(sig.liveLtp) > 0 ? parseNum(sig.liveLtp) : (t2 > 0 ? t2 : ltp)));
             const nextExpiryTag = resolvedExpiryTag && resolvedExpiryTag !== '--' ? resolvedExpiryTag : sig.expiryTag;
             const nextExpiryIso = expiryTagToIso(nextExpiryTag) || sig.expiry || '';
@@ -602,12 +711,18 @@
             const calcLocked = computePnlAndChange(entry, lockedPx, sig.lotSize);
             return {
                 ...sig,
+                entry,
+                target1: t1,
+                target2: t2,
+                sl,
                 expiry: nextExpiryIso,
                 expiryTag: nextExpiryTag,
                 dedupKey: nextDedupKey,
                 liveLtp: lockedPx,
                 frozenLtp: lockedPx,
                 ltpFrozen: true,
+                optPeakLtp: Math.max(optPeakLtp, lockedPx),
+                optTroughLtp,
                 isLiveOcLtp,
                 optOutcomeConfirmed: true,
                 status: 'TGT_2_HIT',
@@ -618,49 +733,69 @@
             };
         }
         // Break any corrupt outlier TGT_2_HIT freeze so real exact Option Chain quote heals it immediately!
-        if (status === 'TGT_2_HIT' && isCorruptFrozenPrice(sig, fromLiveOc ? ltp : 0)) {
+        if (status === 'TGT_2_HIT' && (plan.repaired || isCorruptFrozenPrice(sig, fromLiveOc ? ltp : 0))) {
             optOutcomeConfirmed = false;
             frozenLtp = 0;
         }
 
+        const peak = Math.max(ltp, optPeakLtp);
+        const trough = optTroughLtp > 0 ? Math.min(ltp, optTroughLtp) : ltp;
+
         if (status === 'AUTO_SQ_OFF') {
             // Keep manual/auto EOD square-off locked
-        } else if (status === 'TGT_2_HIT' || status === 'SL_HIT') {
-            // Heal false/corrupted unverified TGT_2_HIT / SL_HIT statuses when a real exact Option Chain quote contradicts them
-            if (fromLiveOc && !optOutcomeConfirmed) {
-                if (t2 > 0 && ltp >= t2) {
+        } else if (plan.repaired || status === 'TGT_2_HIT' || status === 'TGT_1_HIT' || status === 'SL_HIT') {
+            const invalidT2 = status === 'TGT_2_HIT' && !(t2 > entry && peak >= t2);
+            const invalidT1 = status === 'TGT_1_HIT' && !(t1 > entry && peak >= t1);
+            const invalidSl = status === 'SL_HIT' && !(sl > 0 && trough <= sl && trough < entry);
+            const shouldReEval = plan.repaired || invalidT2 || invalidT1 || invalidSl || (fromLiveOc && !optOutcomeConfirmed);
+            if (shouldReEval) {
+                if (t2 > entry && ltp >= t2) {
                     status = 'TGT_2_HIT';
-                    optOutcomeConfirmed = true;
-                    frozenLtp = ltp;
+                    optOutcomeConfirmed = fromLiveOc;
+                    frozenLtp = fromLiveOc ? ltp : 0;
                     if (!settledAtMs) settledAtMs = Date.now();
-                } else if (sl > 0 && ltp <= sl) {
-                    status = 'SL_HIT';
-                    optOutcomeConfirmed = true;
-                    if (!settledAtMs) settledAtMs = Date.now();
-                } else if (t1 > 0 && ltp >= t1) {
+                } else if (t1 > entry && ltp >= t1) {
                     status = 'TGT_1_HIT';
+                    optOutcomeConfirmed = fromLiveOc;
                     settledAtMs = 0;
+                    frozenLtp = 0;
+                } else if (sl > 0 && ltp <= sl && ltp < entry) {
+                    status = 'SL_HIT';
+                    optOutcomeConfirmed = fromLiveOc;
+                    if (!settledAtMs) settledAtMs = Date.now();
                     frozenLtp = 0;
                 } else {
                     status = 'OPEN';
+                    optOutcomeConfirmed = false;
                     settledAtMs = 0;
                     frozenLtp = 0;
                 }
+            } else if (status === 'TGT_1_HIT') {
+                // Upgrade genuine TGT_1_HIT to TGT_2_HIT when live option quote hits Target-2
+                if (t2 > entry && ltp >= t2) {
+                    status = 'TGT_2_HIT';
+                    settledAtMs = Date.now();
+                    if (fromLiveOc) {
+                        optOutcomeConfirmed = true;
+                        frozenLtp = ltp;
+                    }
+                }
             }
         } else {
-            if (t2 > 0 && ltp >= t2) {
+            if (t2 > entry && ltp >= t2) {
                 status = 'TGT_2_HIT';
                 settledAtMs = Date.now();
                 if (fromLiveOc) {
                     optOutcomeConfirmed = true;
                     frozenLtp = ltp;
                 }
-            } else if (sl > 0 && ltp <= sl) {
+            } else if (sl > 0 && ltp <= sl && ltp < entry) {
                 status = 'SL_HIT';
                 settledAtMs = Date.now();
                 if (fromLiveOc) optOutcomeConfirmed = true;
-            } else if (t1 > 0 && ltp >= t1) {
+            } else if (t1 > entry && ltp >= t1) {
                 status = 'TGT_1_HIT';
+                if (fromLiveOc) optOutcomeConfirmed = true;
             }
         }
 
@@ -674,12 +809,18 @@
         const calc = computePnlAndChange(entry, effectiveLtp, sig.lotSize);
         return {
             ...sig,
+            entry,
+            target1: t1,
+            target2: t2,
+            sl,
             expiry: nextExpiryIso,
             expiryTag: nextExpiryTag,
             dedupKey: nextDedupKey,
             liveLtp: effectiveLtp,
             frozenLtp: isNowFrozen ? round2(frozenLtp) : 0,
             ltpFrozen: isNowFrozen,
+            optPeakLtp,
+            optTroughLtp,
             isLiveOcLtp,
             optOutcomeConfirmed,
             status,
@@ -985,6 +1126,8 @@
         statusToResultText,
         isContractOver,
         isCorruptFrozenPrice,
+        isCorruptOptionPlan,
+        sanitizeOptionPlan,
         isLtpFrozen,
         isOtherEquitySignal,
         statusRank,

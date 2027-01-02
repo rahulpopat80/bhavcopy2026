@@ -1187,19 +1187,65 @@
     function reconcileOptionResultFromPrices(rec, fromLiveOptionFeed = false) {
         if (!rec || typeof rec !== 'object') return rec;
         const entry = Number(rec.entry) || 0;
-        if (rec.target1 > 0 && rec.target2 > 0 && rec.target2 < rec.target1) {
-            const tmp = rec.target1;
-            rec.target1 = rec.target2;
-            rec.target2 = tmp;
+        const mhSan = global.MasterHubEngine;
+        let planRepaired = false;
+        if (entry > 0) {
+            if (mhSan && typeof mhSan.sanitizeOptionPlan === 'function') {
+                const fixed = mhSan.sanitizeOptionPlan({
+                    entry,
+                    target1: rec.target1,
+                    target2: rec.target2,
+                    sl: rec.sl
+                });
+                if (fixed.repaired) {
+                    rec.target1 = fixed.target1;
+                    rec.target2 = fixed.target2;
+                    rec.sl = fixed.sl;
+                    planRepaired = true;
+                }
+            } else {
+                if (rec.target1 > 0 && rec.target2 > 0 && rec.target2 < rec.target1) {
+                    const tmp = rec.target1;
+                    rec.target1 = rec.target2;
+                    rec.target2 = tmp;
+                    planRepaired = true;
+                }
+                if (rec.sl <= 0 || rec.sl >= entry) {
+                    rec.sl = roundSlInt(Math.max(1, entry * 0.85));
+                    planRepaired = true;
+                }
+                const tCorrupt = (rec.target1 > 0 && (rec.target1 <= entry || rec.target1 > entry * 2.2))
+                    || (rec.target2 > 0 && (rec.target2 <= entry || rec.target2 > entry * 3.0));
+                if (tCorrupt) {
+                    const risk = Math.max(entry >= 10 ? 1 : 0.25, entry - rec.sl);
+                    const g1 = Math.min(entry * 0.45, Math.max(entry * 0.22, risk * 1.6));
+                    const g2 = Math.min(entry * 0.80, Math.max(g1 * 1.55, risk * 2.6));
+                    rec.target1 = Math.round((entry + g1) * 100) / 100;
+                    rec.target2 = Math.round(Math.max(rec.target1 + (entry >= 10 ? 0.5 : 0.1), entry + g2) * 100) / 100;
+                    planRepaired = true;
+                }
+            }
         }
-        if (entry > 0 && rec.sl >= entry) {
-            rec.sl = roundSlInt(Math.max(1, entry * 0.85));
+
+        if (planRepaired) {
+            rec.optOutcomeConfirmed = false;
+            rec.ltpFrozen = false;
+            rec.frozenLtp = 0;
+            if (Number(rec.optPeakLtp) > entry * 2.5) rec.optPeakLtp = 0;
         }
 
         const ltp = Number(rec.liveLtp) || 0;
         const t1 = Number(rec.target1) || 0;
         const t2 = Number(rec.target2) || 0;
         const sl = Number(rec.sl) || 0;
+
+        // Scrub any corrupt outlier peak/trough values so they cannot lock false TGT/SL hits
+        if (Number(rec.optPeakLtp) > 0 && t2 > 0 && Number(rec.optPeakLtp) > Math.max(t2 * 2.2, entry * 3.5)) {
+            rec.optPeakLtp = 0;
+        }
+        if (Number(rec.optTroughLtp) > 0 && entry > 0 && Number(rec.optTroughLtp) > entry * 3.5) {
+            rec.optTroughLtp = 0;
+        }
 
         const isCorruptOutlier = (candOc = 0) => {
             const mh = global.MasterHubEngine;
@@ -1211,8 +1257,8 @@
             return false;
         };
 
-        // Permanently freeze LTP once Target-2 is genuinely hit & confirmed (unless corrupt outlier!)
-        if (rec.status === 'TGT_2_HIT' && rec.optOutcomeConfirmed && (Number(rec.frozenLtp) > 0 || ltp > 0) && !isCorruptOutlier(fromLiveOptionFeed ? ltp : 0)) {
+        // Permanently freeze LTP once Target-2 is genuinely hit & confirmed (unless corrupt outlier or repaired plan!)
+        if (!planRepaired && rec.status === 'TGT_2_HIT' && rec.optOutcomeConfirmed && (Number(rec.frozenLtp) > 0 || ltp > 0) && !isCorruptOutlier(fromLiveOptionFeed ? ltp : 0)) {
             const lockedPx = Number(rec.frozenLtp) > 0 ? Number(rec.frozenLtp) : ltp;
             rec.frozenLtp = lockedPx;
             rec.liveLtp = lockedPx;
@@ -1222,7 +1268,7 @@
             return rec;
         }
         // Unlock corrupt outlier TGT_2_HIT so live Option Chain quote heals it immediately
-        if (rec.status === 'TGT_2_HIT' && isCorruptOutlier(fromLiveOptionFeed ? ltp : 0)) {
+        if (rec.status === 'TGT_2_HIT' && (planRepaired || isCorruptOutlier(fromLiveOptionFeed ? ltp : 0))) {
             rec.optOutcomeConfirmed = false;
             rec.ltpFrozen = false;
             rec.frozenLtp = 0;
@@ -2090,17 +2136,20 @@
             const prevOrOutcomeSeen = isExplicitlyUnseen(prev)
                 ? false
                 : Boolean(prev.seen || computedSeen || isOutcomeAlert);
+            const sameEvPlan = (Number(prev.entry) > 0 && Number(rec.entry) > 0)
+                ? Math.abs(Number(prev.entry) - Number(rec.entry)) <= 0.05
+                : true;
             const mergedEv = {
                 ...prev,
                 liveLtp: shouldAdoptIncomingLtp(prev, rec) ? rec.liveLtp : prev.liveLtp,
                 lastLtpAt: Math.max(Number(rec.lastLtpAt) || 0, Number(prev.lastLtpAt) || 0),
-                target1: rec.target1 > 0 ? rec.target1 : prev.target1,
-                target2: rec.target2 > 0 ? rec.target2 : prev.target2,
-                sl: rec.sl > 0 ? rec.sl : prev.sl,
-                optOutcomeConfirmed: Boolean(rec.optOutcomeConfirmed || prev.optOutcomeConfirmed),
+                target1: (sameEvPlan && rec.target1 > 0) ? rec.target1 : prev.target1,
+                target2: (sameEvPlan && rec.target2 > 0) ? rec.target2 : prev.target2,
+                sl: (sameEvPlan && rec.sl > 0) ? rec.sl : prev.sl,
+                optOutcomeConfirmed: Boolean((sameEvPlan && rec.optOutcomeConfirmed) || prev.optOutcomeConfirmed),
                 isLiveOcLtp: Boolean(rec.isLiveOcLtp || prev.isLiveOcLtp),
-                optPeakLtp: Math.max(Number(rec.optPeakLtp) || 0, Number(prev.optPeakLtp) || 0),
-                status: rec.optOutcomeConfirmed ? rec.status : prev.status,
+                optPeakLtp: sameEvPlan ? Math.max(Number(rec.optPeakLtp) || 0, Number(prev.optPeakLtp) || 0) : (Number(prev.optPeakLtp) || 0),
+                status: (sameEvPlan && rec.optOutcomeConfirmed) ? rec.status : prev.status,
                 seen: prevOrOutcomeSeen,
                 eventMs: keepPrevTime ? prev.eventMs : eventMs,
                 dateLabel: keepPrevTime ? prev.dateLabel : ist.dateLabel,
@@ -2334,9 +2383,17 @@
                 mutated = true;
             }
             applyOptionBatchQuoteToRecord(existing);
-            if (rec.target1 > 0 && rec.target1 !== prevT1) { existing.target1 = rec.target1; mutated = true; }
-            if (rec.target2 > 0 && rec.target2 !== prevT2) { existing.target2 = rec.target2; mutated = true; }
-            if (rec.sl > 0 && rec.sl !== prevSl) { existing.sl = rec.sl; mutated = true; }
+            const sameEntryPlan = (Number(existing.entry) > 0 && Number(rec.entry) > 0)
+                ? Math.abs(Number(existing.entry) - Number(rec.entry)) <= 0.05
+                : true;
+            const mhCheck = global.MasterHubEngine;
+            const recPlanOk = !mhCheck || typeof mhCheck.isCorruptOptionPlan !== 'function'
+                || !mhCheck.isCorruptOptionPlan(rec.entry, rec.target1, rec.target2, rec.sl);
+            if (sameEntryPlan && recPlanOk) {
+                if (rec.target1 > 0 && rec.target1 !== prevT1) { existing.target1 = rec.target1; mutated = true; }
+                if (rec.target2 > 0 && rec.target2 !== prevT2) { existing.target2 = rec.target2; mutated = true; }
+                if (rec.sl > 0 && rec.sl !== prevSl) { existing.sl = rec.sl; mutated = true; }
+            }
             if (rec.chancePct > (Number(existing.chancePct) || 0)) { existing.chancePct = rec.chancePct; mutated = true; }
             if (rec.signalChancePct > (Number(existing.signalChancePct) || 0)) { existing.signalChancePct = rec.signalChancePct; mutated = true; }
             if (rec.isIntraday && !existing.isIntraday) { existing.isIntraday = true; existing.tradeType = 'INTRADAY'; mutated = true; }
@@ -2346,10 +2403,11 @@
                 mutated = true;
             }
             if (rec.isLiveOcLtp && !prevLiveFlag) { existing.isLiveOcLtp = true; mutated = true; }
-            if (rec.optOutcomeConfirmed) {
+            if (sameEntryPlan && rec.optOutcomeConfirmed && rec.isLiveOcLtp) {
                 if (!prevConfirmed || existing.status !== rec.status) mutated = true;
                 existing.optOutcomeConfirmed = true;
                 existing.status = rec.status;
+                if (Number(rec.optPeakLtp) > (Number(existing.optPeakLtp) || 0)) existing.optPeakLtp = Number(rec.optPeakLtp);
             }
             reconcileOptionResultFromPrices(existing, Boolean(rec.isLiveOcLtp));
             existing.pinned = Boolean(existing.pinned || isPinnedRecord(existing) || rec.pinned);
@@ -3117,19 +3175,22 @@
                 const evFlash = applyOptionBatchQuoteToRecord(liveRec);
                 if (evFlash !== 0) ltpChanged = true;
                 const hasEvOptQuote = optionLtpCache.has(getOptionBatchKey(liveRec));
+                const samePlan1 = (Number(ev.entry) > 0 && Number(liveRec.entry) > 0)
+                    ? Math.abs(Number(ev.entry) - Number(liveRec.entry)) <= 0.05
+                    : true;
                 const merged = reconcileOptionResultFromPrices({
                     ...ev,
                     entry: Number(ev.entry) > 0 ? ev.entry : liveRec.entry,
                     liveLtp: (Number(liveRec.liveLtp) > 0 ? liveRec.liveLtp : ev.liveLtp),
-                    target1: Number(liveRec.target1) > 0 ? liveRec.target1 : ev.target1,
-                    target2: Number(liveRec.target2) > 0 ? liveRec.target2 : ev.target2,
-                    sl: Number(liveRec.sl) > 0 ? liveRec.sl : ev.sl,
-                    optOutcomeConfirmed: Boolean(liveRec.optOutcomeConfirmed || ev.optOutcomeConfirmed),
+                    target1: (samePlan1 && Number(liveRec.target1) > 0) ? liveRec.target1 : ev.target1,
+                    target2: (samePlan1 && Number(liveRec.target2) > 0) ? liveRec.target2 : ev.target2,
+                    sl: (samePlan1 && Number(liveRec.sl) > 0) ? liveRec.sl : ev.sl,
+                    optOutcomeConfirmed: Boolean((samePlan1 && liveRec.optOutcomeConfirmed) || ev.optOutcomeConfirmed),
                     isLiveOcLtp: Boolean(liveRec.isLiveOcLtp || ev.isLiveOcLtp),
-                    optPeakLtp: Math.max(Number(liveRec.optPeakLtp) || 0, Number(ev.optPeakLtp) || 0),
-                    optTroughLtp: Math.min(Number(liveRec.optTroughLtp) || Infinity, Number(ev.optTroughLtp) || Infinity) || 0,
+                    optPeakLtp: samePlan1 ? Math.max(Number(liveRec.optPeakLtp) || 0, Number(ev.optPeakLtp) || 0) : (Number(ev.optPeakLtp) || 0),
+                    optTroughLtp: samePlan1 ? (Math.min(Number(liveRec.optTroughLtp) || Infinity, Number(ev.optTroughLtp) || Infinity) || 0) : (Number(ev.optTroughLtp) || 0),
                     ltpTrend: liveRec.ltpTrend || ev.ltpTrend || 0,
-                    status: liveRec.status || ev.status
+                    status: (samePlan1 && liveRec.status) ? liveRec.status : ev.status
                 }, hasEvOptQuote);
                 const evPnl = computeRowPnl(merged);
                 if (evPnl >= 0) evProfit += evPnl;
@@ -3391,20 +3452,23 @@
             const rawExp = String(ev.expiryTag || liveRec.expiryTag || '').trim().toUpperCase();
             const safeExpiryTag = rawExp.match(/^\d{2}[A-Z]{3}\d{4}$/) ? rawExp : (isoToExpiryTag(rawExp) || resolveActiveExpiryTag(ev.symbolBase || ev.symbol, ev.eventMs));
             const hasEvOptQuote = optionLtpCache.has(getOptionBatchKey(liveRec));
+            const samePlan2 = (Number(ev.entry) > 0 && Number(liveRec.entry) > 0)
+                ? Math.abs(Number(ev.entry) - Number(liveRec.entry)) <= 0.05
+                : true;
             const merged = reconcileOptionResultFromPrices({
                 ...ev,
                 expiryTag: safeExpiryTag || '--',
                 expToday: isExpiryToday(safeExpiryTag),
                 entry: Number(ev.entry) > 0 ? ev.entry : liveRec.entry,
                 liveLtp: (Number(liveRec.liveLtp) > 0 ? liveRec.liveLtp : ev.liveLtp),
-                target1: Number(liveRec.target1) > 0 ? liveRec.target1 : ev.target1,
-                target2: Number(liveRec.target2) > 0 ? liveRec.target2 : ev.target2,
-                sl: Number(liveRec.sl) > 0 ? liveRec.sl : ev.sl,
-                optOutcomeConfirmed: Boolean(liveRec.optOutcomeConfirmed || ev.optOutcomeConfirmed),
+                target1: (samePlan2 && Number(liveRec.target1) > 0) ? liveRec.target1 : ev.target1,
+                target2: (samePlan2 && Number(liveRec.target2) > 0) ? liveRec.target2 : ev.target2,
+                sl: (samePlan2 && Number(liveRec.sl) > 0) ? liveRec.sl : ev.sl,
+                optOutcomeConfirmed: Boolean((samePlan2 && liveRec.optOutcomeConfirmed) || ev.optOutcomeConfirmed),
                 isLiveOcLtp: Boolean(liveRec.isLiveOcLtp || ev.isLiveOcLtp),
-                optPeakLtp: Math.max(Number(liveRec.optPeakLtp) || 0, Number(ev.optPeakLtp) || 0),
-                optTroughLtp: Math.min(Number(liveRec.optTroughLtp) || Infinity, Number(ev.optTroughLtp) || Infinity) || 0,
-                status: liveRec.status || ev.status
+                optPeakLtp: samePlan2 ? Math.max(Number(liveRec.optPeakLtp) || 0, Number(ev.optPeakLtp) || 0) : (Number(ev.optPeakLtp) || 0),
+                optTroughLtp: samePlan2 ? (Math.min(Number(liveRec.optTroughLtp) || Infinity, Number(ev.optTroughLtp) || Infinity) || 0) : (Number(ev.optTroughLtp) || 0),
+                status: (samePlan2 && liveRec.status) ? liveRec.status : ev.status
             }, hasEvOptQuote);
             const pnl = computeRowPnl(merged);
             if (pnl >= 0) totalProfit += pnl;

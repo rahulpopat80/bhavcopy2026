@@ -280,11 +280,17 @@
         if (!Number.isFinite(entry) || entry <= 0) {
             return { entry: 0, sl: 0, target1: 0, target2: 0 };
         }
-        const safeAtr = Number.isFinite(atr) && atr > 0 ? atr : entry * 0.16;
-        // Exact ATM Delta ~0.50 formula requested by user
-        const sl = Math.max(0.05, entry - 0.50 * safeAtr);
-        const target1 = entry + 0.75 * safeAtr;
-        const target2 = entry + 1.25 * safeAtr;
+        // Keep ATM Delta (~0.50) risk/reward strictly on the option premium scale so large spot ATR
+        // never blows up low-premium option targets or crushes SL to ₹0.05.
+        const fallbackOptAtr = entry * 0.16;
+        const rawOptMove = Number.isFinite(atr) && atr > 0 ? (atr * 0.50) : fallbackOptAtr;
+        const optStep = Math.max(entry * 0.08, Math.min(entry * 0.30, rawOptMove));
+        const slDist = Math.min(entry * 0.28, optStep);
+        const t1Dist = Math.min(entry * 0.65, Math.max(entry * 0.18, optStep * 1.50));
+        const t2Dist = Math.min(entry * 1.15, Math.max(t1Dist + Math.max(0.5, entry * 0.10), optStep * 2.50));
+        const sl = Math.max(0.05, entry - slDist);
+        const target1 = entry + t1Dist;
+        const target2 = entry + t2Dist;
         return {
             entry: round2(entry),
             sl: round2(sl),
@@ -481,16 +487,33 @@
     function reconcileTradeMetrics(sig, liveOptionLtp) {
         const entry = Number(sig.entry) || 0;
         const live = Number(liveOptionLtp) > 0 ? Number(liveOptionLtp) : (Number(sig.liveLtp) || entry);
-        const t1 = Number(sig.target1) || 0;
-        const t2 = Number(sig.target2) || 0;
-        const sl = Number(sig.sl) || 0;
+        let t1 = Number(sig.target1) || 0;
+        let t2 = Number(sig.target2) || 0;
+        let sl = Number(sig.sl) || 0;
         const lotSize = Math.max(1, Number(sig.lotSize) || 1);
 
+        const levelsCorrupt = entry > 0 && (
+            (t1 > 0 && (t1 <= entry || t1 > entry * 2.2)) ||
+            (t2 > 0 && (t2 <= entry || t2 > entry * 3.0)) ||
+            (t1 > 0 && t2 > 0 && t2 < t1) ||
+            (sl <= 0 || sl >= entry)
+        );
+        if (levelsCorrupt) {
+            const fixed = computeOptionLevels(entry, 0);
+            t1 = fixed.target1;
+            t2 = fixed.target2;
+            sl = fixed.sl;
+        }
+
+        const optPeak = Math.max(live, (Number(sig.optPeakLtp) > 0 && Number(sig.optPeakLtp) <= entry * 3.5) ? Number(sig.optPeakLtp) : 0);
         let status = String(sig.status || 'OPEN').toUpperCase();
+        if (levelsCorrupt || (status === 'TGT_1_HIT' && !(t1 > entry && optPeak >= t1))) {
+            status = 'OPEN';
+        }
         if (status === 'OPEN' || status === 'TGT_1_HIT') {
-            if (t2 > 0 && live >= t2) status = 'TGT_2_HIT';
-            else if (t1 > 0 && live >= t1) status = 'TGT_1_HIT';
-            else if (status === 'OPEN' && sl > 0 && live <= sl) status = 'SL_HIT';
+            if (t2 > entry && live >= t2) status = 'TGT_2_HIT';
+            else if (t1 > entry && live >= t1) status = 'TGT_1_HIT';
+            else if (status === 'OPEN' && sl > 0 && live <= sl && live < entry) status = 'SL_HIT';
         }
 
         const resultText = status === 'TGT_2_HIT'
@@ -502,6 +525,10 @@
 
         return {
             liveLtp: round2(live),
+            target1: round2(t1),
+            target2: round2(t2),
+            sl: round2(sl),
+            optPeakLtp: round2(optPeak),
             status,
             resultText,
             pnl,

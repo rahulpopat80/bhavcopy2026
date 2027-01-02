@@ -381,11 +381,18 @@
 
     function computeIntradayLevels(entryPrice, atrValue, segment) {
         const entry = round2(entryPrice);
-        const atr = Math.max(0.5, Number(atrValue) || (entry * 0.08));
+        const rawAtr = Number(atrValue);
         const factors = SEGMENT_ATR_FACTORS[segment] || SEGMENT_ATR_FACTORS.EQUITY;
-        const sl = round2(Math.max(0.05, entry - factors.sl * atr));
-        const target1 = round2(entry + factors.t1 * atr);
-        const target2 = round2(entry + factors.t2 * atr);
+        // Scale ATR safely onto the option premium scale so raw spot ATR never blows up low-premium options
+        const safeAtr = (Number.isFinite(rawAtr) && rawAtr > 0)
+            ? Math.min(entry * 0.45, Math.max(entry * 0.08, rawAtr * 0.50))
+            : Math.max(0.5, entry * 0.14);
+        const slDist = Math.min(entry * 0.25, Math.max(0.5, factors.sl * safeAtr));
+        const t1Dist = Math.min(entry * 0.60, Math.max(entry * 0.15, factors.t1 * safeAtr));
+        const t2Dist = Math.min(entry * 1.10, Math.max(t1Dist + Math.max(0.5, entry * 0.10), factors.t2 * safeAtr));
+        const sl = round2(Math.max(0.05, entry - slDist));
+        const target1 = round2(entry + t1Dist);
+        const target2 = round2(entry + t2Dist);
         return { entry, sl, target1, target2, factors };
     }
 
