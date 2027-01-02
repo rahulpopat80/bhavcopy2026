@@ -8774,6 +8774,24 @@ function renderOptionChainPanel(oc) {
     setText('cp-put-otm-range', s.itmRange || '--');
     setText('cp-put-otm-oi', formatCpCompact(s.putOtm5Oi));
 
+    const callOtmCard = document.querySelector('.ribbon-cp-card.cp-vol-call-otm');
+    const putOtmCard = document.querySelector('.ribbon-cp-card.cp-vol-put-otm');
+    const callOtmOiVal = Number(s.callOtm5Oi);
+    const putOtmOiVal = Number(s.putOtm5Oi);
+    if (callOtmCard && putOtmCard) {
+        callOtmCard.classList.remove('is-otm-higher', 'is-otm-lower');
+        putOtmCard.classList.remove('is-otm-higher', 'is-otm-lower');
+        if (Number.isFinite(callOtmOiVal) && Number.isFinite(putOtmOiVal) && (callOtmOiVal > 0 || putOtmOiVal > 0) && callOtmOiVal !== putOtmOiVal) {
+            if (callOtmOiVal > putOtmOiVal) {
+                callOtmCard.classList.add('is-otm-higher');
+                putOtmCard.classList.add('is-otm-lower');
+            } else {
+                putOtmCard.classList.add('is-otm-higher');
+                callOtmCard.classList.add('is-otm-lower');
+            }
+        }
+    }
+
     const tbody = document.getElementById('call-put-tbody');
     if (tbody && Array.isArray(oc.rows)) {
         const zonePill = (zone) => {

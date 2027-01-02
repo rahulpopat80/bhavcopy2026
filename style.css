@@ -18378,6 +18378,54 @@ body.light-mode .market-ribbon .header-indices-widget .ribbon-cp-card {
     box-shadow: 0 2px 6px rgba(15, 23, 42, 0.06);
 }
 
+/* Dynamic OTM 5 OI Comparison: Higher box = Green, Lower box = Red */
+.market-ribbon .header-indices-widget .ribbon-cp-card.is-otm-higher {
+    background: linear-gradient(155deg, rgba(16, 185, 129, 0.30) 0%, rgba(6, 78, 59, 0.94) 100%) !important;
+    border-color: rgba(16, 185, 129, 0.72) !important;
+    border-top-color: #10B981 !important;
+    box-shadow: 0 0 0 1px rgba(16, 185, 129, 0.22), 0 6px 14px rgba(16, 185, 129, 0.14);
+}
+.market-ribbon .header-indices-widget .ribbon-cp-card.is-otm-higher .ribbon-cp-val,
+.market-ribbon .header-indices-widget .ribbon-cp-card.is-otm-higher .ribbon-cp-oi strong {
+    color: #34D399 !important;
+}
+.market-ribbon .header-indices-widget .ribbon-cp-card.is-otm-lower {
+    background: linear-gradient(155deg, rgba(239, 68, 68, 0.30) 0%, rgba(127, 29, 29, 0.94) 100%) !important;
+    border-color: rgba(239, 68, 68, 0.72) !important;
+    border-top-color: #EF4444 !important;
+    box-shadow: 0 0 0 1px rgba(239, 68, 68, 0.22), 0 6px 14px rgba(239, 68, 68, 0.14);
+}
+.market-ribbon .header-indices-widget .ribbon-cp-card.is-otm-lower .ribbon-cp-val,
+.market-ribbon .header-indices-widget .ribbon-cp-card.is-otm-lower .ribbon-cp-oi strong {
+    color: #FCA5A5 !important;
+}
+html[data-theme="light"] .market-ribbon .header-indices-widget .ribbon-cp-card.is-otm-higher,
+body.light-mode .market-ribbon .header-indices-widget .ribbon-cp-card.is-otm-higher {
+    background: linear-gradient(155deg, #D1FAE5 0%, #A7F3D0 100%) !important;
+    border-color: #10B981 !important;
+    border-top-color: #059669 !important;
+    box-shadow: 0 2px 8px rgba(16, 185, 129, 0.18);
+}
+html[data-theme="light"] .market-ribbon .header-indices-widget .ribbon-cp-card.is-otm-higher .ribbon-cp-val,
+body.light-mode .market-ribbon .header-indices-widget .ribbon-cp-card.is-otm-higher .ribbon-cp-val,
+html[data-theme="light"] .market-ribbon .header-indices-widget .ribbon-cp-card.is-otm-higher .ribbon-cp-oi strong,
+body.light-mode .market-ribbon .header-indices-widget .ribbon-cp-card.is-otm-higher .ribbon-cp-oi strong {
+    color: #065F46 !important;
+}
+html[data-theme="light"] .market-ribbon .header-indices-widget .ribbon-cp-card.is-otm-lower,
+body.light-mode .market-ribbon .header-indices-widget .ribbon-cp-card.is-otm-lower {
+    background: linear-gradient(155deg, #FEE2E2 0%, #FECACA 100%) !important;
+    border-color: #EF4444 !important;
+    border-top-color: #DC2626 !important;
+    box-shadow: 0 2px 8px rgba(239, 68, 68, 0.18);
+}
+html[data-theme="light"] .market-ribbon .header-indices-widget .ribbon-cp-card.is-otm-lower .ribbon-cp-val,
+body.light-mode .market-ribbon .header-indices-widget .ribbon-cp-card.is-otm-lower .ribbon-cp-val,
+html[data-theme="light"] .market-ribbon .header-indices-widget .ribbon-cp-card.is-otm-lower .ribbon-cp-oi strong,
+body.light-mode .market-ribbon .header-indices-widget .ribbon-cp-card.is-otm-lower .ribbon-cp-oi strong {
+    color: #991B1B !important;
+}
+
 /* SAMCO Web Normal Mode sizing inside workspace under top news ticker + 2-row ribbon */
 body:not(.samco-fullscreen-mode) #samco-iframe-wrap {
     height: calc(100vh - 400px);
